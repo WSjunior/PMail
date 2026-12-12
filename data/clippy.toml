@@ -1,1 +1,2 @@
+# Nomes que aparecem na documentação sem crase ("..": mantém a lista padrão do clippy).
 doc-valid-idents = ["PMail", ".."]

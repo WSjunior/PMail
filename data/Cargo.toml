@@ -3,7 +3,8 @@
 [package]
 name = "pmail-data"
 version.workspace = true
-edition.workspace = true
+# O workspace do Exact fica na 2021; o crate do PMail segue a edition 2024, padrão dos projetos Rust.
+edition = "2024"
 license.workspace = true
 publish = false
 workspace = "../.exact/shells"
@@ -20,7 +21,7 @@ exact-runner.workspace = true
 contract.workspace = true
 
 [lints.rust]
-unsafe_code = "forbid"
+unsafe_code = "deny"
 
 [lints.clippy]
 all = { level = "warn", priority = -1 }

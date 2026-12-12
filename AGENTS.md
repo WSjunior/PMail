@@ -32,3 +32,20 @@ command confused you, record it: `bun exact.mjs feedback note "<what happened>"`
 exact2's commit and the last exit code, never output or code. `bun exact.mjs feedback status` says
 whether notes are sent and whether to keep a diary; under `never`, skip all of this.
 <!-- exact:end -->
+
+## Compilação e verificação do PMail
+
+- `./exact.mjs` já usa o Bun 1.4.2 que o Exact fixa (em `~/.bun-1.4.2`); o checkout do Exact fica em `../exact`.
+- Cache: o `sccache` e o `build-dir` fora do projeto vêm do `~/.cargo/config.toml` da máquina; o `target/` do PMail guarda só o binário final.
+- Toolchain: o Exact fixa o Rust estável do `rust-toolchain.toml` e reescreve esse arquivo e o `.cargo/config.toml` a cada build, recusando versões próprias. Por isso não há nightly, `-Z threads` nem linker próprio aqui. O `wild` foi medido em 12/12/2026: rebuild do host Linux depois de uma edição no crate em 3,3 s, contra 3,5 s com o `rust-lld` padrão, e ficou de fora.
+- O crate `data/` segue a edition 2024 e os lints do padrão (`unsafe_code` negado, clippy `all` e `pedantic`).
+
+Antes de commitar:
+
+```sh
+./exact.mjs linux && ./exact.mjs test linux
+cargo +1.100.1 fmt --manifest-path data/Cargo.toml --check
+cargo +1.100.1 clippy --manifest-path .exact/shells/Cargo.toml -p pmail-data --all-targets -- -D warnings
+```
+
+No Linux, só Wayland no Hyprland importa: nada de X11 nem Xvfb.
