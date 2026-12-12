@@ -1,0 +1,35 @@
+name: Problema no Exact
+description: Algo que quebrou ou falta no Exact e que vamos reportar ou corrigir em expo/exact.
+labels: ["exact"]
+body:
+  - type: dropdown
+    id: host
+    attributes:
+      label: Plataforma
+      multiple: true
+      options: [Linux, Android, iOS, Windows, Web]
+    validations:
+      required: true
+  - type: textarea
+    id: problema
+    attributes:
+      label: O que aconteceu
+      description: O que foi feito, o que se esperava e o que aconteceu.
+    validations:
+      required: true
+  - type: textarea
+    id: reproducao
+    attributes:
+      label: Reprodução mínima
+      description: O menor app.contract (e app.ts ou crate Rust, se precisar) que mostra o problema.
+      render: text
+  - type: input
+    id: commit
+    attributes:
+      label: Commit do Exact
+      description: Commit de expo/exact em que o problema aparece.
+  - type: textarea
+    id: upstream
+    attributes:
+      label: Upstream
+      description: Links da issue e do PR em expo/exact, e a branch no fork.

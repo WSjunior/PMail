@@ -1,0 +1,21 @@
+name: Trabalho no Pmail
+description: Recurso, ajuste ou spike do cliente de e-mail.
+labels: ["pmail"]
+body:
+  - type: textarea
+    id: objetivo
+    attributes:
+      label: Objetivo
+      description: O que muda para quem usa o Pmail.
+    validations:
+      required: true
+  - type: textarea
+    id: aceite
+    attributes:
+      label: Critério de aceite
+      description: Como saber que está pronto, por plataforma quando fizer diferença.
+  - type: textarea
+    id: bloqueios
+    attributes:
+      label: Bloqueios
+      description: Issues `exact` que impedem este trabalho.

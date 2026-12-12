@@ -1,0 +1,19 @@
+# Rust
+target/
+
+# Bun / Node
+node_modules/
+
+# Exact (shells de build e caches gerados)
+.exact/
+out/
+
+# Segredos locais (senha de app, tokens)
+.env
+.env.*
+*.p12
+
+# Artefatos de agentes
+docs/superpowers/
+.superpowers/
+.claude/settings.local.json
