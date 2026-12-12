@@ -1,4 +1,4 @@
-name: Trabalho no Pmail
+name: Trabalho no PMail
 description: Recurso, ajuste ou spike do cliente de e-mail.
 labels: ["pmail"]
 body:
@@ -6,7 +6,7 @@ body:
     id: objetivo
     attributes:
       label: Objetivo
-      description: O que muda para quem usa o Pmail.
+      description: O que muda para quem usa o PMail.
     validations:
       required: true
   - type: textarea

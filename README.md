@@ -1,4 +1,4 @@
-# Pmail
+# PMail
 
 Cliente de e-mail pessoal feito com o [Exact](https://github.com/expo/exact), o framework de apps em Rust da Expo, para Linux (Wayland), Windows, Android e iOS.
 
@@ -19,7 +19,7 @@ Em spike: a primeira etapa é um app mínimo que conecta por IMAP, lista a caixa
 
 ## Organização
 
-O trabalho fica nas [issues](https://github.com/WSjunior/Pmail/issues) e no board do projeto:
+O trabalho fica nas [issues](https://github.com/WSjunior/PMail/issues) e no board do projeto:
 
 - `pmail`: trabalho do cliente.
 - `exact`: problema encontrado no Exact, com a reprodução mínima e o link para a issue ou PR em `expo/exact`.
