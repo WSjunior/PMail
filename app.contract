@@ -1,0 +1,76 @@
+// PMail: a caixa de entrada. data/src/lib.rs responde as fontes de dados.
+// Janela estreita: a lista empurra a mensagem. Janela larga: lista e mensagem lado a lado
+// (`navigationSplit="split"`). Cores, fontes e margens ficam com a plataforma.
+use EmptyState from "exact:content"
+
+routes nav
+  inbox "/"
+    message "/message/:id"
+
+shape Message
+  id: string
+  fromName: string
+  fromAddress: string
+  subject: string
+  preview: string
+  date: string
+  unread: bool
+  body: string
+
+fn matches(m: Message, q: string): bool = m.subject.toLowerCase().includes(q.trim().toLowerCase()) or m.fromName.toLowerCase().includes(q.trim().toLowerCase()) or m.fromAddress.toLowerCase().includes(q.trim().toLowerCase())
+
+component PMail
+  state query = ""
+  resource inbox = inbox() as shape Message[] else empty()
+  derive shown = inbox.filter(m => matches(m, query))
+
+  action search(v: string)
+    query = v
+  action reload
+    refresh inbox
+  // Uma mensagem aberta ao lado da lista (janela larga) é trocada pela próxima.
+  action follow(url: string)
+    nav = top(nav).name == "message" and url.startsWith("/message/") ? replace(nav, url) : go(nav, url)
+
+  view
+    main navigationKey=`${top(nav).id}` navigate=follow testId="app" width="100%" height="100%"
+      for e in stack(nav) key=e.id
+        if e.name == "inbox"
+          column navigationKey=`${e.id}` navigationSplit="split" navigationScroll="inbox-list" position="absolute" inset=0
+            display="flex" flex-direction="column"
+            header display="flex" flex-wrap="wrap" align-items="center" gap=8 padding="8px 16px"
+              text "Entrada" role="heading" aria-level=1 flex=1
+              input type="search" value=query input=search placeholder="Buscar" aria-label="Buscar mensagens"
+                testId="search" width="100%"
+            if failed(inbox)
+              EmptyState(symbol="symbol:alert", title="Não foi possível abrir a caixa", message="Algo deu errado ao ler as mensagens.")
+                button press=reload testId="retry"
+                  text "Tentar de novo"
+            else if inbox.length == 0 and not pending(inbox)
+              EmptyState(symbol="symbol:document", title="Caixa vazia", message="As mensagens novas aparecem aqui.")
+            else if shown.length == 0 and not pending(inbox)
+              column testId="no-results" flex=1 min-height=0
+                EmptyState(symbol="symbol:search", title=`Nada encontrado para “${query.trim()}”`, message="Confira a grafia ou tente outra busca.")
+            else
+              list id="inbox-list" appearance="auto" listStyle="plain" flex=1 min-height=0
+                section
+                  for m in shown key=m.id
+                    link href=path("message", m.id) testId=`msg-${m.id}`
+                      column flex=1 min-width=0 gap=2
+                        row display="flex" gap=8 align-items="baseline"
+                          text m.fromName flex=1 min-width=0 line-clamp=1
+                            font-weight=(m.unread ? 600 : 400) testId=`msg-from-${m.id}`
+                          text m.date font="-exact-footnote" color="-exact-secondary-label"
+                        text m.subject line-clamp=1 font-weight=(m.unread ? 600 : 400) testId=`msg-subject-${m.id}`
+                        text m.preview line-clamp=1 font="-exact-subheadline" color="-exact-secondary-label"
+        if e.name == "message"
+          column navigationKey=`${e.id}` navigationScroll="message-body" position="absolute" inset=0
+            display="flex" flex-direction="column"
+            for m in inbox.filter(x => x.id == e.params.id) key=m.id
+              header display="flex" align-items="center" padding="8px 16px"
+                text m.subject role="heading" aria-level=2 testId="detail-subject"
+              scroll id="message-body" flex=1 min-height=0 padding=16
+                column gap=4
+                  text `${m.fromName} <${m.fromAddress}>` testId="detail-from"
+                  text m.date font="-exact-footnote" color="-exact-secondary-label"
+                text m.body margin-top=16 white-space="pre-wrap" testId="detail-body"

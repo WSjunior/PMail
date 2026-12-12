@@ -1,0 +1,16 @@
+test "a caixa de entrada lista as mensagens e abre a escolhida"
+  clock data
+  expect text "msg-subject-1" == "Bem-vindo ao PMail"
+  expect text "msg-from-2" == "Banco Exemplo"
+  tap "msg-1"
+  clock settle
+  expect text "detail-subject" == "Bem-vindo ao PMail"
+  expect text "detail-from" == "Equipe PMail <ola@pmail.example>"
+
+test "a busca filtra por assunto ou remetente"
+  clock data
+  type "search" "fatura"
+  expect tree has "msg-2"
+  expect tree missing "msg-1"
+  type "search" "nada disso"
+  expect tree has "no-results"

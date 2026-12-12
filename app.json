@@ -1,0 +1,28 @@
+{
+  "host": {
+    "web": {},
+    "linux": {}
+  },
+  "deploy": {
+    "store": {
+      "web": "0",
+      "linux": "0"
+    }
+  },
+  "$schema": ".exact/checkout/scripts/app.schema.json",
+  "name": "PMail",
+  "short_name": "PMail",
+  "id": "dev.wsjunior.pmail",
+  "start_url": "/",
+  "display": "standalone",
+  "app": {
+    "id": "dev.wsjunior.pmail",
+    "name": "PMail"
+  },
+  "rust": {
+    "data": {
+      "crate": "pmail-data",
+      "type": "pmail_data::PMail"
+    }
+  }
+}
