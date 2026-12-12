@@ -1,0 +1,26 @@
+// A dark glass pill at the bottom of the window that says what just happened, with Undo when it can be undone.
+
+use ToastButton, RoundButton, toastIn, toastOut from "./theme.contract"
+use Icon from "./icon.contract"
+
+component Toast
+  props
+    message: string
+    icon: string
+    canUndo: bool
+    still: bool
+    undo: action
+    dismiss: action
+  view
+    row testId="toast" pointer-events="auto" align-items="center" gap=12 padding="7px 7px 7px 16px" border-radius=999
+      background-color="rgba(15,23,42,0.94)"
+      box-shadow="0 18px 40px -12px rgba(10,30,80,0.6), inset 0 0 0 1px rgba(255,255,255,0.08)"
+      animation=(still ? "none" : "toastIn 480ms cubic-bezier(0.34, 1.56, 0.64, 1) both")
+      -exact-exit-animation=(still ? "none" : "toastOut 200ms ease-in both")
+      Icon(name=icon, ink="#93c5fd", size=16)
+      text message testId="toast-text" font-size=13 font-weight=500 color="#f8fafc"
+      if canUndo
+        button appearance="none" class=ToastButton press=undo testId="toast-undo"
+          text "Desfazer"
+      button appearance="none" class=RoundButton press=dismiss aria-label="Fechar aviso" background-color="rgba(255,255,255,0.08)"
+        Icon(name="close", ink="#cbd5e1", size=10)

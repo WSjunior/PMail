@@ -1,0 +1,107 @@
+// The search capsule. Focused, it widens, lights a blue ring and drops a glass panel: filters and recent searches
+// while empty, matching messages while typing. The panel's buttons keep the field's focus (retainFocus), so a
+// press never closes the panel under the pointer.
+
+use Message, filterLabel from "./model.contract"
+use Mono, SearchField, Panel, PanelItem, FilterChip, FilterChipOn, Token, RoundButton from "./theme.contract"
+use rise, drop, lift, pop, popOut, fadeIn from "./theme.contract"
+use Icon from "./icon.contract"
+use Avatar from "./avatar.contract"
+
+component SearchBox
+  props
+    query: string
+    filter: string
+    open: bool
+    wide: bool
+    hits: Message[]
+    recent: string[]
+    still: bool
+    edit: action
+    focusIn: action
+    focusOut: action
+    keys: action
+    clear: action
+    applyFilter: action
+    useRecent: action
+    pickHit: action
+  view
+    column position="relative" z-index=6 align-items="flex-end"
+      row class=SearchField testId="search-box" width=(wide ? 360 : 232)
+        background-color=(open ? "rgba(255,255,255,0.97)" : "rgba(255,255,255,0.88)")
+        box-shadow=(open ? "inset 0 0 0 1.5px rgba(47,107,255,0.6), 0 0 0 4px rgba(47,107,255,0.14), 0 12px 28px -12px rgba(30,80,200,0.5)" : "inset 0 0 0 1px rgba(255,255,255,0.9), 0 2px 8px -2px rgba(20,40,90,0.18), 0 0 0 0.5px rgba(20,40,80,0.10)")
+        transition=(still ? "none" : "box-shadow 240ms ease, background-color 240ms ease")
+        -exact-layout-transition=(still ? "none" : "380ms cubic-bezier(0.2, 0.9, 0.25, 1)")
+        Icon(name="search", ink=(open ? "#2f6bff" : "#7c8798"), size=15)
+        if filter != ""
+          button appearance="none" class=Token press=applyFilter(filter) retainFocus=true tabindex=-1 testId="search-token"
+            aria-label=`Tirar o filtro ${filterLabel(filter)}`
+            animation=(still ? "none" : "pop 320ms cubic-bezier(0.34, 1.56, 0.64, 1) both")
+            -exact-exit-animation=(still ? "none" : "popOut 160ms ease-in both")
+            text filterLabel(filter)
+            Icon(name="close", ink="#1d4ed8", size=9)
+        input id="search" appearance="none" type="search" value=query input=edit focus=focusIn blur=focusOut key=keys
+          placeholder=(open ? "Assunto, pessoa ou texto" : "Buscar") aria-label="Buscar mensagens" testId="search"
+          flex=1 min-width=0 font-size=13 background-color="transparent" border-width=0 outline="none"
+        if query != "" or filter != ""
+          button appearance="none" class=RoundButton press=clear retainFocus=true tabindex=-1 aria-label="Limpar busca"
+            testId="search-clear" animation=(still ? "none" : "pop 300ms cubic-bezier(0.34, 1.56, 0.64, 1) both")
+            -exact-exit-animation=(still ? "none" : "popOut 140ms ease-in both")
+            Icon(name="close", ink="#46536a", size=10)
+        else if not open
+          text "Ctrl K" class=Mono font-size=10.5 padding="1px 6px" border-radius=5 background-color="rgba(20,40,80,0.07)"
+            color="#7c8798" animation=(still ? "none" : "fadeIn 200ms ease both")
+      if open
+        column class=Panel testId="search-panel" position="absolute" top=46 right=0 width=360
+          animation=(still ? "none" : "drop 260ms cubic-bezier(0.2, 0.9, 0.25, 1) both")
+          -exact-exit-animation=(still ? "none" : "lift 150ms ease-in both")
+          if query.trim() == ""
+            text "Filtrar por" font-size=11 font-weight=600 color="#7c8798" padding="6px 8px 2px"
+            row gap=6 flex-wrap="wrap" padding="4px 6px 6px"
+              button appearance="none" class=(filter == "unread" ? FilterChipOn : FilterChip) press=applyFilter("unread")
+                retainFocus=true tabindex=-1 testId="filter-unread"
+                view width=7 height=7 border-radius=4 background-color=(filter == "unread" ? "#ffffff" : "#2f6bff")
+                text "Não lidas"
+              button appearance="none" class=(filter == "attachment" ? FilterChipOn : FilterChip) press=applyFilter("attachment")
+                retainFocus=true tabindex=-1 testId="filter-attachment"
+                Icon(name="clip", ink=(filter == "attachment" ? "#ffffff" : "#46536a"), size=13)
+                text "Com anexo"
+              button appearance="none" class=(filter == "flagged" ? FilterChipOn : FilterChip) press=applyFilter("flagged")
+                retainFocus=true tabindex=-1 testId="filter-flagged"
+                Icon(name="flagfill", ink=(filter == "flagged" ? "#ffffff" : "#f97316"), size=12)
+                text "Sinalizadas"
+              button appearance="none" class=(filter == "vip" ? FilterChipOn : FilterChip) press=applyFilter("vip")
+                retainFocus=true tabindex=-1 testId="filter-vip"
+                Icon(name="starfill", ink=(filter == "vip" ? "#ffffff" : "#e3a21a"), size=12)
+                text "VIPs"
+            if recent.length > 0
+              text "Buscas recentes" font-size=11 font-weight=600 color="#7c8798" padding="8px 8px 2px"
+              for r, i in recent key=r
+                button appearance="none" class=PanelItem press=useRecent(r) retainFocus=true tabindex=-1 testId=`recent-${i}`
+                  animation=(still ? "none" : `rise 260ms ${i * 35}ms cubic-bezier(0.2, 0.8, 0.2, 1) both`)
+                  Icon(name="history", ink="#94a3b8", size=15)
+                  text r flex=1 font-size=13 color="#273244"
+          else
+            row padding="6px 8px 2px" gap=6 align-items="baseline"
+              text "Mensagens" font-size=11 font-weight=600 color="#7c8798"
+              text hits.length.toString() class=Mono font-size=11 color="#7c8798"
+            if hits.length == 0
+              text `Nada para “${query.trim()}”` font-size=13 color="#7c8798" padding="8px 10px 10px"
+            for m, i in hits key=m.id
+              button appearance="none" class=PanelItem press=pickHit(m.id) retainFocus=true tabindex=-1 testId=`hit-${m.id}`
+                animation=(still ? "none" : `rise 240ms ${i * 30}ms cubic-bezier(0.2, 0.8, 0.2, 1) both`)
+                -exact-layout-transition=(still ? "none" : "240ms ease")
+                -exact-exit-animation=(still ? "none" : "popOut 120ms ease-in both")
+                Avatar(initials=m.initials, from=m.tintFrom, to=m.tintTo, size=26)
+                column flex=1 min-width=0 gap=1
+                  text m.fromName font-size=12.5 font-weight=600 line-clamp=1 color="#141b2b"
+                  text m.subject font-size=12.5 line-clamp=1 color="#56637a"
+                text m.time class=Mono font-size=10.5 color="#94a3b8"
+          row gap=14 padding="8px 10px 4px" margin-top=2 border-top-width=1 border-top-style="solid"
+            border-top-color="rgba(20,40,80,0.06)"
+            row gap=5 align-items="center"
+              text "Enter" class=Mono font-size=10 padding="1px 5px" border-radius=4 background-color="rgba(20,40,80,0.07)" color="#56637a"
+              text "buscar" font-size=11.5 color="#7c8798"
+            row gap=5 align-items="center"
+              text "Esc" class=Mono font-size=10 padding="1px 5px" border-radius=4 background-color="rgba(20,40,80,0.07)" color="#56637a"
+              text "limpar" font-size=11.5 color="#7c8798"

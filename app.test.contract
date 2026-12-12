@@ -1,16 +1,87 @@
-test "a caixa de entrada lista as mensagens e abre a escolhida"
+test "the inbox opens on the priority message and switches when another is picked"
   clock data
-  expect text "msg-subject-1" == "Bem-vindo ao PMail"
-  expect text "msg-from-2" == "Banco Exemplo"
-  tap "msg-1"
+  expect text "msg-subject-1" == "Proposta revisada do contrato"
+  expect text "detail-subject" == "Proposta revisada do contrato"
+  expect text "detail-from" == "Marina Costa"
+  tap "msg-2"
   clock settle
-  expect text "detail-subject" == "Bem-vindo ao PMail"
-  expect text "detail-from" == "Equipe PMail <ola@pmail.example>"
+  expect text "detail-subject" == "Reunião de sexta mudou para 15h"
+  expect text "detail-from" == "Rafael Alves"
 
-test "a busca filtra por assunto ou remetente"
+test "search filters by subject or sender, accents aside"
   clock data
-  type "search" "fatura"
+  type "search" "reuniao de sexta"
+  clock +600
   expect tree has "msg-2"
   expect tree missing "msg-1"
   type "search" "nada disso"
   expect tree has "no-results"
+
+test "archiving opens the next message and undo brings it back"
+  clock data
+  tap "msg-2"
+  tap "act-archive"
+  clock +600
+  expect tree missing "msg-2"
+  expect text "detail-subject" == "Almoço de domingo"
+  expect text "toast-text" == "Mensagem arquivada"
+  tap "toast-undo"
+  clock +600
+  expect tree has "msg-2"
+  expect text "detail-subject" == "Reunião de sexta mudou para 15h"
+
+test "the toast goes away by itself"
+  clock data
+  tap "act-trash"
+  expect tree has "toast"
+  clock +5000
+  expect tree missing "toast"
+
+test "a group opens to show its messages"
+  clock data
+  tap "group-notifications"
+  clock +600
+  tap "msg-9"
+  expect text "detail-subject" == "Revisão solicitada em pmail/app"
+
+test "the sidebar shows only the VIP messages"
+  clock data
+  tap "box-vip"
+  clock +600
+  expect text "list-title" == "VIPs"
+  expect tree has "msg-1"
+  expect tree missing "msg-2"
+
+test "a category pill lists that category"
+  clock data
+  tap "cat-transactions"
+  clock +600
+  expect tree has "msg-4"
+  expect tree missing "msg-1"
+
+test "the search panel filters by attachment"
+  clock data
+  tap "search"
+  expect tree has "search-panel"
+  tap "filter-attachment"
+  expect tree has "search-token"
+  clock +600
+  expect tree has "msg-1"
+  expect tree missing "msg-2"
+
+test "flagging marks the row and the open message"
+  clock data
+  tap "act-flag"
+  expect tree has "msg-flag-1"
+  expect tree has "detail-flag"
+
+test "a quick reply opens the draft addressed to the sender"
+  clock data
+  tap "quick-reply-0"
+  expect tree has "compose"
+  expect state draftTo == "marina@estudiocosta.com.br"
+  expect state draftBody == "Aprovar as mudanças"
+  tap "compose-send"
+  clock +600
+  expect tree missing "compose"
+  expect text "toast-text" == "Mensagem enviada"

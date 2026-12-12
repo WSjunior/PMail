@@ -1,0 +1,50 @@
+// The new-message sheet: glass, rising from the bottom right corner.
+
+use Capsule, CapsuleButton, SendButton, sheetIn, sheetOut from "./theme.contract"
+use Icon from "./icon.contract"
+
+component ComposeSheet
+  props
+    to: string
+    subject: string
+    body: string
+    still: bool
+    setTo: action
+    setSubject: action
+    setBody: action
+    send: action
+    close: action
+  view
+    column testId="compose" position="absolute" right=24 bottom=24 width=540 z-index=20 border-radius=20 overflow="hidden"
+      background-color="rgba(255,255,255,0.97)"
+      box-shadow="inset 0 0 0 1px rgba(255,255,255,0.95), 0 30px 60px -20px rgba(15,40,100,0.5), 0 0 0 0.5px rgba(20,40,80,0.12)"
+      animation=(still ? "none" : "sheetIn 440ms cubic-bezier(0.2, 0.9, 0.25, 1.05) both")
+      -exact-exit-animation=(still ? "none" : "sheetOut 200ms cubic-bezier(0.4, 0, 1, 1) both")
+      row align-items="center" gap=10 padding="10px 10px 10px 18px"
+        background-image="linear-gradient(180deg, rgba(47,107,255,0.08), rgba(47,107,255,0))"
+        text (subject.trim() != "" ? subject : "Nova mensagem") font-size=14 font-weight=600 flex=1 line-clamp=1
+        row class=Capsule
+          button appearance="none" class=CapsuleButton press=close aria-label="Descartar" testId="compose-discard"
+            Icon(name="trash", ink="#334155", size=14)
+          button appearance="none" class=CapsuleButton press=close aria-label="Fechar" testId="compose-close"
+            Icon(name="close", ink="#334155", size=12)
+      row align-items="center" padding="0 18px" height=42
+        text "Para" width=70 font-size=13 color="#7c8798"
+        input id="compose-to" appearance="none" type="email" value=to input=setTo placeholder="nome@exemplo.com"
+          aria-label="Para" testId="compose-to" flex=1 min-width=0 font-size=13.5 background-color="transparent"
+          border-width=0 outline="none"
+      view height=1 margin="0 18px" background-color="rgba(20,40,80,0.08)"
+      row align-items="center" padding="0 18px" height=42
+        text "Assunto" width=70 font-size=13 color="#7c8798"
+        input id="compose-subject" appearance="none" value=subject input=setSubject aria-label="Assunto"
+          testId="compose-subject" flex=1 min-width=0 font-size=13.5 font-weight=500 background-color="transparent"
+          border-width=0 outline="none"
+      view height=1 margin="0 18px" background-color="rgba(20,40,80,0.08)"
+      textarea id="compose-body" appearance="none" value=body input=setBody rows=10 placeholder="Escreva sua mensagem"
+        aria-label="Mensagem" testId="compose-body" padding="14px 18px" font-size=14 line-height=1.6
+        background-color="transparent" border-width=0 outline="none"
+      row align-items="center" gap=10 padding="8px 14px 14px"
+        button appearance="none" class=SendButton press=send testId="compose-send"
+          Icon(name="send", ink="#ffffff", size=15)
+          text "Enviar"
+        text "Ctrl Enter" font-family="JetBrains Mono" font-size=10.5 color="#94a3b8"

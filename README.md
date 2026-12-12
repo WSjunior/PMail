@@ -1,30 +1,32 @@
 # PMail
 
-Cliente de e-mail pessoal feito com o [Exact](https://github.com/expo/exact), o framework de apps em Rust da Expo, para Linux (Wayland), Windows, Android e iOS.
+A personal email client built with [Exact](https://github.com/expo/exact), Expo's Rust app framework, for Linux (Wayland), Windows, Android and iOS.
 
-O projeto tem dois objetivos:
+The project has two goals:
 
-1. Um cliente de e-mail com o que eu uso: caixa unificada (pessoal e trabalho), regras e automação, e IA na caixa.
-2. Testar o Exact num app real. Ele ainda é pré-1.0, e quando algo quebra a ideia é corrigir no próprio Exact e abrir PR no repositório oficial, não contornar.
+1. An email client with what I use: a unified inbox (personal and work), rules and automation, and AI in the inbox.
+2. Testing Exact in a real app. It is still pre-1.0, and when something breaks the plan is to fix it in Exact itself and open a PR upstream, not to work around it.
 
-## Estado
+## Status
 
-Em spike: a primeira etapa é um app mínimo que conecta por IMAP, lista a caixa de entrada e abre um e-mail HTML nas quatro plataformas.
+Prototype: the inbox runs on sample data while the spike connects to IMAP, lists the inbox and opens an HTML email on the four platforms.
 
-## Contas suportadas (planejado)
+## Supported accounts (planned)
 
-- IMAP/SMTP genérico
+- Generic IMAP/SMTP
 - Gmail
 - Microsoft 365 / Exchange
 
-## Organização
+## Organization
 
-O trabalho fica nas [issues](https://github.com/WSjunior/PMail/issues) e no board do projeto:
+Work is tracked in the [issues](https://github.com/WSjunior/PMail/issues) and the project board:
 
-- `pmail`: trabalho do cliente.
-- `exact`: problema encontrado no Exact, com a reprodução mínima e o link para a issue ou PR em `expo/exact`.
-- `linux`, `android`, `ios`, `windows`: plataforma afetada.
+- `pmail`: work on the client.
+- `exact`: a problem found in Exact, with a minimal reproduction and a link to the issue or PR in `expo/exact`.
+- `linux`, `android`, `ios`, `windows`: the affected platform.
 
-## Licença
+The app's interface is in Brazilian Portuguese; code, docs, commits and pull requests are in English.
+
+## License
 
 [MIT](LICENSE)

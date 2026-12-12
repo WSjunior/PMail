@@ -33,19 +33,84 @@ exact2's commit and the last exit code, never output or code. `bun exact.mjs fee
 whether notes are sent and whether to keep a diary; under `never`, skip all of this.
 <!-- exact:end -->
 
-## Compilação e verificação do PMail
+## Language
 
-- `./exact.mjs` já usa o Bun 1.4.2 que o Exact fixa (em `~/.bun-1.4.2`); o checkout do Exact fica em `../exact`.
-- Cache: o `sccache` e o `build-dir` fora do projeto vêm do `~/.cargo/config.toml` da máquina; o `target/` do PMail guarda só o binário final.
-- Toolchain: o Exact fixa o Rust estável do `rust-toolchain.toml` e reescreve esse arquivo e o `.cargo/config.toml` a cada build, recusando versões próprias. Por isso não há nightly, `-Z threads` nem linker próprio aqui. O `wild` foi medido em 12/12/2026: rebuild do host Linux depois de uma edição no crate em 3,3 s, contra 3,5 s com o `rust-lld` padrão, e ficou de fora.
-- O crate `data/` segue a edition 2024 e os lints do padrão (`unsafe_code` negado, clippy `all` e `pedantic`).
+Everything versioned is in English: code, identifiers, comments, docs, commits and pull requests (PMail is open
+source and its fixes go upstream to Exact). Only the app's user-facing text and its sample data are Brazilian
+Portuguese.
 
-Antes de commitar:
+## Layout
+
+- `app.contract`: the root screen only (state, actions, page). `ui/`: one component per file, with the shapes and
+  filter rules in `ui/model.contract` and styles and motion in `ui/theme.contract`.
+- `core/` (`pmail-core`): the mail model, with no Exact and no I/O. A mail source (the sample today, IMAP next)
+  builds its types.
+- `data/` (`pmail-data`): the Exact adapter. It answers the view's sources, maps the model onto the generated
+  shapes (`view.rs`) and holds the sample. It depends on `core`, never the other way.
+- Exact finds app crates only directly beside `app.json`, each with `package.workspace = "../.exact/shells"`: a new
+  crate is a new top-level folder, not `crates/<name>`.
+
+## Rust
+
+- The workspace is generated, so it has no `[workspace.lints]`: every crate repeats `data/`'s `[lints]` table,
+  `clippy.toml` and `rustfmt.toml`.
+- Silence a lint with `#[expect(lint)]` and a comment saying why. The exception is the generated `shapes` module,
+  which keeps `allow`: which lints fire there depends on the shapes, and an unfulfilled `expect` warns.
+- Errors are `thiserror` enums propagated with `?`; `unwrap` and `expect` only in tests and build scripts.
+
+## Building and checking
+
+Exact pins the stable Rust in `rust-toolchain.toml` and rewrites it and `.cargo/config.toml` on every build, so
+there is no nightly or custom linker here. Before committing:
 
 ```sh
 ./exact.mjs linux && ./exact.mjs test linux
 cargo +1.100.1 fmt --manifest-path data/Cargo.toml --check
-cargo +1.100.1 clippy --manifest-path .exact/shells/Cargo.toml -p pmail-data --all-targets -- -D warnings
+cargo +1.100.1 fmt --manifest-path core/Cargo.toml --check
+cargo +1.100.1 clippy --manifest-path .exact/shells/Cargo.toml -p pmail-core -p pmail-data --all-targets -- -D warnings
+cargo +1.100.1 test --manifest-path .exact/shells/Cargo.toml -p pmail-core -p pmail-data
 ```
 
-No Linux, só Wayland no Hyprland importa: nada de X11 nem Xvfb.
+On Linux only Wayland on Hyprland matters: no X11 and no Xvfb.
+
+Before writing Contract, changing the build or blaming Exact for a bug, read `docs/exact.md`: the limits and traps
+of Exact found in this repository.
+
+## Pull requests to Exact
+
+Exact's own process governs every upstream change, strictly and without shortcuts. Before writing the fix, read
+in the Exact checkout the brief in `CONTRIBUTING.md`, then `AGENTS.md` (its Writing section binds), `rules/RULES.md`
+and all of `rules/DEFERRED.md`. Open the pull request only when every point of that brief is met. When one cannot
+be met here (a suite that needs macOS or a device, a run the machine cannot hold), stop and ask the user;
+disclosing the gap in the description is not a substitute.
+
+Every suite `scripts/affected.mjs` lists for the branch runs and passes on GitHub Actions in the fork before the
+pull request opens. Push the branch to the fork, set `TARGET` to it in the `affected` workflow on the fork's
+`ci/affected` branch and push that branch: it runs one job per command `affected.mjs` prints, each after the steps
+`scripts/async.mjs` runs before it (the app's build before a drive, the lane's web dists before the Cargo and Bun
+tests). The workflow never goes into the pull request. Exact's own `tests.yml` is no substitute: it builds only the
+default members and skips most of what `affected.mjs` selects.
+
+Evidence comes before the pull request, and the description carries it:
+
+- the list `affected.mjs --json` printed for the branch, and for each of its commands the job that ran it;
+- a link to each run, every job green, run on the commit that is the pull request's head (a new push means new
+  runs);
+- no suite skipped, retried until it passed, or marked as allowed to fail. A failure is fixed in the change, or
+  shown to fail on `origin/main` the same way and reported to the user before anything opens.
+
+What the brief does not say:
+
+- Keep the checkout's `origin` on `expo/exact`: the gate and `scripts/affected.mjs` compare with `origin/main`.
+  The fork is the remote `fork`; branch from `origin/main` and push there.
+- A change under `host/painted` makes `affected.mjs` select nearly every suite, since almost everything depends
+  on `exact-painted`.
+- Compiling `exact-painted`'s test target takes over 20 GB of RAM in a single `rustc`: run it with nothing else
+  compiling.
+- Before writing code for a platform, check which painter draws there: Linux uses the vello GPU painter, Windows
+  Ink by default, and Android APKs the Canvas reader, so a vello change never runs on an Android device.
+- A performance change carries readings before and after (`EXACT_SMOKE=1 EXACT_PAINTER=gpu EXACT_PLAN=<plan>`,
+  three fresh processes each) and screenshots from `exact.mjs agent linux` under `EXACT_PAINTER=gpu`, compared
+  pixel by pixel, with a CPU-painter screenshot as the control that shows the comparison can fail.
+- Recheck every sentence of the description against the final diff and the measured screen (counts, values,
+  which elements were on screen) before sending it.

@@ -1,0 +1,19 @@
+# PMail's mail model, with no I/O and no Exact. It joins the workspace exact2 generates beside app.json.
+[package]
+name = "pmail-core"
+version.workspace = true
+edition = "2024"
+license.workspace = true
+publish = false
+workspace = "../.exact/shells"
+
+[lib]
+name = "pmail_core"
+
+# The generated workspace has no [workspace.lints]: each PMail crate carries the same table.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }

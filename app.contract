@@ -1,76 +1,436 @@
-// PMail: a caixa de entrada. data/src/lib.rs responde as fontes de dados.
-// Janela estreita: a lista empurra a mensagem. Janela larga: lista e mensagem lado a lado
-// (`navigationSplit="split"`). Cores, fontes e margens ficam com a plataforma.
-use EmptyState from "exact:content"
+// PMail: the inbox. data/ answers the sources (a fixed sample for now); ui/ holds the components.
+// Look: Apple Mail's frame (a loose glass sidebar, action capsules floating over the message, category pills) with
+// Spark's list (a raised Priority block, Today and Yesterday sections, collapsed groups). Wide window, light theme.
+// What the person does (read, flag, archive, delete, write) lives in this component's state until mail is real.
 
-routes nav
-  inbox "/"
-    message "/message/:id"
+font "Rubik"
+  300 900 = "assets/fonts/Rubik.ttf"
+font "JetBrains Mono"
+  100 800 = "assets/fonts/JetBrainsMono.ttf"
 
-shape Message
-  id: string
-  fromName: string
-  fromAddress: string
-  subject: string
-  preview: string
-  date: string
-  unread: bool
-  body: string
-
-fn matches(m: Message, q: string): bool = m.subject.toLowerCase().includes(q.trim().toLowerCase()) or m.fromName.toLowerCase().includes(q.trim().toLowerCase()) or m.fromAddress.toLowerCase().includes(q.trim().toLowerCase())
+use Message, Group, Media, matches, passes, isFlagged, isUnread, fileKind from "./ui/model.contract"
+use Mono, Capsule, CapsuleButton, Pill, PillOn, Reply, AttachCard, reveal, fadeIn, pop from "./ui/theme.contract"
+use Icon from "./ui/icon.contract"
+use Avatar from "./ui/avatar.contract"
+use MessageRow from "./ui/message-row.contract"
+use GroupRow from "./ui/group-row.contract"
+use SideButton from "./ui/sidebar.contract"
+use SearchBox from "./ui/search.contract"
+use ComposeSheet from "./ui/compose.contract"
+use Toast from "./ui/toast.contract"
 
 component PMail
-  state query = ""
   resource inbox = inbox() as shape Message[] else empty()
-  derive shown = inbox.filter(m => matches(m, query))
+  resource groups = groups() as shape Group[] else empty()
+  resource media = exactViewport() as shape Media
+
+  // Where the list looks: "inbox", "vip", "flagged", "archive", "trash" or an account's name.
+  state box = "inbox"
+  state category = "primary"
+  state selected = "1"
+  state seen: string[] = ["1"]
+  state flips: string[] = []
+  state archived: string[] = []
+  state deleted: string[] = []
+  state expanded: string[] = []
+  state query = ""
+  state filter = ""
+  state searchOpen = false
+  state recent: string[] = ["contrato", "fatura"]
+  state toast = ""
+  state toastIcon = "archive"
+  state toastSeq = 0
+  state undoId = ""
+  state undoKind = ""
+  state composing = false
+  state draftTo = ""
+  state draftSubject = ""
+  state draftBody = ""
+
+  derive still = media.prefersReducedMotion
+  derive live = inbox.filter(m => not archived.includes(m.id) and not deleted.includes(m.id))
+  derive inBox = (box == "archive" ? inbox.filter(m => archived.includes(m.id)) : box == "trash" ? inbox.filter(m => deleted.includes(m.id)) : box == "vip" ? live.filter(m => m.vip) : box == "flagged" ? live.filter(m => isFlagged(m, flips)) : box == "inbox" ? live : live.filter(m => m.account == box))
+  derive searching = query.trim() != "" or filter != ""
+  // Groups fold only the primary tab of the unified inbox; a search or another tab lists every message.
+  derive grouping = box == "inbox" and category == "primary" and not searching
+  derive shown = (searching ? inBox.filter(m => matches(m, query) and passes(m, filter, flips, seen)) : box == "inbox" ? inBox.filter(m => (category == "primary" and m.group != "") or m.category == category) : inBox)
+  derive loose = shown.filter(m => not grouping or m.group == "")
+  derive priority = loose.filter(m => m.section == "priority")
+  derive today = loose.filter(m => m.section == "today")
+  derive yesterday = loose.filter(m => m.section == "yesterday")
+  derive bundled = shown.filter(m => grouping and m.group != "")
+  derive firstGroups = groups.filter(g => g.first and bundled.filter(m => m.group == g.id).length > 0)
+  derive laterGroups = groups.filter(g => not g.first and bundled.filter(m => m.group == g.id).length > 0)
+  derive firstIds = firstGroups.map(g => g.id)
+  derive openBundled = bundled.filter(m => expanded.includes(m.group))
+  // The rows j and k walk, top to bottom, skipping closed groups.
+  derive navIds = priority.concat(openBundled.filter(m => firstIds.includes(m.group))).concat(today).concat(openBundled.filter(m => not firstIds.includes(m.group))).concat(yesterday).map(m => m.id)
+  derive open = inbox.filter(m => m.id == selected)
+  derive hits = live.filter(m => matches(m, query)).slice(0, 5)
+  derive unreadLive = live.filter(m => isUnread(m, seen))
+  derive selectedFlagged = open.filter(m => isFlagged(m, flips)).length > 0
+  derive title = (box == "inbox" ? "Entrada" : box == "vip" ? "VIPs" : box == "flagged" ? "Sinalizados" : box == "archive" ? "Arquivo" : box == "trash" ? "Lixeira" : box)
+  derive toastKeys = [toastSeq].filter(s => toast != "")
+
+  task hideToast when toast != "" key=toastSeq
+    after(4500, dismissToast)
+
+  action pick(id: string)
+    selected = id
+    if not seen.includes(id)
+      seen = seen.concat([id])
+  action pickBox(b: string)
+    box = b
+  action pickCategory(c: string)
+    category = c
+  action toggleGroup(id: string)
+    expanded = (expanded.includes(id) ? expanded.filter(x => x != id) : expanded.concat([id]))
+  action markAllRead
+    seen = seen.concat(unreadLive.map(m => m.id))
+  action step(by: number)
+    let i = navIds.indexOf(selected)
+    let n = (i < 0 ? 0 : min(max(i + by, 0), navIds.length - 1))
+    let id = (match navIds.at(n) { case some(x) => x, case none => "" })
+    if id != ""
+      pick(id)
+      scrollIntoView(`row-${id}`, block="nearest")
+
+  action say(text: string, icon: string, id: string, kind: string)
+    toast = text
+    toastIcon = icon
+    undoId = id
+    undoKind = kind
+    toastSeq = toastSeq + 1
+  action dismissToast
+    toast = ""
+  // Takes the open message out of the list and opens its neighbour below, else above.
+  action leave(kind: string)
+    let id = selected
+    let i = navIds.indexOf(id)
+    let below = (match navIds.at(i + 1) { case some(x) => x, case none => "" })
+    let above = (i > 0 ? (match navIds.at(i - 1) { case some(x) => x, case none => "" }) : "")
+    if kind == "archive"
+      archived = archived.concat([id])
+      say("Mensagem arquivada", "archive", id, kind)
+    else
+      deleted = deleted.concat([id])
+      say("Mensagem na lixeira", "trash", id, kind)
+    selected = (below != "" ? below : above)
+  action archiveSelected
+    if selected != ""
+      if box == "archive"
+        archived = archived.filter(x => x != selected)
+        say("De volta à Entrada", "inbox", "", "")
+      else if box == "trash"
+        deleted = deleted.filter(x => x != selected)
+        say("De volta à Entrada", "inbox", "", "")
+      else
+        leave("archive")
+  action trashSelected
+    if selected != "" and box != "trash"
+      leave("trash")
+  action undo
+    if undoKind == "archive"
+      archived = archived.filter(x => x != undoId)
+    else if undoKind == "trash"
+      deleted = deleted.filter(x => x != undoId)
+    if undoId != ""
+      selected = undoId
+    toast = ""
+  action toggleFlag
+    if selected != ""
+      flips = (flips.includes(selected) ? flips.filter(x => x != selected) : flips.concat([selected]))
 
   action search(v: string)
     query = v
-  action reload
-    refresh inbox
-  // Uma mensagem aberta ao lado da lista (janela larga) é trocada pela próxima.
-  action follow(url: string)
-    nav = top(nav).name == "message" and url.startsWith("/message/") ? replace(nav, url) : go(nav, url)
+  action openSearch
+    searchOpen = true
+  action closeSearch
+    searchOpen = false
+  action clearSearch
+    query = ""
+    filter = ""
+    focus("search")
+  action applyFilter(f: string)
+    filter = (filter == f ? "" : f)
+  action useRecent(r: string)
+    query = r
+  action remember
+    let q = query.trim()
+    if q != "" and not recent.includes(q)
+      recent = [q].concat(recent).slice(0, 4)
+  action pickHit(id: string)
+    remember()
+    pick(id)
+    blur()
+  action searchKey(k: string, e: KeyboardEvent)
+    if not e.isComposing
+      if k == "Escape"
+        preventDefault()
+        if query != "" or filter != ""
+          query = ""
+          filter = ""
+        else
+          blur()
+      else if k == "Enter"
+        preventDefault()
+        remember()
+        blur()
+
+  action compose
+    draftTo = ""
+    draftSubject = ""
+    draftBody = ""
+    composing = true
+    focus("compose-to")
+  action replyWith(text: string)
+    match first(open)
+      case some(m)
+        draftTo = m.fromAddress
+        draftSubject = `Re: ${m.subject}`
+        draftBody = text
+        composing = true
+        focus("compose-body")
+      case none
+        compose()
+  action reply
+    replyWith("")
+  action forward
+    match first(open)
+      case some(m)
+        draftTo = ""
+        draftSubject = `Enc: ${m.subject}`
+        draftBody = `\n\n---------- Mensagem encaminhada ----------\nDe: ${m.fromName} <${m.fromAddress}>\nAssunto: ${m.subject}\n\n${m.body}`
+        composing = true
+        focus("compose-to")
+      case none
+        compose()
+  action setTo(v: string)
+    draftTo = v
+  action setSubject(v: string)
+    draftSubject = v
+  action setBody(v: string)
+    draftBody = v
+  action send
+    if draftTo.trim() == ""
+      focus("compose-to")
+    else
+      composing = false
+      say("Mensagem enviada", "send", "", "")
+  action closeCompose
+    composing = false
+
+  // Window shortcuts. Single letters act only while no field has the focus.
+  action keys(k: string, e: KeyboardEvent)
+    if (e.ctrlKey or e.metaKey) and k == "k"
+      preventDefault()
+      focus("search")
+    else if (e.ctrlKey or e.metaKey) and k == "Enter" and composing
+      preventDefault()
+      send()
+    else if k == "Escape" and composing
+      composing = false
+    else if not searchOpen and not composing and not e.ctrlKey and not e.metaKey and not e.altKey
+      if k == "j" or k == "ArrowDown"
+        preventDefault()
+        step(1)
+      else if k == "k" or k == "ArrowUp"
+        preventDefault()
+        step(-1)
+      else if k == "e"
+        archiveSelected()
+      else if k == "#" or k == "Delete"
+        trashSelected()
+      else if k == "s"
+        toggleFlag()
+      else if k == "r"
+        reply()
+      else if k == "c"
+        compose()
+      else if k == "/"
+        preventDefault()
+        focus("search")
 
   view
-    main navigationKey=`${top(nav).id}` navigate=follow testId="app" width="100%" height="100%"
-      for e in stack(nav) key=e.id
-        if e.name == "inbox"
-          column navigationKey=`${e.id}` navigationSplit="split" navigationScroll="inbox-list" position="absolute" inset=0
-            display="flex" flex-direction="column"
-            header display="flex" flex-wrap="wrap" align-items="center" gap=8 padding="8px 16px"
-              text "Entrada" role="heading" aria-level=1 flex=1
-              input type="search" value=query input=search placeholder="Buscar" aria-label="Buscar mensagens"
-                testId="search" width="100%"
-            if failed(inbox)
-              EmptyState(symbol="symbol:alert", title="Não foi possível abrir a caixa", message="Algo deu errado ao ler as mensagens.")
-                button press=reload testId="retry"
-                  text "Tentar de novo"
-            else if inbox.length == 0 and not pending(inbox)
-              EmptyState(symbol="symbol:document", title="Caixa vazia", message="As mensagens novas aparecem aqui.")
-            else if shown.length == 0 and not pending(inbox)
-              column testId="no-results" flex=1 min-height=0
-                EmptyState(symbol="symbol:search", title=`Nada encontrado para “${query.trim()}”`, message="Confira a grafia ou tente outra busca.")
+    row testId="app" width="100%" height="100%" position="relative" font-family="Rubik" color="#141b2b" font-size=13
+      key=keys background-color="#e9f0fb"
+      background-image="radial-gradient(70% 60% at 0% 0%, rgba(125,175,255,0.55), transparent 70%), radial-gradient(60% 60% at 100% 0%, rgba(90,205,255,0.35), transparent 70%), radial-gradient(80% 70% at 40% 100%, rgba(160,195,255,0.45), transparent 70%), radial-gradient(50% 50% at 100% 100%, rgba(40,100,230,0.20), transparent 70%)"
+
+      // Sidebar: a glass panel standing off the window's edge.
+      column width=232 flex-shrink=0 margin=10 padding="14px 10px" border-radius=18 gap=2
+        background-color="rgba(255,255,255,0.58)"
+        box-shadow="inset 0 0 0 1px rgba(255,255,255,0.8), 0 8px 24px -10px rgba(30,60,130,0.28)"
+        text "Favoritos" font-size=11 font-weight=600 color="#7c8798" padding="10px 10px 6px"
+        SideButton(box="inbox", label="Entrada unificada", icon="inbox", ink="#2f6bff", dot="", count=unreadLive.length, active=(box == "inbox"), pick=pickBox)
+        SideButton(box="vip", label="VIPs", icon="star", ink="#e3a21a", dot="", count=live.filter(m => m.vip).length, active=(box == "vip"), pick=pickBox)
+        SideButton(box="flagged", label="Sinalizados", icon="flag", ink="#f97316", dot="", count=live.filter(m => isFlagged(m, flips)).length, active=(box == "flagged"), pick=pickBox)
+        SideButton(box="archive", label="Arquivo", icon="archive", ink="#64748b", dot="", count=archived.length, active=(box == "archive"), pick=pickBox)
+        SideButton(box="trash", label="Lixeira", icon="trash", ink="#64748b", dot="", count=deleted.length, active=(box == "trash"), pick=pickBox)
+        text "Contas" font-size=11 font-weight=600 color="#7c8798" padding="14px 10px 6px"
+        SideButton(box="Pessoal", label="Pessoal", icon="", ink="", dot="#ea4335", count=unreadLive.filter(m => m.account == "Pessoal").length, active=(box == "Pessoal"), pick=pickBox)
+        SideButton(box="Trabalho", label="Trabalho", icon="", ink="", dot="#2f6bff", count=unreadLive.filter(m => m.account == "Trabalho").length, active=(box == "Trabalho"), pick=pickBox)
+        SideButton(box="Projetos", label="Projetos", icon="", ink="", dot="#14b8a6", count=unreadLive.filter(m => m.account == "Projetos").length, active=(box == "Projetos"), pick=pickBox)
+
+      // List: category pills, the Priority block, then Today and Yesterday.
+      column width=420 flex-shrink=0 min-height=0 border-right-width=1 border-right-style="solid" border-right-color="rgba(20,40,80,0.06)"
+        row align-items="center" gap=10 padding="18px 16px 10px 20px"
+          column flex=1 gap=2
+            text title role="heading" aria-level=1 font-size=22 font-weight=650 testId="list-title"
+            if searching
+              text (shown.length == 1 ? "1 resultado" : `${shown.length} resultados`) font-size=12 color="#7c8798" testId="result-count"
             else
-              list id="inbox-list" appearance="auto" listStyle="plain" flex=1 min-height=0
-                section
-                  for m in shown key=m.id
-                    link href=path("message", m.id) testId=`msg-${m.id}`
-                      column flex=1 min-width=0 gap=2
-                        row display="flex" gap=8 align-items="baseline"
-                          text m.fromName flex=1 min-width=0 line-clamp=1
-                            font-weight=(m.unread ? 600 : 400) testId=`msg-from-${m.id}`
-                          text m.date font="-exact-footnote" color="-exact-secondary-label"
-                        text m.subject line-clamp=1 font-weight=(m.unread ? 600 : 400) testId=`msg-subject-${m.id}`
-                        text m.preview line-clamp=1 font="-exact-subheadline" color="-exact-secondary-label"
-        if e.name == "message"
-          column navigationKey=`${e.id}` navigationScroll="message-body" position="absolute" inset=0
-            display="flex" flex-direction="column"
-            for m in inbox.filter(x => x.id == e.params.id) key=m.id
-              header display="flex" align-items="center" padding="8px 16px"
-                text m.subject role="heading" aria-level=2 testId="detail-subject"
-              scroll id="message-body" flex=1 min-height=0 padding=16
-                column gap=4
-                  text `${m.fromName} <${m.fromAddress}>` testId="detail-from"
-                  text m.date font="-exact-footnote" color="-exact-secondary-label"
-                text m.body margin-top=16 white-space="pre-wrap" testId="detail-body"
+              text (unreadLive.length == 1 ? "1 não lida" : `${unreadLive.length} não lidas`) font-size=12 color="#7c8798"
+          row class=Capsule
+            button appearance="none" class=CapsuleButton press=applyFilter("unread") aria-label="Só não lidas" testId="list-unread"
+              Icon(name="filter", ink=(filter == "unread" ? "#2f6bff" : "#334155"), size=16)
+            button appearance="none" class=CapsuleButton press=markAllRead aria-label="Marcar todas como lidas" testId="list-read-all"
+              Icon(name="check", ink="#334155", size=16)
+        if box == "inbox" and not searching
+          row gap=6 padding="4px 16px 12px 20px" -exact-layout-transition=(still ? "none" : "300ms ease")
+            button appearance="none" press=pickCategory("primary") class=(category == "primary" ? PillOn : Pill) testId="cat-primary" aria-label="Principal"
+              -exact-layout-transition=(still ? "none" : "300ms cubic-bezier(0.2, 0.8, 0.2, 1)")
+              Icon(name="person", ink=(category == "primary" ? "#ffffff" : "#46536a"), size=15)
+              if category == "primary"
+                text "Principal" animation=(still ? "none" : "fadeIn 220ms ease both")
+            button appearance="none" press=pickCategory("shopping") class=(category == "shopping" ? PillOn : Pill) testId="cat-shopping" aria-label="Compras"
+              -exact-layout-transition=(still ? "none" : "300ms cubic-bezier(0.2, 0.8, 0.2, 1)")
+              Icon(name="cart", ink=(category == "shopping" ? "#ffffff" : "#46536a"), size=15)
+              if category == "shopping"
+                text "Compras" animation=(still ? "none" : "fadeIn 220ms ease both")
+            button appearance="none" press=pickCategory("transactions") class=(category == "transactions" ? PillOn : Pill) testId="cat-transactions" aria-label="Transações"
+              -exact-layout-transition=(still ? "none" : "300ms cubic-bezier(0.2, 0.8, 0.2, 1)")
+              Icon(name="receipt", ink=(category == "transactions" ? "#ffffff" : "#46536a"), size=15)
+              if category == "transactions"
+                text "Transações" animation=(still ? "none" : "fadeIn 220ms ease both")
+            button appearance="none" press=pickCategory("updates") class=(category == "updates" ? PillOn : Pill) testId="cat-updates" aria-label="Novidades"
+              -exact-layout-transition=(still ? "none" : "300ms cubic-bezier(0.2, 0.8, 0.2, 1)")
+              Icon(name="megaphone", ink=(category == "updates" ? "#ffffff" : "#46536a"), size=15)
+              if category == "updates"
+                text "Novidades" animation=(still ? "none" : "fadeIn 220ms ease both")
+        if shown.length == 0 and not pending(inbox)
+          column testId=(searching ? "no-results" : "empty") flex=1 min-height=0 align-items="center" justify-content="center" gap=6 padding=24
+            animation=(still ? "none" : "fadeIn 240ms ease both")
+            if searching
+              Icon(name="search", ink="#a9b4c6", size=28)
+              text (query.trim() != "" ? `Nada encontrado para “${query.trim()}”` : "Nenhuma mensagem com esse filtro") font-size=14 font-weight=500
+              text "Confira a grafia ou tente outra busca." font-size=12.5 color="#7c8798"
+            else
+              Icon(name="check", ink="#2f6bff", size=30)
+              text "Tudo em dia" font-size=15 font-weight=600
+              text "Nenhuma mensagem aqui." font-size=12.5 color="#7c8798"
+        else
+          scroll id="inbox-list" flex=1 min-height=0 padding="0 12px 20px 14px"
+            if priority.length > 0
+              column border-radius=16 padding="6px 4px 4px" margin-bottom=4
+                background-image="linear-gradient(180deg, #f3f8ff, #e8f1ff)"
+                box-shadow="inset 0 1px 0 rgba(255,255,255,0.9), 0 10px 26px -14px rgba(30,80,200,0.40), 0 0 0 1px rgba(47,107,255,0.14)"
+                -exact-layout-transition=(still ? "none" : "320ms cubic-bezier(0.2, 0.8, 0.2, 1)")
+                row justify-content="space-between" padding="6px 8px 6px"
+                  text "Prioridade" font-size=12 font-weight=600 color="#1d4ed8"
+                  text priority.length.toString() class=Mono font-size=12 color="#1d4ed8"
+                for m, i in priority key=m.id
+                  MessageRow(m=m, active=(m.id == selected), unread=isUnread(m, seen), flagged=isFlagged(m, flips), delay=(i * 40), still=still, pick=pick)
+            if today.length > 0 or firstGroups.length > 0 or laterGroups.length > 0
+              text "Hoje" font-size=12 font-weight=600 color="#6f7b8f" padding="12px 8px 6px"
+            for g, i in firstGroups key=g.id
+              GroupRow(g=g, items=bundled.filter(m => m.group == g.id), open=expanded.includes(g.id), selected=selected, seen=seen, flips=flips, delay=((i + 3) * 40), still=still, toggle=toggleGroup, pick=pick)
+            for m, i in today key=m.id
+              MessageRow(m=m, active=(m.id == selected), unread=isUnread(m, seen), flagged=isFlagged(m, flips), delay=((i + 4) * 40), still=still, pick=pick)
+            for g, i in laterGroups key=g.id
+              GroupRow(g=g, items=bundled.filter(m => m.group == g.id), open=expanded.includes(g.id), selected=selected, seen=seen, flips=flips, delay=((i + 7) * 40), still=still, toggle=toggleGroup, pick=pick)
+            if yesterday.length > 0
+              text "Ontem" font-size=12 font-weight=600 color="#6f7b8f" padding="12px 8px 6px"
+            for m, i in yesterday key=m.id
+              MessageRow(m=m, active=(m.id == selected), unread=isUnread(m, seen), flagged=isFlagged(m, flips), delay=((i + 8) * 40), still=still, pick=pick)
+
+      // Reading pane: the message scrolls under the action capsules.
+      column flex=1 min-width=0 position="relative" background-color="#ffffff"
+        scroll id="message-body" position="absolute" inset=0 padding="72px 46px 40px"
+          if open.length == 0
+            column testId="nothing-open" height="100%" align-items="center" justify-content="center" gap=8
+              animation=(still ? "none" : "fadeIn 300ms ease both")
+              Icon(name="inbox", ink="#c3cede", size=44)
+              text "Nenhuma mensagem aberta" font-size=14 font-weight=500 color="#6f7b8f"
+              text "Escolha uma na lista ou use j e k." font-size=12.5 color="#94a3b8"
+          for m in open key=m.id
+            column gap=0 max-width=760 animation=(still ? "none" : "reveal 280ms cubic-bezier(0.2, 0.8, 0.2, 1) both")
+              text m.subject role="heading" aria-level=2 font-size=24 font-weight=650 margin="8px 0 16px" testId="detail-subject"
+              row gap=14 align-items="center"
+                column box-shadow="0 6px 14px -6px rgba(15,40,100,0.4)" border-radius=22
+                  Avatar(initials=m.initials, from=m.tintFrom, to=m.tintTo, size=44)
+                column flex=1 min-width=0 gap=1
+                  text m.fromName font-weight=600 font-size=15 testId="detail-from"
+                  text m.fromAddress class=Mono font-size=12 color="#7c8798"
+                  text `Para: você · ${m.account}` font-size=12 color="#7c8798"
+                column align-items="flex-end" gap=6
+                  text m.date class=Mono font-size=12 color="#7c8798"
+                  if isFlagged(m, flips)
+                    row gap=5 align-items="center" padding="2px 8px" border-radius=999 background-color="#fff1e6" testId="detail-flag"
+                      animation=(still ? "none" : "pop 360ms cubic-bezier(0.34, 1.56, 0.64, 1) both")
+                      Icon(name="flagfill", ink="#f97316", size=11)
+                      text "Sinalizada" font-size=11.5 font-weight=500 color="#c2410c"
+              row align-items="center" gap=10 margin="16px 0 18px"
+                view flex=1 height=1 background-color="rgba(20,40,80,0.08)"
+                row class=Capsule
+                  button appearance="none" class=CapsuleButton press=trashSelected aria-label="Apagar"
+                    Icon(name="trash", ink="#334155", size=14)
+                  view width=1 height=16 background-color="rgba(20,40,80,0.12)"
+                  button appearance="none" class=CapsuleButton press=reply aria-label="Responder"
+                    Icon(name="reply", ink="#334155", size=14)
+                  button appearance="none" class=CapsuleButton press=reply aria-label="Responder a todos"
+                    Icon(name="replyall", ink="#334155", size=14)
+                  button appearance="none" class=CapsuleButton press=forward aria-label="Encaminhar"
+                    Icon(name="forward", ink="#334155", size=14)
+                view flex=1 height=1 background-color="rgba(20,40,80,0.08)"
+              if m.summary != ""
+                column border-radius=16 padding="14px 16px" margin-bottom=22 gap=6
+                  background-image="linear-gradient(135deg, rgba(47,107,255,0.09), rgba(56,189,248,0.07) 60%, rgba(47,107,255,0.04))"
+                  box-shadow="inset 0 0 0 1px rgba(47,107,255,0.18)"
+                  row gap=8 align-items="center"
+                    Icon(name="sparkle", ink="#2563eb", size=15)
+                    text "Resumo" font-size=12 font-weight=600 color="#2563eb"
+                  text m.summary font-size=13.5 line-height=1.55 color="#2f3a4d" testId="detail-summary"
+                  if m.replies.length > 0
+                    row gap=8 margin-top=6 flex-wrap="wrap"
+                      for r, i in m.replies key=r
+                        button appearance="none" class=Reply press=replyWith(r) testId=`quick-reply-${i}`
+                          text r
+              text m.body font-size=14.5 line-height=1.65 color="#253042" white-space="pre-wrap" testId="detail-body"
+              if m.attachment != ""
+                button appearance="none" class=AttachCard margin-top=20 align-self="flex-start" aria-label=`Anexo ${m.attachment}`
+                  column width=36 height=40 border-radius=8 align-items="center" justify-content="center"
+                    background-image=(fileKind(m.attachment) == "PDF" ? "linear-gradient(180deg, #ff6b6b, #e24848)" : "linear-gradient(180deg, #5ab0ff, #2f6bff)")
+                    text fileKind(m.attachment) color="#ffffff" font-size=9.5 font-weight=700
+                  column gap=2 align-items="flex-start"
+                    text m.attachment font-size=13 font-weight=500 color="#141b2b"
+                    text m.attachmentSize class=Mono font-size=11 color="#7c8798"
+        // The capsules float over the message.
+        row position="absolute" top=14 left=22 right=22 gap=10 align-items="center" z-index=4
+          row class=Capsule
+            button appearance="none" class=CapsuleButton press=compose aria-label="Escrever" testId="act-compose"
+              Icon(name="compose", ink="#334155", size=16)
+          row class=Capsule
+            button appearance="none" class=CapsuleButton press=reply aria-label="Responder" testId="act-reply"
+              Icon(name="reply", ink="#334155", size=16)
+            button appearance="none" class=CapsuleButton press=reply aria-label="Responder a todos"
+              Icon(name="replyall", ink="#334155", size=16)
+            button appearance="none" class=CapsuleButton press=forward aria-label="Encaminhar" testId="act-forward"
+              Icon(name="forward", ink="#334155", size=16)
+          row class=Capsule
+            button appearance="none" class=CapsuleButton press=archiveSelected testId="act-archive"
+              aria-label=(box == "archive" or box == "trash" ? "Mover para a Entrada" : "Arquivar")
+              Icon(name=(box == "archive" or box == "trash" ? "inbox" : "archive"), ink="#334155", size=16)
+            button appearance="none" class=CapsuleButton press=trashSelected aria-label="Apagar" testId="act-trash"
+              Icon(name="trash", ink="#334155", size=16)
+          row class=Capsule
+            button appearance="none" class=CapsuleButton press=toggleFlag testId="act-flag"
+              aria-label=(selectedFlagged ? "Tirar a sinalização" : "Sinalizar")
+              Icon(name=(selectedFlagged ? "flagfill" : "flag"), ink="#f97316", size=16)
+          view flex=1
+          SearchBox(query=query, filter=filter, open=searchOpen, wide=(searchOpen or searching), hits=hits, recent=recent, still=still, edit=search, focusIn=openSearch, focusOut=closeSearch, keys=searchKey, clear=clearSearch, applyFilter=applyFilter, useRecent=useRecent, pickHit=pickHit)
+
+      if composing
+        ComposeSheet(to=draftTo, subject=draftSubject, body=draftBody, still=still, setTo=setTo, setSubject=setSubject, setBody=setBody, send=send, close=closeCompose)
+      row position="absolute" bottom=24 left=0 right=0 justify-content="center" pointer-events="none" z-index=30
+        for s in toastKeys key=s
+          Toast(message=toast, icon=toastIcon, canUndo=(undoId != ""), still=still, undo=undo, dismiss=dismissToast)

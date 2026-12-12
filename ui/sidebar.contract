@@ -1,0 +1,25 @@
+// One mailbox in the sidebar: an icon (or an account's colour dot), its name and a count.
+
+use Mono, SideItem, SideItemOn from "./theme.contract"
+use Icon from "./icon.contract"
+
+component SideButton
+  props
+    box: string
+    label: string
+    icon: string
+    ink: string
+    dot: string
+    count: number
+    active: bool
+    pick: action
+  view
+    button appearance="none" class=(active ? SideItemOn : SideItem) press=pick(box) testId=`box-${box}`
+      aria-current=(active ? "page" : "false")
+      if dot != ""
+        view width=9 height=9 border-radius=3 background-color=dot margin="0 4px"
+      else
+        Icon(name=icon, ink=ink, size=17)
+      text label flex=1 font-size=13.5 font-weight=(active ? 550 : 400) text-align="start" color="#141b2b"
+      if count > 0
+        text count.toString() class=Mono font-size=11.5 color="#7c8798"
