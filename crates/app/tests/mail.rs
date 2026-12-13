@@ -267,13 +267,24 @@ fn the_toast_should_leave_after_a_few_seconds(cx: &mut TestAppContext) {
     assert_eq!(app.toast(cx), None);
 }
 
-/// The sample, but every body fails to load, and each ask is counted.
-struct BrokenBodies {
+/// The sample, but every message has the same body (or fails to load it the same way), and each ask is counted.
+struct FixedBodies {
     sample: Arc<Sample>,
+    body: Result<String, Failure>,
     asked: AtomicUsize,
 }
 
-impl Mailbox for BrokenBodies {
+impl FixedBodies {
+    fn new(sample: Arc<Sample>, body: Result<String, Failure>) -> Self {
+        Self {
+            sample,
+            body,
+            asked: AtomicUsize::new(0),
+        }
+    }
+}
+
+impl Mailbox for FixedBodies {
     fn accounts(&self) -> Vec<String> {
         self.sample.accounts()
     }
@@ -288,7 +299,10 @@ impl Mailbox for BrokenBodies {
     }
     fn body(&self, _: &str) -> Result<String, Failure> {
         self.asked.fetch_add(1, Ordering::SeqCst);
-        Err("rede fora".into())
+        self.body.clone()
+    }
+    fn attachment(&self, id: &str) -> Result<Vec<u8>, Failure> {
+        self.sample.attachment(id)
     }
     fn act(&self, act: &Act, ids: &[String]) -> Result<Vec<String>, Failure> {
         self.sample.act(act, ids)
@@ -319,10 +333,7 @@ impl Mailbox for BrokenBodies {
 #[gpui_kit::test]
 fn a_body_that_fails_should_be_asked_for_once(cx: &mut TestAppContext) {
     let sample = Arc::new(Sample::new(common::today()));
-    let broken = Arc::new(BrokenBodies {
-        sample: sample.clone(),
-        asked: AtomicUsize::new(0),
-    });
+    let broken = Arc::new(FixedBodies::new(sample.clone(), Err("rede fora".into())));
     let app = common::open_over(cx, broken.clone(), sample);
     app.click(cx, "message-1");
 
@@ -331,4 +342,64 @@ fn a_body_that_fails_should_be_asked_for_once(cx: &mut TestAppContext) {
     }
 
     assert_eq!(broken.asked.load(Ordering::SeqCst), 1);
+}
+
+#[gpui_kit::test]
+fn a_link_in_a_body_should_open_in_the_browser(cx: &mut TestAppContext) {
+    let sample = Arc::new(Sample::new(common::today()));
+    let body = "<body style=\"margin:0\"><a href=\"https://exemplo.com/fatura\" \
+                style=\"display:block;width:120px;height:30px\">Veja a fatura</a></body>";
+    let app = common::open_over(cx, Arc::new(FixedBodies::new(sample.clone(), Ok(body.into()))), sample);
+    app.click(cx, "message-1");
+
+    app.click(cx, "body-link-0");
+
+    assert_eq!(cx.opened_url().as_deref(), Some("https://exemplo.com/fatura"));
+}
+
+#[gpui_kit::test]
+fn an_attachment_should_open_with_the_system(cx: &mut TestAppContext) {
+    let app = common::open(cx);
+    app.click(cx, "message-1");
+
+    app.click(cx, "attachment");
+
+    let opened = cx.opened_path().expect("the attachment opened");
+    let written = std::fs::read_to_string(&opened).ok();
+    // The test's files folder, above the attachment's own.
+    if let Some(folder) = opened.parent().and_then(std::path::Path::parent) {
+        let _ = std::fs::remove_dir_all(folder);
+    }
+    assert_eq!(
+        (opened.file_name().and_then(|n| n.to_str()), written.as_deref()),
+        (
+            Some("Contrato-revisado-v3.pdf"),
+            Some("Anexo de exemplo: Contrato-revisado-v3.pdf")
+        )
+    );
+}
+
+#[gpui_kit::test]
+fn a_sent_message_should_say_it_went_from_you(cx: &mut TestAppContext) {
+    let app = common::open(cx);
+    app.press(cx, "ctrl-n");
+    app.type_text(cx, "bia@example.com");
+    app.click(cx, "compose-send");
+    app.click(cx, "box-sent");
+    let sent = app.stored_ids(&Place::Sent);
+
+    app.click(cx, &format!("message-{}", sent[0]));
+
+    let who = app.label(cx, "head-who").unwrap_or_default();
+    assert!(who.starts_with("De: você"), "{who}");
+}
+
+#[gpui_kit::test]
+fn a_received_message_should_say_it_came_to_you(cx: &mut TestAppContext) {
+    let app = common::open(cx);
+
+    app.click(cx, "message-1");
+
+    let who = app.label(cx, "head-who").unwrap_or_default();
+    assert!(who.starts_with("Para: você"), "{who}");
 }

@@ -8,7 +8,7 @@ use pmail_ews::soap::Respond;
 #[test]
 fn every_verb_the_command_takes_is_an_action() {
     let verbs = [
-        "read", "unread", "flag", "unflag", "delete", "archive", "trash", "inbox",
+        "read", "unread", "flag", "unflag", "delete", "archive", "trash", "inbox", "sent",
     ];
     let actions = [
         Action::Read,
@@ -19,6 +19,7 @@ fn every_verb_the_command_takes_is_an_action() {
         Action::Archive,
         Action::Trash,
         Action::Inbox,
+        Action::Sent,
     ];
     for (verb, action) in verbs.iter().zip(actions) {
         assert_eq!(verb.parse::<Action>().unwrap(), action);

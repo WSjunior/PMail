@@ -293,6 +293,7 @@ pub fn inbox() -> Vec<Message> {
             summary: non_empty(m.summary),
             replies: m.replies.iter().map(|&r| r.into()).collect(),
             attachment: non_empty(m.attachment.0).map(|name| Attachment {
+                id: name.clone(),
                 name,
                 size: m.attachment.1.into(),
             }),

@@ -8,6 +8,20 @@ fn fixture(name: &str) -> String {
 }
 
 #[test]
+fn attachment_reply_gives_the_file_with_its_bytes() {
+    let file = soap::parse_file(&fixture("attachments.xml")).unwrap();
+    assert_eq!(
+        (file.name.as_str(), file.content.as_slice()),
+        ("logo.png", b"\x89PNG\r\n\x1a\n".as_slice())
+    );
+}
+
+#[test]
+fn an_attachment_reply_without_a_file_is_an_error() {
+    assert!(soap::parse_file(&fixture("refused.xml")).is_err());
+}
+
+#[test]
 fn body_request_asks_for_the_html_body_and_its_attachments() {
     let xml = soap::get_body("AAMk-one");
     assert!(xml.contains("<t:BodyType>HTML</t:BodyType>"));

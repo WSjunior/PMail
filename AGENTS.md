@@ -48,7 +48,10 @@ entry in `[workspace.dependencies]` when another crate uses it.
   upstream variable font with `fonttools varLib.instancer`.
 - A message's body is mail HTML, which needs a browser's layout: `body.rs` lays it out with Blitz and paints it on
   the CPU, off the UI thread, into an image the reader shows. gpui-kit's `TextView` drops the CSS, and a child
-  webview embeds only under X11 on Linux.
+  webview embeds only under X11 on Linux. Blitz drops a table cell whose `display` is no longer a cell, so the
+  phone rules of responsive mail (`max-width` media queries) are turned off; the root's scroll width misses tables
+  that overflow, so the body's width is measured from its boxes. Links are areas over the image, listed while
+  painting.
 - The window has no title bar of its own: the system draws the frame.
 
 ## Rust

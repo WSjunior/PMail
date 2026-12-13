@@ -9,6 +9,7 @@ mod reader;
 mod sidebar;
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -19,7 +20,7 @@ use gpui_kit::{
     ParentElement as _, Pixels, Render, RenderImage, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
     TestSupportExt as _, Window, actions, div, linear_color_stop, linear_gradient, px, rgb,
 };
-use pmail_core::Message;
+use pmail_core::{Attachment, Message};
 use smallvec::smallvec;
 
 use crate::body;
@@ -61,6 +62,8 @@ pub struct Setup {
     pub prefs: Prefs,
     /// Where changed settings are written; none keeps them for this run only.
     pub prefs_path: Option<std::path::PathBuf>,
+    /// Where an attachment is written for the system to open it.
+    pub files: std::path::PathBuf,
     pub today: chrono::NaiveDate,
 }
 
@@ -114,6 +117,7 @@ pub struct MailWindow {
     accounts_file: Arc<dyn Accounts>,
     prefs: Prefs,
     prefs_path: Option<std::path::PathBuf>,
+    files: std::path::PathBuf,
     settings: Option<Entity<SettingsView>>,
     /// The send question is open over the compose sheet.
     asking: bool,
@@ -145,6 +149,8 @@ pub struct MailWindow {
     toast_timer: Option<Task<()>>,
     /// Counts the toasts, so an answer that arrives late offers "Desfazer" only on the toast it said.
     toast_seq: u64,
+    /// The toast (by its `toast_seq`) whose move the server has not answered yet: it stays up until then.
+    awaiting: Option<u64>,
     /// A newer folder listing makes an older answer stale.
     folders_generation: u64,
     search: Entity<InputState>,
@@ -184,6 +190,7 @@ struct PaintedBody {
     key: BodyKey,
     image: Arc<RenderImage>,
     height: Pixels,
+    links: Vec<body::Link>,
 }
 
 impl MailWindow {
@@ -193,6 +200,7 @@ impl MailWindow {
             accounts: accounts_file,
             prefs,
             prefs_path,
+            files,
             today,
         } = setup;
         let folder_name = cx.new(|cx| InputState::new(window, cx).placeholder("Nome da pasta"));
@@ -216,6 +224,7 @@ impl MailWindow {
             accounts_file,
             prefs,
             prefs_path,
+            files,
             settings: None,
             asking: false,
             confirm_focus: cx.focus_handle(),
@@ -234,6 +243,7 @@ impl MailWindow {
             loading: true,
             toast: None,
             toast_timer: None,
+            awaiting: None,
             toast_seq: 0,
             folders_generation: 0,
             search,
@@ -376,16 +386,25 @@ impl MailWindow {
         self.toast = Some(text);
         self.toast_seq += 1;
         self.undo = None;
+        self.awaiting = None;
+        self.hide_toast_in(wait, cx);
+        cx.notify();
+    }
+
+    /// Takes the toast away after `wait`, unless it is still waiting on the server for its "Desfazer".
+    fn hide_toast_in(&mut self, wait: Duration, cx: &mut Context<Self>) {
         self.toast_timer = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(wait).await;
             this.update(cx, |this, cx| {
+                if this.awaiting.is_some() {
+                    return;
+                }
                 this.toast = None;
                 this.undo = None;
                 cx.notify();
             })
             .ok();
         }));
-        cx.notify();
     }
 
     /// The open message's id.
@@ -554,12 +573,12 @@ impl MailWindow {
         let mut undo: Option<(Act, u64)> = None;
         let leaves = matches!(
             act,
-            Act::Archive | Act::Trash | Act::ToInbox | Act::Delete | Act::Move(_)
+            Act::Archive | Act::Trash | Act::ToInbox | Act::ToSent | Act::Delete | Act::Move(_)
         );
         // What puts the messages back where they are now, for the toast's "Desfazer"; nothing brings back a deleted one.
         let back = match (&act, &self.inbox.place) {
-            // Nothing moves a message back to Sent.
-            (Act::Delete | Act::Read | Act::Unread | Act::Flag | Act::Unflag, _) | (_, Place::Sent) => None,
+            (Act::Delete | Act::Read | Act::Unread | Act::Flag | Act::Unflag, _) => None,
+            (_, Place::Sent) => Some(Act::ToSent),
             (_, Place::Archive) => Some(Act::Archive),
             (_, Place::Trash) => Some(Act::Trash),
             (_, Place::Folder(id)) => Some(Act::Move(id.clone())),
@@ -604,6 +623,8 @@ impl MailWindow {
             };
             self.say(said, cx);
             undo = back.map(|back| (back, self.toast_seq));
+            // A slow server must not cost the "Desfazer": the toast stays until it answers.
+            self.awaiting = undo.as_ref().map(|(_, seq)| *seq);
             if let Some(next) = next {
                 self.select(next, cx);
             }
@@ -617,6 +638,10 @@ impl MailWindow {
         cx.spawn(async move |this, cx| {
             let done = cx.background_spawn(async move { source.act(&act, &ids) }).await;
             this.update(cx, |this, cx| {
+                let awaited = undo.as_ref().is_some_and(|(_, seq)| this.awaiting == Some(*seq));
+                if awaited {
+                    this.awaiting = None;
+                }
                 match done {
                     Err(error) => {
                         this.say(format!("Não consegui: {error}"), cx);
@@ -624,13 +649,16 @@ impl MailWindow {
                     }
                     Ok(now) => {
                         // "Desfazer" shows once the server has moved them, with the ids they have there now, and only
-                        // while the toast still says what was done.
+                        // while the toast still says what was done; it gets the toast's whole time from then.
                         if let Some((back, seq)) = undo
                             && this.toast_seq == seq
                             && this.toast.is_some()
                             && !now.is_empty()
                         {
                             this.undo = Some((back, now));
+                            this.hide_toast_in(TOAST, cx);
+                        } else if awaited {
+                            this.hide_toast_in(TOAST, cx);
                         }
                         if this.generation != mark {
                             this.reload(cx);
@@ -906,6 +934,25 @@ impl MailWindow {
         cx.notify();
     }
 
+    /// Fetches the attachment, writes it to the files folder under its own name and hands it to the system to
+    /// open, as Thunderbird opens an attachment.
+    pub(crate) fn open_attachment(&mut self, attachment: Attachment, cx: &mut Context<Self>) {
+        let (source, folder) = (self.source.clone(), self.files.clone());
+        cx.spawn(async move |this, cx| {
+            let saved = cx
+                .background_spawn(async move {
+                    let content = source.attachment(&attachment.id)?;
+                    save_attachment(&folder, &attachment, &content).map_err(|e| e.to_string())
+                })
+                .await;
+            this.update(cx, |this, cx| match saved {
+                Ok(path) => cx.open_with_system(&path),
+                Err(error) => this.say(format!("Não consegui abrir o anexo: {error}"), cx),
+            })
+        })
+        .detach();
+    }
+
     /// Starts painting the open message's body when what is on screen is for another message, width or scale.
     #[expect(
         clippy::cast_possible_truncation,
@@ -963,6 +1010,37 @@ impl MailWindow {
             })
         })
         .detach();
+    }
+}
+
+/// Writes the file under its own name in a folder of its own (two messages' "fatura.pdf" are two files), inside
+/// `folder`, which only this user may read: one that someone else made or points elsewhere fails here.
+fn save_attachment(folder: &Path, attachment: &Attachment, content: &[u8]) -> std::io::Result<PathBuf> {
+    use std::hash::{BuildHasher as _, BuildHasherDefault, DefaultHasher};
+
+    std::fs::create_dir_all(folder)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700))?;
+    }
+    let own = folder.join(format!(
+        "{:016x}",
+        BuildHasherDefault::<DefaultHasher>::default().hash_one(&attachment.id)
+    ));
+    std::fs::create_dir_all(&own)?;
+    let path = own.join(file_name(&attachment.name));
+    std::fs::write(&path, content)?;
+    Ok(path)
+}
+
+/// The last part of an attachment's name, so a name with folders in it stays inside the files folder.
+fn file_name(name: &str) -> String {
+    let name = name.rsplit(['/', '\\']).next().unwrap_or_default().trim();
+    if name.is_empty() || name == "." || name == ".." {
+        "anexo".to_owned()
+    } else {
+        name.to_owned()
     }
 }
 
@@ -1172,6 +1250,11 @@ impl PaintedBody {
         let height = px(painted.height as f32 / key.scale);
         let frame = image::RgbaImage::from_raw(painted.width, painted.height, painted.bgra)?;
         let image = Arc::new(RenderImage::new(smallvec![image::Frame::new(frame)]));
-        Some(Self { key, image, height })
+        Some(Self {
+            key,
+            image,
+            height,
+            links: painted.links,
+        })
     }
 }

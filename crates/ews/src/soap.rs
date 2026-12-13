@@ -5,6 +5,8 @@
 
 use std::fmt::Write;
 
+use base64::Engine as _;
+use base64::prelude::BASE64_STANDARD;
 use chrono::{DateTime, SecondsFormat, Utc};
 use roxmltree::{Document, Node};
 use serde::Serialize;
@@ -100,6 +102,8 @@ pub struct Item {
     /// The first file attachment's name and size, or empty.
     pub attachment: String,
     pub attachment_size: String,
+    /// What `GetAttachment` fetches that attachment by, or empty.
+    pub attachment_id: String,
 }
 
 /// A message's HTML body and the attachments it shows inline by `cid:`.
@@ -245,6 +249,11 @@ fn item(node: &Node) -> Item {
         to_address: field(recipient, "EmailAddress"),
         attachment: field(attachment, "Name"),
         attachment_size: field(attachment, "Size").parse().map_or_default(mail::size),
+        attachment_id: attachment
+            .and_then(|a| child(&a, "AttachmentId"))
+            .and_then(|n| n.attribute("Id"))
+            .unwrap_or_default()
+            .to_owned(),
     }
 }
 
@@ -322,6 +331,37 @@ pub fn parse_attachments(xml: &str) -> Result<Vec<Picture>, Error> {
             }
         })
         .collect())
+}
+
+/// An attachment's file, as `GetAttachment` answers it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct File {
+    pub name: String,
+    pub content: Vec<u8>,
+}
+
+/// The first file `GetAttachment` answered.
+///
+/// # Errors
+/// [`Error::Server`] for a fault, a refused request or no file, [`Error::Xml`] for a reply that is no EWS or content
+/// that is not base64.
+pub fn parse_file(xml: &str) -> Result<File, Error> {
+    let doc = parse(xml)?;
+    fault(&doc)?;
+    let file = doc
+        .descendants()
+        .filter(|n| is(n, MESSAGES, "GetAttachmentResponseMessage") && n.attribute("ResponseClass") == Some("Success"))
+        .flat_map(|m| m.descendants())
+        .find(|n| is(n, TYPES, "FileAttachment"))
+        .ok_or_else(|| Error::Server("o anexo não veio na resposta".into()))?;
+    let field = |name| child(&file, name).map_or_default(|c| text(&c));
+    let content = BASE64_STANDARD
+        .decode(field("Content").trim())
+        .map_err(|e| Error::Xml(format!("conteúdo do anexo: {e}")))?;
+    Ok(File {
+        name: field("Name"),
+        content,
+    })
 }
 
 /// Sends the message and keeps it in Sent Items.

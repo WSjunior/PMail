@@ -6,7 +6,7 @@ use gpui_kit::{
     AnyElement, ClickEvent, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, img, px, rgb, rgba,
 };
-use pmail_core::Message;
+use pmail_core::{Attachment, Message};
 
 use super::{MailWindow, READER_PAD};
 use crate::icons::icon;
@@ -212,7 +212,26 @@ impl MailWindow {
 
     fn message(&self, m: &Message, cx: &mut Context<Self>) -> impl IntoElement {
         let body: AnyElement = match &self.body {
-            Some(body) if body.key.id == m.id => img(body.image.clone()).w_full().h(body.height).into_any_element(),
+            Some(body) if body.key.id == m.id => div()
+                .relative()
+                .w_full()
+                .h(body.height)
+                .child(img(body.image.clone()).w_full().h(body.height))
+                .children(body.links.iter().enumerate().map(|(i, link)| {
+                    let href = link.href.clone();
+                    div()
+                        .id(SharedString::from(format!("body-link-{i}")))
+                        .test_support()
+                        .aria_label(href.clone())
+                        .absolute()
+                        .left(px(link.x))
+                        .top(px(link.y))
+                        .w(px(link.width))
+                        .h(px(link.height))
+                        .cursor_pointer()
+                        .on_click(move |_, _, cx| cx.open_url(&href))
+                }))
+                .into_any_element(),
             _ => div()
                 .id("page-loading")
                 .pt(px(20.))
@@ -240,13 +259,13 @@ impl MailWindow {
                         .font_weight(FontWeight::BOLD)
                         .child(m.subject.clone()),
                 )
-                .child(head(m))
+                .child(head(m, self.inbox.place == Place::Sent))
                 .child(Self::divider(cx))
                 .when_some(m.summary.clone(), |d, summary| {
                     d.child(Self::summary(&summary, &m.replies, cx))
                 })
                 .child(body)
-                .when_some(m.attachment.clone(), |d, a| d.child(attachment(&a.name, &a.size))),
+                .when_some(m.attachment.clone(), |d, a| d.child(attachment(a, cx))),
         )
     }
 
@@ -368,7 +387,14 @@ impl MailWindow {
     }
 }
 
-fn head(m: &Message) -> impl IntoElement {
+/// Who wrote and who got the message. In Sent the person named is the one it went to, as the list shows them, so
+/// the line under them says it came from you.
+fn head(m: &Message, sent: bool) -> impl IntoElement {
+    let who = if sent {
+        format!("De: você · {}", m.account)
+    } else {
+        format!("Para: você · {}", m.account)
+    };
     div()
         .flex()
         .items_center()
@@ -403,10 +429,13 @@ fn head(m: &Message) -> impl IntoElement {
                 )
                 .child(
                     div()
+                        .id("head-who")
+                        .test_support()
+                        .aria_label(who.clone())
                         .truncate()
                         .text_size(px(12.))
                         .text_color(rgb(look::MUTED))
-                        .child(format!("Para: você · {}", m.account)),
+                        .child(who),
                 ),
         )
         .child(
@@ -446,7 +475,9 @@ fn head(m: &Message) -> impl IntoElement {
         )
 }
 
-fn attachment(name: &str, size: &str) -> impl IntoElement {
+/// The message's file: pressing it opens it with the system's program for its kind.
+fn attachment(file: Attachment, cx: &mut Context<MailWindow>) -> impl IntoElement {
+    let (name, size) = (file.name.clone(), file.size.clone());
     let kind = name
         .rsplit_once('.')
         .map_or(String::new(), |(_, ext)| ext.to_uppercase());
@@ -458,6 +489,10 @@ fn attachment(name: &str, size: &str) -> impl IntoElement {
     div().flex().mt(px(20.)).child(
         div()
             .id("attachment")
+            .test_support()
+            .aria_label(format!("Abrir {name}"))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.open_attachment(file.clone(), cx)))
             .flex()
             .items_center()
             .gap(px(12.))
@@ -491,18 +526,13 @@ fn attachment(name: &str, size: &str) -> impl IntoElement {
                     .flex()
                     .flex_col()
                     .gap(px(2.))
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(name.to_owned()),
-                    )
+                    .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).child(name))
                     .child(
                         div()
                             .font_family(look::MONO)
                             .text_size(px(11.))
                             .text_color(rgb(look::MUTED))
-                            .child(size.to_owned()),
+                            .child(size),
                     ),
             ),
     )

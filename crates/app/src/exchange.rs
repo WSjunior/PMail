@@ -72,6 +72,10 @@ impl Mailbox for Exchange {
         self.client.body(id).map_err(say)
     }
 
+    fn attachment(&self, id: &str) -> Result<Vec<u8>, Failure> {
+        self.client.attachment(id).map(|file| file.content).map_err(say)
+    }
+
     fn act(&self, act: &Act, ids: &[String]) -> Result<Vec<String>, Failure> {
         self.client.act(&verb(act), ids).map_err(say)
     }
@@ -186,6 +190,7 @@ pub fn verb(act: &Act) -> String {
         Act::Trash => "trash".into(),
         Act::Delete => "delete".into(),
         Act::ToInbox => "inbox".into(),
+        Act::ToSent => "sent".into(),
         Act::Move(id) => format!("move:{id}"),
     }
 }
@@ -199,6 +204,7 @@ pub fn message(m: Mail, account: &str) -> Message {
         _ => Section::Earlier,
     };
     let attachment = (!m.attachment.is_empty()).then_some(Attachment {
+        id: m.attachment_id,
         name: m.attachment,
         size: m.attachment_size,
     });

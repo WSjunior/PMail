@@ -171,6 +171,13 @@ fn items_reply_reads_the_first_attachment_with_its_size() {
 }
 
 #[test]
+fn items_reply_keeps_the_id_the_attachment_is_fetched_by() {
+    let items = soap::parse_items(&fixture("items.xml")).unwrap();
+    let ids: Vec<_> = items.iter().map(|i| i.attachment_id.as_str()).collect();
+    assert_eq!(ids, ["att-1", "", "att-pauta"]);
+}
+
+#[test]
 fn an_exchange_internal_sender_address_is_left_out() {
     let items = soap::parse_items(&fixture("items.xml")).unwrap();
     assert_eq!(items[1].from_address, "");

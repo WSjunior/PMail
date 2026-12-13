@@ -36,6 +36,8 @@ pub enum Action {
     Trash,
     /// Back to the inbox.
     Inbox,
+    /// Back to Sent Items.
+    Sent,
     /// To the folder with this id.
     Move(String),
 }
@@ -43,7 +45,7 @@ pub enum Action {
 impl FromStr for Action {
     type Err = Error;
 
-    /// `read`, `unread`, `flag`, `unflag`, `delete`, `archive`, `trash`, `inbox` or `move:` and a folder id.
+    /// `read`, `unread`, `flag`, `unflag`, `delete`, `archive`, `trash`, `inbox`, `sent` or `move:` and a folder id.
     fn from_str(verb: &str) -> Result<Self, Error> {
         Ok(match verb {
             "read" => Self::Read,
@@ -54,6 +56,7 @@ impl FromStr for Action {
             "archive" => Self::Archive,
             "trash" => Self::Trash,
             "inbox" => Self::Inbox,
+            "sent" => Self::Sent,
             _ => match verb.strip_prefix("move:") {
                 Some(id) if !id.is_empty() => Self::Move(id.to_owned()),
                 _ => return Err(Error::Config(format!("ação desconhecida: {verb}"))),
@@ -199,6 +202,14 @@ impl Client {
         Ok(html::page(&body.html, &pictures))
     }
 
+    /// An attachment's file, by the id the message's listing gave it.
+    ///
+    /// # Errors
+    /// What the server answered.
+    pub fn attachment(&self, id: &str) -> Result<soap::File, Error> {
+        soap::parse_file(&self.post(&soap::get_attachments(&[id.to_owned()]))?)
+    }
+
     /// Does `verb` (an [`Action`]) to the messages; the ids they have afterwards, in the same order: new ones when
     /// they moved to another folder, none when they were deleted.
     ///
@@ -229,6 +240,7 @@ impl Client {
             }
             Action::Trash => Place::Known("deleteditems"),
             Action::Inbox => Place::Known("inbox"),
+            Action::Sent => Place::Known("sentitems"),
             Action::Move(id) => Place::Id(id),
             _ => {
                 archive = self

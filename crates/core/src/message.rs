@@ -34,6 +34,8 @@ pub struct Sender {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Attachment {
+    /// What the mailbox fetches the file by.
+    pub id: String,
     pub name: String,
     /// Already formatted ("284 KB").
     pub size: String,

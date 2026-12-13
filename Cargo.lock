@@ -6611,6 +6611,7 @@ dependencies = [
  "serde",
  "serde_json",
  "smallvec",
+ "taffy",
 ]
 
 [[package]]

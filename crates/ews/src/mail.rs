@@ -21,6 +21,7 @@ pub struct Mail {
     pub flagged: bool,
     pub attachment: String,
     pub attachment_size: String,
+    pub attachment_id: String,
     pub time: String,
     pub date: String,
     /// `today`, `yesterday` or `earlier`, in the person's time zone.
@@ -45,6 +46,7 @@ impl Mail {
             flagged: item.flagged,
             attachment: item.attachment,
             attachment_size: item.attachment_size,
+            attachment_id: item.attachment_id,
             time,
             date,
             day,

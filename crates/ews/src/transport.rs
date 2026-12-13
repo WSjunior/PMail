@@ -1,8 +1,10 @@
 //! SOAP over HTTPS with NTLM. NTLM authenticates a connection, not a request: the negotiate and authenticate legs
 //! must ride one keep-alive HTTP/1.1 connection, which ureq's pool gives to sequential requests to one host. Each
-//! post signs in afresh, so a connection the pool dropped costs one extra round trip, never a failure.
+//! post signs in afresh, so a connection the pool dropped costs one extra round trip, never a failure. Posts from
+//! several threads (the app fetches a body while it marks the message read) take turns: interleaved, one post's
+//! authenticate leg could ride the connection another negotiated, and the server refuses it as a wrong password.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use base64::Engine;
@@ -24,6 +26,8 @@ const WORKSTATION: &str = "PMAIL";
 pub struct Session {
     agent: Agent,
     account: Account,
+    /// Held for a whole post, both legs, so no other post uses its connection between them.
+    turn: Mutex<()>,
 }
 
 impl Session {
@@ -41,7 +45,11 @@ impl Session {
             )
             .build()
             .into();
-        Self { agent, account }
+        Self {
+            agent,
+            account,
+            turn: Mutex::new(()),
+        }
     }
 
     /// Posts one SOAP request and answers the reply's text.
@@ -49,6 +57,7 @@ impl Session {
     /// # Errors
     /// [`Error::Auth`] when the server refuses the credentials, [`Error::Http`] for the network or another status.
     pub fn post(&self, soap: &str) -> Result<String, Error> {
+        let _turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
         let negotiate = Message::Negotiate(NegotiateMessage {
             flags: flags() | Flags::REQUEST_TARGET | Flags::NEGOTIATE_WORKSTATION_SUPPLIED,
             supplied_domain: String::new(),

@@ -61,6 +61,7 @@ fn main() {
                 accounts: Arc::new(ExchangeAccounts),
                 prefs,
                 prefs_path,
+                files: files_folder(),
                 today,
             };
             let view = cx.new(|cx| MailWindow::new(setup, window, cx));
@@ -76,4 +77,13 @@ fn main() {
         })
         .detach();
     });
+}
+
+/// Where an opened attachment is written: the session's own runtime folder, which only this user reads and the system
+/// empties at logout, else the temporary folder.
+fn files_folder() -> std::path::PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .filter(|dir| !dir.is_empty())
+        .map_or_else(std::env::temp_dir, std::path::PathBuf::from)
+        .join("pmail")
 }

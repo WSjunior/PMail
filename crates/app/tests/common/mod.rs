@@ -104,6 +104,8 @@ fn open_full(cx: &mut TestAppContext, source: Arc<dyn Mailbox>, mailbox: Arc<Sam
         accounts: accounts.clone(),
         prefs,
         prefs_path: None,
+        // Each test runs in a process of its own, so its files do not meet another test's.
+        files: std::env::temp_dir().join(format!("pmail-test-{}", std::process::id())),
         today: today(),
     };
     let mut view = None;

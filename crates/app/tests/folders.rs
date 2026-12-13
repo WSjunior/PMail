@@ -193,7 +193,7 @@ fn a_deleted_at_once_message_should_offer_no_undo(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_message_archived_from_sent_should_offer_no_undo(cx: &mut TestAppContext) {
+fn undo_should_bring_a_message_archived_from_sent_back_to_sent(cx: &mut TestAppContext) {
     let app = common::open(cx);
     app.press(cx, "ctrl-n");
     app.type_text(cx, "bia@example.com");
@@ -201,10 +201,11 @@ fn a_message_archived_from_sent_should_offer_no_undo(cx: &mut TestAppContext) {
     app.click(cx, "box-sent");
     let sent = app.stored_ids(&Place::Sent);
     app.click(cx, &format!("message-{}", sent[0]));
-
     app.press(cx, "a");
 
-    assert!(!app.shows(cx, "toast-undo"));
+    app.click(cx, "toast-undo");
+
+    assert_eq!(app.stored_ids(&Place::Sent), sent);
 }
 
 #[gpui_kit::test]

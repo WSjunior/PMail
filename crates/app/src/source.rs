@@ -57,6 +57,8 @@ pub enum Act {
     Delete,
     /// Back to the inbox, from the archive or the trash.
     ToInbox,
+    /// Back to Sent: what undoes moving a sent message.
+    ToSent,
     /// Into one of the account's folders.
     Move(String),
 }
@@ -119,6 +121,8 @@ pub trait Mailbox: Send + Sync + 'static {
     fn list(&self, place: &Place, limit: u32) -> Result<Listing, Failure>;
     /// The message's body as HTML.
     fn body(&self, id: &str) -> Result<String, Failure>;
+    /// The file of the attachment with this [`Attachment::id`](pmail_core::Attachment::id).
+    fn attachment(&self, id: &str) -> Result<Vec<u8>, Failure>;
     /// Does `act` to the messages; the ids they have afterwards, in the same order (a server may give a moved
     /// message a new one), none for deleted ones.
     fn act(&self, act: &Act, ids: &[String]) -> Result<Vec<String>, Failure>;
@@ -254,6 +258,11 @@ impl Mailbox for Sample {
             .ok_or_else(|| "Mensagem não encontrada".to_owned())
     }
 
+    /// A line of text standing in for the file: the sample's attachments have no content.
+    fn attachment(&self, id: &str) -> Result<Vec<u8>, Failure> {
+        Ok(format!("Anexo de exemplo: {id}").into_bytes())
+    }
+
     fn act(&self, act: &Act, ids: &[String]) -> Result<Vec<String>, Failure> {
         let mut state = self.state();
         let state = &mut *state;
@@ -274,7 +283,7 @@ impl Mailbox for Sample {
                 }
                 Ok(ids.to_vec())
             }
-            Act::Archive | Act::Trash | Act::ToInbox | Act::Delete | Act::Move(_) => {
+            Act::Archive | Act::Trash | Act::ToInbox | Act::ToSent | Act::Delete | Act::Move(_) => {
                 if let Act::Move(folder) = act
                     && !state.folders.iter().any(|f| &f.id == folder)
                 {
@@ -285,6 +294,7 @@ impl Mailbox for Sample {
                     Act::Archive => &mut state.archive,
                     Act::Trash => &mut state.trash,
                     Act::ToInbox => &mut state.inbox,
+                    Act::ToSent => &mut state.sent,
                     Act::Move(folder) => {
                         state.filed.extend(moving.into_iter().map(|m| (folder.clone(), m)));
                         return Ok(ids.to_vec());

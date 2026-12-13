@@ -31,6 +31,9 @@ anyrender_vello_cpu = "0.20.0"
 # The frame gpui's RenderImage holds; the version gpui-kit's GPUI uses.
 image = { version = "0.25", default-features = false }
 smallvec = "1"
+# Reads whether a laid-out box clips its overflow; the version blitz-dom lays out with, without features of its own
+# (its default float layout changes the style struct stylo_taffy builds).
+taffy = { version = "0.16.1", default-features = false }
 # Registers the embedded fonts in the font context Blitz lays bodies out with; the version blitz-dom uses.
 parley = "0.14.0"
 
