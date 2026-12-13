@@ -54,6 +54,15 @@ Portuguese.
   IMAP or SMTP; the helper is found on the login shell's `PATH` (grant `process.spawn path:pmail-ews`), so Linux and
   macOS only. Its account file and commands are in `ews/src/config.rs` and `ews/src/main.rs`. With no account
   file, the app shows the sample inbox.
+- `tray/` (`pmail-tray`): the Linux tray companion, a separate program because an Exact app cannot own a tray icon
+  and mail is watched with the window closed. It follows PDesk's tray: `tray-icon` on a tao loop, the left click
+  through libayatana-appindicator's `activate` signal (`tray/src/indicator.rs`, the crate's only `unsafe`), no icon
+  when that library is missing. A worker thread reads the inbox's newest 25 through `pmail-ews`'s library every
+  minute; the first look is a baseline, later ones notify each new unread message over
+  `org.freedesktop.Notifications`, and a click opens PMail (`tray/src/open.rs`: `Activate` on the bus name, else
+  Hyprland focus by window class, else `gtk-launch`). One per session (a lock under `$XDG_RUNTIME_DIR`);
+  `--autostart` writes `~/.config/autostart/dev.wsjunior.pmail.tray.desktop`. Built and installed by hand, as
+  `pmail-ews` is.
 - `editor/` (`pmail-editor`): the compose editor's document (text, inline styles, paragraphs) and its HTML, with no
   Exact and no GPU.
 - `gpu/` (`pmail-gpu`): the GPU module. Its `compose` surface is the message body: parley lays the document out,
@@ -86,9 +95,10 @@ cargo +1.100.1 fmt --manifest-path data/Cargo.toml --check
 cargo +1.100.1 fmt --manifest-path core/Cargo.toml --check
 cargo +1.100.1 fmt --manifest-path editor/Cargo.toml --check
 cargo +1.100.1 fmt --manifest-path gpu/Cargo.toml --check
-cargo +1.100.1 clippy --manifest-path .exact/shells/Cargo.toml -p pmail-core -p pmail-data --all-targets -- -D warnings
+cargo +1.100.1 fmt --manifest-path tray/Cargo.toml --check
+cargo +1.100.1 clippy --manifest-path .exact/shells/Cargo.toml -p pmail-core -p pmail-data -p pmail-tray --all-targets -- -D warnings
 cargo +1.100.1 clippy --manifest-path .exact/gpu/Cargo.toml -p pmail-editor -p pmail-gpu --all-targets -- -D warnings
-cargo +1.100.1 test --manifest-path .exact/shells/Cargo.toml -p pmail-core -p pmail-data
+cargo +1.100.1 test --manifest-path .exact/shells/Cargo.toml -p pmail-core -p pmail-data -p pmail-tray
 cargo +1.100.1 test --manifest-path .exact/gpu/Cargo.toml -p pmail-editor -p pmail-gpu
 ```
 

@@ -1,0 +1,2 @@
+# Names the docs write without backticks ("..": keeps clippy's default list).
+doc-valid-idents = ["PMail", "EWS", "NTLM", "PDesk", "AppIndicator", "StatusNotifierItem", "GObject", "GType", ".."]

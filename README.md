@@ -27,6 +27,10 @@ Prototype. On Linux it works with a Microsoft Exchange account (EWS with NTLM, b
 
 3. Check it: `pmail-ews list inbox 5` prints the newest messages as JSON.
 
+## Tray icon (Linux)
+
+`pmail-tray` keeps PMail in the system tray with the window closed: a red dot and the count for unread mail, a notification for each new message, and a click that opens PMail. Build it with `cargo build --release --manifest-path .exact/shells/Cargo.toml -p pmail-tray`, copy `target/release/pmail-tray` to `~/.local/bin`, start it, and run `pmail-tray --autostart` to start it at login (`--no-autostart` undoes that). It needs `libayatana-appindicator`.
+
 ## Supported accounts (planned)
 
 - Generic IMAP/SMTP
