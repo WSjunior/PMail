@@ -12,13 +12,14 @@ font "Rubik"
 font "JetBrains Mono"
   100 800 = "assets/fonts/JetBrainsMono.ttf"
 
-use Message, Group, Media, ComposeState, matches, passes, isFlagged, isUnread, Account, MailFolder from "./ui/model.contract"
+use Message, Group, Media, ComposeState, matches, passes, isFlagged, isUnread, Account, MailFolder, SavedAccount from "./ui/model.contract"
 use Mono, Capsule, CapsuleButton, Pill, PillOn, Reply, MenuItem, SideItemOn, reveal, fadeIn from "./ui/theme.contract"
 use Icon from "./ui/icon.contract"
 use MessageRow from "./ui/message-row.contract"
 use GroupRow from "./ui/group-row.contract"
 use SideButton from "./ui/sidebar.contract"
 use FolderRow from "./ui/folder-row.contract"
+use AccountSheet from "./ui/account-sheet.contract"
 use SearchBox from "./ui/search.contract"
 use ComposeSheet from "./ui/compose.contract"
 use MessageHead, AttachmentCard from "./ui/message-head.contract"
@@ -29,6 +30,8 @@ component PMail
   resource mail = mail(folder, limit) as shape Account else empty()
   // The account's own folders, which the sidebar lists under Pastas; a box `id:<folder id>` reads one.
   resource boxes = folders() as shape MailFolder[] else empty()
+  // The saved account the account sheet starts from; the helper never answers its password.
+  resource saved = account() as shape SavedAccount else empty()
   resource sample = inbox() as shape Message[] else empty()
   resource groups = groups() as shape Group[] else empty()
   resource media = exactViewport() as shape Media
@@ -84,12 +87,25 @@ component PMail
   // The message a drag from the list carries, and the folder it is over.
   state dragging = ""
   state dropOver = ""
+  // The account sheet's form: the password never comes back from the helper, so it starts empty, which keeps the
+  // saved one; `accountMode` is "password" or "command".
+  state accountOpen = false
+  state accountUrl = ""
+  state accountUser = ""
+  state accountPass = ""
+  state accountCmd = ""
+  state accountMode = "password"
+  state accountNote = ""
+  state accountGood = false
 
   // Each answers "" once the server did it, else why not.
   mutation delivery as shape string refreshes mail then settleSend
   mutation marked as shape string queue then settleAct
   mutation moved as shape string queue refreshes mail then settleAct
   mutation folderChanged as shape string queue refreshes boxes then settleFolder
+  // The account sheet: a sign-in with the form, and a sign-in that then saves it and reads the account again.
+  mutation accountChecked as shape string then settleCheck
+  mutation accountSaved as shape string refreshes mail, boxes, saved then settleSave
 
   derive still = media.prefersReducedMotion
   // The server folder the box reads; VIPs, Sinalizados and the accounts filter the inbox.
@@ -348,6 +364,47 @@ component PMail
     toastIcon = (reply == "" ? "folder" : "send")
     toastSeq = toastSeq + 1
 
+  action openAccount
+    accountOpen = true
+    accountUrl = saved.url
+    accountUser = saved.username
+    accountPass = ""
+    accountCmd = saved.command
+    accountMode = (saved.command != "" ? "command" : "password")
+    accountNote = ""
+  action closeAccount
+    accountOpen = false
+    accountPass = ""
+  action setAccountUrl(v: string)
+    accountUrl = v
+  action setAccountUser(v: string)
+    accountUser = v
+  action setAccountPass(v: string)
+    accountPass = v
+  action setAccountCmd(v: string)
+    accountCmd = v
+  action setAccountMode(m: string)
+    accountMode = m
+  action checkAccountNow
+    accountNote = ""
+    send accountChecked = checkAccount(accountUrl, accountUser, (accountMode == "password" ? accountPass : ""), (accountMode == "command" ? accountCmd : ""))
+  action saveAccountNow
+    accountNote = ""
+    send accountSaved = saveAccount(accountUrl, accountUser, (accountMode == "password" ? accountPass : ""), (accountMode == "command" ? accountCmd : ""))
+  action settleCheck(reply: string)
+    accountGood = reply == ""
+    accountNote = (reply == "" ? "Conectado: o servidor aceitou o usuário e a senha." : reply)
+  action settleSave(reply: string)
+    if reply == ""
+      accountOpen = false
+      accountPass = ""
+      toast = "Conta salva"
+      toastIcon = "check"
+      toastSeq = toastSeq + 1
+    else
+      accountGood = false
+      accountNote = reply
+
   action search(v: string)
     query = v
   action openSearch
@@ -469,7 +526,9 @@ component PMail
       send()
     else if k == "Escape" and composing
       composing = false
-    else if not searchOpen and not composing and folderEdit == "" and not e.ctrlKey and not e.metaKey and not e.altKey
+    else if k == "Escape" and accountOpen
+      closeAccount()
+    else if not searchOpen and not composing and not accountOpen and folderEdit == "" and not e.ctrlKey and not e.metaKey and not e.altKey
       if k == "j" or k == "ArrowDown"
         preventDefault()
         step(1)
@@ -510,7 +569,11 @@ component PMail
               SideButton(box="sent", label="Enviados", icon="send", ink="#64748b", dot="", count=0, indent=0, active=(box == "sent"), pick=pickBox)
             SideButton(box="archive", label="Arquivo", icon="archive", ink="#64748b", dot="", count=(mail.live ? 0 : archived.length), indent=0, active=(box == "archive"), pick=pickBox)
             SideButton(box="trash", label="Lixeira", icon="trash", ink="#64748b", dot="", count=(mail.live ? 0 : deleted.length), indent=0, active=(box == "trash"), pick=pickBox)
-            text "Contas" font-size=11 font-weight=600 color="#7c8798" padding="14px 10px 6px"
+            row align-items="center" padding="14px 4px 6px 10px"
+              text "Contas" flex=1 font-size=11 font-weight=600 color="#7c8798"
+              button appearance="none" class=MenuItem press=openAccount aria-label="Configurar a conta" testId="account-edit"
+                padding=4
+                Icon(name="gear", ink="#7c8798", size=13)
             if not mail.live
               SideButton(box="Pessoal", label="Pessoal", icon="", ink="", dot="#ea4335", count=unreadLive.filter(m => m.account == "Pessoal").length, indent=0, active=(box == "Pessoal"), pick=pickBox)
             SideButton(box="Trabalho", label="Trabalho", icon="", ink="", dot="#2f6bff", count=unreadLive.filter(m => m.account == "Trabalho").length, indent=0, active=(box == "Trabalho"), pick=pickBox)
@@ -715,6 +778,8 @@ component PMail
           view flex=1
           SearchBox(query=query, filter=filter, open=searchOpen, wide=(searchOpen or searching), hits=hits, recent=recent, still=still, edit=search, focusIn=openSearch, focusOut=closeSearch, keys=searchKey, clear=clearSearch, applyFilter=applyFilter, useRecent=useRecent, pickHit=pickHit)
 
+      if accountOpen
+        AccountSheet(saved=saved, url=accountUrl, user=accountUser, password=accountPass, command=accountCmd, mode=accountMode, busy=(pending(accountChecked) or pending(accountSaved)), note=accountNote, good=accountGood, still=still, setUrl=setAccountUrl, setUser=setAccountUser, setPassword=setAccountPass, setCommand=setAccountCmd, setMode=setAccountMode, check=checkAccountNow, save=saveAccountNow, close=closeAccount)
       if composing
         ComposeSheet(to=draftTo, subject=draftSubject, seed=draftBody, draft=draft, editor=editor, still=still, setTo=setTo, setSubject=setSubject, send=send, close=closeCompose)
       row position="absolute" bottom=24 left=0 right=0 justify-content="center" pointer-events="none" z-index=30

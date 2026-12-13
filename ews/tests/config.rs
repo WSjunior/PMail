@@ -58,3 +58,86 @@ fn a_missing_password_names_the_key_and_never_a_value() {
     let error = config::account(&file, &HashMap::new()).unwrap_err();
     assert!(matches!(error, Error::Config(ref m) if m.contains("PASSWORD") && !m.contains("ana")));
 }
+
+fn form(url: &str, username: &str, password: &str, command: &str) -> config::Form {
+    config::Form {
+        url: url.into(),
+        username: username.into(),
+        password: password.into(),
+        command: command.into(),
+    }
+}
+
+const URL: &str = "https://mail.example.com/EWS/Exchange.asmx";
+
+#[test]
+fn a_saved_password_reads_back_as_the_same_account() {
+    let settings = config::settle(form(URL, "CORP\\ana", "p'a\"ss = #1", ""), &HashMap::new()).unwrap();
+    let file = env(&config::render(&settings).unwrap());
+    let account = config::account(&file, &HashMap::new()).unwrap();
+    assert_eq!(
+        account,
+        Account {
+            url: URL.into(),
+            username: "ana".into(),
+            password: "p'a\"ss = #1".into(),
+            domain: "CORP".into(),
+        }
+    );
+}
+
+#[test]
+fn a_secrets_command_is_saved_in_place_of_the_password() {
+    let settings = config::settle(form(URL, "", "", "gopass cat mail/exchange.env"), &HashMap::new()).unwrap();
+    let file = env(&config::render(&settings).unwrap());
+    assert_eq!(file["SECRETS_COMMAND"], "gopass cat mail/exchange.env");
+    assert!(!file.contains_key("EXCHANGE_PASSWORD"));
+}
+
+#[test]
+fn an_empty_password_keeps_the_saved_one() {
+    let current = env(&format!(
+        "EWS_URL={URL}\nEXCHANGE_USERNAME=ana\nEXCHANGE_PASSWORD=old\n"
+    ));
+    let settings = config::settle(form(URL, "ana", "", ""), &current).unwrap();
+    let file = env(&config::render(&settings).unwrap());
+    assert_eq!(file["EXCHANGE_PASSWORD"], "old");
+}
+
+#[test]
+fn an_account_with_no_password_and_no_command_is_refused() {
+    assert!(matches!(
+        config::settle(form(URL, "ana", "", ""), &HashMap::new()),
+        Err(Error::Config(_))
+    ));
+}
+
+#[test]
+fn a_server_address_that_is_not_https_is_refused() {
+    assert!(matches!(
+        config::settle(
+            form("http://mail.example.com/EWS/Exchange.asmx", "ana", "x", ""),
+            &HashMap::new()
+        ),
+        Err(Error::Config(_))
+    ));
+}
+
+#[test]
+fn a_value_with_a_line_break_is_refused() {
+    assert!(matches!(
+        config::settle(form(URL, "ana", "x\nEWS_URL=https://evil", ""), &HashMap::new()),
+        Err(Error::Config(_))
+    ));
+}
+
+#[test]
+fn the_shown_account_never_carries_the_password() {
+    let current = env(&format!(
+        "EWS_URL={URL}\nEXCHANGE_USERNAME=ana\nEXCHANGE_PASSWORD=secret\n"
+    ));
+    let shown = config::shown(&current);
+    assert_eq!(shown.username, "ana");
+    assert!(shown.has_password);
+    assert!(!format!("{shown:?}").contains("secret"));
+}

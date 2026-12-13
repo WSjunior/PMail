@@ -397,3 +397,60 @@ test "the next message waits for its own page instead of showing the one before"
   expect text "detail-subject" == "Ata antiga"
   expect tree missing "detail-page"
   expect tree has "page-loading"
+
+test "the account sheet starts from the saved account and saves a new password"
+  pass source mail
+  answer source mail with {"live": true, "error": "", "folder": "inbox", "more": false, "messages": []}
+  answer source account with {"configured": true, "url": "https://mail.example.com/EWS/Exchange.asmx", "username": "ana", "command": "", "hasPassword": true}
+  answer source saveAccount with ""
+  clock data
+  clock settle
+  tap "account-edit"
+  type "account-password" "nova senha"
+  tap "account-save"
+  expect sent saveAccount.0 == "https://mail.example.com/EWS/Exchange.asmx"
+  expect sent saveAccount.1 == "ana"
+  expect sent saveAccount.2 == "nova senha"
+  expect sent saveAccount.3 == ""
+  clock data
+  clock settle
+  expect tree missing "account"
+  expect text "toast-text" == "Conta salva"
+
+test "a refused sign-in says why and keeps the sheet open"
+  pass source mail
+  answer source mail with {"live": true, "error": "", "folder": "inbox", "more": false, "messages": []}
+  answer source account with {"configured": true, "url": "https://mail.example.com/EWS/Exchange.asmx", "username": "ana", "command": "", "hasPassword": true}
+  answer source checkAccount with "o servidor recusou o usuário ou a senha"
+  clock data
+  clock settle
+  tap "account-edit"
+  tap "account-check"
+  clock data
+  clock settle
+  expect text "account-note" == "o servidor recusou o usuário ou a senha"
+  expect tree has "account"
+
+test "a password manager's command goes in place of the password"
+  pass source mail
+  answer source mail with {"live": true, "error": "", "folder": "inbox", "more": false, "messages": []}
+  answer source account with {"configured": true, "url": "https://mail.example.com/EWS/Exchange.asmx", "username": "ana", "command": "", "hasPassword": true}
+  answer source saveAccount with ""
+  clock data
+  clock settle
+  tap "account-edit"
+  type "account-password" "esquecida"
+  tap "account-mode-command"
+  type "account-command" "gopass cat mail/exchange.env"
+  tap "account-save"
+  expect sent saveAccount.2 == ""
+  expect sent saveAccount.3 == "gopass cat mail/exchange.env"
+
+test "the sample inbox offers to set up an account"
+  clock data
+  clock settle
+  tap "account-edit"
+  expect tree has "account-url"
+  type "account-url" "x"
+  type "account-url" key "e"
+  expect tree has "account"

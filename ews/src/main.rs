@@ -12,6 +12,9 @@
 //!   `move:` and a folder id, on the comma-separated message ids.
 //! - `pmail-ews folder new PARENT NAME`: a mail folder under PARENT, `root` (beside the inbox) or a folder id; its
 //!   `id`. `pmail-ews folder rename ID NAME` renames one, `pmail-ews folder delete ID` moves it to Deleted Items.
+//! - `pmail-ews account show`: the saved account as the account screen shows it, never its password.
+//!   `pmail-ews account test` signs in with the form on stdin, `{"url", "username", "password", "command"}`, an
+//!   empty password keeping the saved one; `pmail-ews account save` does the same and then writes the account file.
 //! - `pmail-ews send`: sends the JSON on stdin, `{"to", "cc", "subject", "html"}`, the addresses comma-separated;
 //!   with `"reply"`, `"replyAll"` or `"forward"` set to a message id, it answers or forwards that message.
 
@@ -57,8 +60,9 @@ fn main() -> ExitCode {
         (Some("folders"), ..) => folders(),
         (Some("body"), Some(id), _) => body(id),
         (Some("folder"), Some(verb), Some(target)) => folder(verb, target, arg(3)),
+        (Some("account"), Some(verb), _) => account(verb),
         _ => Err(Error::Config(
-            "uso: pmail-ews list PASTA [LIMITE] | pmail-ews folders | pmail-ews body ID | pmail-ews act AÇÃO IDS | pmail-ews folder new|rename|delete … | pmail-ews send < rascunho.json".into(),
+            "uso: pmail-ews list PASTA [LIMITE] | pmail-ews folders | pmail-ews body ID | pmail-ews act AÇÃO IDS | pmail-ews folder new|rename|delete … | pmail-ews account show|test|save < conta.json | pmail-ews send < rascunho.json".into(),
         )),
     };
     let (value, code) = match reply {
@@ -199,6 +203,34 @@ fn folder(verb: &str, target: &str, name: Option<&str>) -> Result<Value, Error> 
     }
 }
 
+fn account(verb: &str) -> Result<Value, Error> {
+    let saved = config::saved()?;
+    if verb == "show" {
+        return serde_json::to_value(config::shown(&saved)).map_err(|e| Error::Config(e.to_string()));
+    }
+    if verb != "test" && verb != "save" {
+        return Err(Error::Config(format!("ação de conta desconhecida: {verb}")));
+    }
+    let form: config::Form =
+        serde_json::from_str(&stdin()?).map_err(|e| Error::Config(format!("conta inválida: {e}")))?;
+    let settings = config::settle(form, &saved)?;
+    // Signing in reads the inbox's newest message: the cheapest call that needs the user, the password and the mailbox.
+    let session = Session::new(config::resolve(&settings)?);
+    soap::parse_find(&session.post(&soap::find(&Place::Known("inbox"), 1))?)?;
+    if verb == "save" {
+        config::save(&config::render(&settings)?)?;
+    }
+    Ok(json!({}))
+}
+
+fn stdin() -> Result<String, Error> {
+    let mut input = String::new();
+    std::io::stdin()
+        .read_to_string(&mut input)
+        .map_err(|e| Error::Config(format!("stdin: {e}")))?;
+    Ok(input)
+}
+
 fn body(id: &str) -> Result<Value, Error> {
     let session = Session::new(config::load()?);
     let body = soap::parse_body(&session.post(&soap::get_body(id))?)?;
@@ -215,11 +247,7 @@ fn archive_id(session: &Session) -> Result<Option<String>, Error> {
 }
 
 fn send() -> Result<Value, Error> {
-    let mut input = String::new();
-    std::io::stdin()
-        .read_to_string(&mut input)
-        .map_err(|e| Error::Config(format!("stdin: {e}")))?;
-    let draft: Draft = serde_json::from_str(&input).map_err(|e| Error::Config(format!("rascunho inválido: {e}")))?;
+    let draft: Draft = serde_json::from_str(&stdin()?).map_err(|e| Error::Config(format!("rascunho inválido: {e}")))?;
     if addresses(&draft.to).is_empty() {
         return Err(Error::Config("o rascunho não tem destinatário".into()));
     }

@@ -1,5 +1,6 @@
 //! PMail's data: what `app.contract`'s sources answer. `mail` reads a folder of the Exchange account through the
-//! `pmail-ews` helper, `folders` lists its own folders and `folder` creates, renames or deletes one, `page` is a
+//! `pmail-ews` helper, `folders` lists its own folders and `folder` creates, renames or deletes one, `account` is the
+//! saved account and `checkAccount` and `saveAccount` sign in with the account screen's form, `page` is a
 //! message's HTML for the reading pane, `act` marks, flags and moves its messages and `deliver` sends; `inbox` and `groups` are the sample shown without an
 //! account. Guide: Exact's docs/reference.md, "Rust data sources".
 
@@ -17,7 +18,7 @@ mod sample;
 mod view;
 
 use mail::Mailbox;
-use shapes::{Account, ContractValue, MailFolder};
+use shapes::{Account, ContractValue, MailFolder, SavedAccount};
 
 /// How long a helper run the host turned away waits before it is asked again.
 const AGAIN_MS: u64 = 400;
@@ -36,8 +37,9 @@ impl DataSource for PMail {
     fn query(&mut self, source: &str, args: &[Value]) -> Result<Value, DataError> {
         // Storage and the helper are absent at build: these are read only at run time.
         match source {
-            "picture" | "deliver" | "act" | "folder" | "page" => return Ok("".into()),
+            "picture" | "deliver" | "act" | "folder" | "page" | "checkAccount" | "saveAccount" => return Ok("".into()),
             "folders" => return Ok(Vec::<MailFolder>::new().to_value()),
+            "account" => return Ok(saved(&mail::SavedAccount::default())),
             "mail" => return Ok(account(Mailbox::Sample, mail_args(args)?.0)),
             _ => {}
         }
@@ -78,6 +80,20 @@ impl DataSource for PMail {
                 let [verb, target, name] = texts(args, "folder")?;
                 Ok(Answer::Later(mail::folder_change(verb, target, name)))
             }
+            "account" => Ok(Answer::Later(mail::account_show())),
+            "checkAccount" | "saveAccount" => {
+                let [url, username, password, command] = texts(args, source)?;
+                let verb = if source == "saveAccount" { "save" } else { "test" };
+                Ok(Answer::Later(mail::account_change(
+                    verb,
+                    &mail::AccountForm {
+                        url,
+                        username,
+                        password,
+                        command,
+                    },
+                )))
+            }
             "deliver" => {
                 let [to, subject, html, respond, original] = texts(args, "deliver")?;
                 Ok(Answer::Later(mail::send(&mail::Draft {
@@ -114,7 +130,8 @@ impl DataSource for PMail {
         let value = match source {
             "picture" => picture::data_url(picture_args(args)?.1, outcome).into(),
             "mail" => account(mail::read(&outcome), mail_args(args)?.0),
-            "act" | "folder" => mail::done(&outcome).into(),
+            "act" | "folder" | "checkAccount" | "saveAccount" => mail::done(&outcome).into(),
+            "account" => saved(&mail::saved_account(&outcome)),
             "folders" => mail::folder_list(&outcome)
                 .into_iter()
                 .map(|f| MailFolder {
@@ -131,6 +148,18 @@ impl DataSource for PMail {
         };
         Ok(Answer::Now(value))
     }
+}
+
+/// The saved account as its shape.
+fn saved(account: &mail::SavedAccount) -> Value {
+    SavedAccount {
+        configured: account.configured,
+        url: account.url.clone(),
+        username: account.username.clone(),
+        command: account.command.clone(),
+        has_password: account.has_password,
+    }
+    .to_value()
 }
 
 /// `picture`'s `(path, type)`.

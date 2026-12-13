@@ -6,7 +6,8 @@
 //! SECRETS_COMMAND=gopass cat mail/exchange.env
 //! ```
 //!
-//! Each credential key is read as written or with an `EXCHANGE_` prefix, the file first.
+//! Each credential key is read as written or with an `EXCHANGE_` prefix, the file first. The app's account sheet
+//! writes the file through `pmail-ews account save` ([`settle`], [`render`], [`save`]).
 
 use std::collections::HashMap;
 use std::hash::BuildHasher;
@@ -100,12 +101,16 @@ pub fn load() -> Result<Account, Error> {
         std::io::ErrorKind::NotFound => Error::Unconfigured(path.display().to_string()),
         _ => Error::Config(format!("não li {}: {e}", path.display())),
     })?;
-    let file = parse_env(&text);
+    from_file(&parse_env(&text))
+}
+
+/// The account a file's values sign in with, after its secrets command.
+fn from_file(file: &HashMap<String, String>) -> Result<Account, Error> {
     let secrets = match file.get("SECRETS_COMMAND").filter(|c| !c.is_empty()) {
         Some(command) => parse_env(&run(command)?),
         None => HashMap::new(),
     };
-    account(&file, &secrets)
+    account(file, &secrets)
 }
 
 /// The command's standard output; its stderr goes to the helper's, never into a reply.
@@ -120,4 +125,161 @@ fn run(command: &str) -> Result<String, Error> {
         return Err(Error::Config(format!("SECRETS_COMMAND terminou com {}", output.status)));
     }
     String::from_utf8(output.stdout).map_err(|_| Error::Config("SECRETS_COMMAND não escreveu UTF-8".into()))
+}
+
+/// The account form the app sends: the password left empty keeps the saved one, and a command takes its place.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+pub struct Form {
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub password: String,
+    #[serde(default)]
+    pub command: String,
+}
+
+/// Where the password comes from.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Secret {
+    Password(String),
+    Command(String),
+}
+
+/// An account ready to be written.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Settings {
+    pub url: String,
+    pub username: String,
+    pub secret: Secret,
+}
+
+/// What the account screen shows of the saved account: never the password.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Shown {
+    pub configured: bool,
+    pub url: String,
+    pub username: String,
+    pub command: String,
+    pub has_password: bool,
+}
+
+/// The form against the saved account's values.
+///
+/// # Errors
+/// [`Error::Config`] saying what is missing or wrong.
+pub fn settle<S: BuildHasher>(form: Form, current: &HashMap<String, String, S>) -> Result<Settings, Error> {
+    let url = form.url.trim().to_owned();
+    if !url.starts_with("https://") {
+        return Err(Error::Config(
+            "o endereço do servidor precisa começar com https://".into(),
+        ));
+    }
+    let username = form.username.trim().to_owned();
+    let command = form.command.trim().to_owned();
+    let secret = if !command.is_empty() {
+        Secret::Command(command)
+    } else if !form.password.is_empty() {
+        Secret::Password(form.password)
+    } else {
+        let saved = ["PASSWORD", "EXCHANGE_PASSWORD"]
+            .into_iter()
+            .find_map(|key| current.get(key).filter(|v| !v.is_empty()));
+        Secret::Password(saved.cloned().ok_or_else(|| Error::Config("falta a senha".into()))?)
+    };
+    if username.is_empty() && matches!(secret, Secret::Password(_)) {
+        return Err(Error::Config("falta o usuário".into()));
+    }
+    let settings = Settings { url, username, secret };
+    render(&settings)?;
+    Ok(settings)
+}
+
+/// The account file's text. Each value goes in single quotes, of which [`parse_env`] removes one pair, so a value
+/// keeps its spaces, quotes and `#`.
+///
+/// # Errors
+/// [`Error::Config`] for a value with a line break, which would end its line.
+pub fn render(settings: &Settings) -> Result<String, Error> {
+    let (key, secret) = match &settings.secret {
+        Secret::Password(password) => ("EXCHANGE_PASSWORD", password),
+        Secret::Command(command) => ("SECRETS_COMMAND", command),
+    };
+    let mut lines = vec![("EWS_URL", &settings.url)];
+    if !settings.username.is_empty() {
+        lines.push(("EXCHANGE_USERNAME", &settings.username));
+    }
+    lines.push((key, secret));
+    if lines.iter().any(|(_, value)| value.contains(['\n', '\r'])) {
+        return Err(Error::Config("um campo da conta tem quebra de linha".into()));
+    }
+    let mut text = String::from("# PMail's Exchange account, written by its account screen.\n");
+    for (key, value) in lines {
+        text.push_str(key);
+        text.push_str("='");
+        text.push_str(value);
+        text.push_str("'\n");
+    }
+    Ok(text)
+}
+
+/// The saved account as the screen shows it.
+#[must_use]
+pub fn shown<S: BuildHasher>(file: &HashMap<String, String, S>) -> Shown {
+    let read = |key: &str| {
+        [key.to_owned(), format!("EXCHANGE_{key}")]
+            .iter()
+            .find_map(|k| file.get(k).filter(|v| !v.is_empty()))
+            .cloned()
+            .unwrap_or_default()
+    };
+    Shown {
+        configured: file.get("EWS_URL").is_some_and(|v| !v.is_empty()),
+        url: file.get("EWS_URL").cloned().unwrap_or_default(),
+        username: read("USERNAME"),
+        command: file.get("SECRETS_COMMAND").cloned().unwrap_or_default(),
+        has_password: !read("PASSWORD").is_empty(),
+    }
+}
+
+/// Writes the account file readable by its owner only, replacing the old one whole.
+///
+/// # Errors
+/// [`Error::Config`] when the folder or the file cannot be written.
+pub fn save(text: &str) -> Result<(), Error> {
+    let path = path().ok_or_else(|| Error::Config("sem HOME para guardar a conta".into()))?;
+    let failed = |e: std::io::Error| Error::Config(format!("não gravei {}: {e}", path.display()));
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder).map_err(failed)?;
+    }
+    let fresh = path.with_extension("env.new");
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    std::io::Write::write_all(&mut options.open(&fresh).map_err(failed)?, text.as_bytes()).map_err(failed)?;
+    std::fs::rename(&fresh, &path).map_err(failed)
+}
+
+/// The saved file's values; none when there is no file.
+///
+/// # Errors
+/// [`Error::Config`] when it exists and cannot be read.
+pub fn saved() -> Result<HashMap<String, String>, Error> {
+    let path = path().ok_or_else(|| Error::Config("sem HOME para achar a conta".into()))?;
+    match std::fs::read_to_string(&path) {
+        Ok(text) => Ok(parse_env(&text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(HashMap::new()),
+        Err(e) => Err(Error::Config(format!("não li {}: {e}", path.display()))),
+    }
+}
+
+/// The account `settings` sign in with, its command run as [`load`] runs it.
+///
+/// # Errors
+/// [`Error::Config`] when the command fails or a key is missing.
+pub fn resolve(settings: &Settings) -> Result<Account, Error> {
+    from_file(&parse_env(&render(settings)?))
 }

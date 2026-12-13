@@ -100,6 +100,59 @@ pub fn folder_change(verb: &str, target: &str, name: &str) -> Request {
     process::exec_file(HELPER, &["folder", verb, target, name], &options(None))
 }
 
+/// The account screen's form. The password goes to the helper on stdin, never among its arguments.
+pub struct AccountForm<'a> {
+    pub url: &'a str,
+    pub username: &'a str,
+    pub password: &'a str,
+    pub command: &'a str,
+}
+
+/// The saved account as the account screen shows it; the helper never answers its password.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct SavedAccount {
+    pub configured: bool,
+    pub url: String,
+    pub username: String,
+    pub command: String,
+    pub has_password: bool,
+}
+
+/// Starts the helper for the saved account.
+pub fn account_show() -> Request {
+    process::exec_file(HELPER, &["account", "show"], &options(None))
+}
+
+/// Starts the helper to sign in with the form (`test`), or to sign in and save it (`save`).
+pub fn account_change(verb: &str, form: &AccountForm) -> Request {
+    let input = json!({
+        "url": form.url,
+        "username": form.username,
+        "password": form.password,
+        "command": form.command,
+    });
+    process::exec_file(
+        HELPER,
+        &["account", verb],
+        &options(Some(input.to_string().into_bytes())),
+    )
+}
+
+/// The saved account the helper answered; none when it did not run.
+pub fn saved_account(outcome: &Outcome) -> SavedAccount {
+    let Run::Replied(reply) = reply(outcome) else {
+        return SavedAccount::default();
+    };
+    let text = |key: &str| reply[key].as_str().unwrap_or_default().to_owned();
+    SavedAccount {
+        configured: reply["configured"].as_bool().unwrap_or(false),
+        url: text("url"),
+        username: text("username"),
+        command: text("command"),
+        has_password: reply["hasPassword"].as_bool().unwrap_or(false),
+    }
+}
+
 /// Starts the helper to send the draft.
 pub fn send(draft: &Draft) -> Request {
     let mut input = json!({ "to": draft.to, "subject": draft.subject, "html": draft.html });
@@ -356,6 +409,47 @@ mod tests {
             args(&folder_change("new", "root", "Viagens")),
             json!(["folder", "new", "root", "Viagens"])
         );
+    }
+
+    #[test]
+    fn an_account_check_keeps_the_password_out_of_the_arguments() {
+        let form = AccountForm {
+            url: "https://mail.example.com/EWS/Exchange.asmx",
+            username: "ana",
+            password: "segredo",
+            command: "",
+        };
+        let request = account_change("test", &form);
+        assert_eq!(args(&request), json!(["account", "test"]));
+        let input = serde_json::from_slice::<Json>(&request.body).unwrap()["input"].clone();
+        let sent = exact_runner::agent::unbase64(input.as_str().unwrap()).unwrap();
+        assert_eq!(serde_json::from_slice::<Json>(&sent).unwrap()["password"], "segredo");
+    }
+
+    #[test]
+    fn the_saved_account_is_read_without_a_password() {
+        let saved = saved_account(&ran(
+            r#"{"ok":true,"configured":true,"url":"https://x/EWS/Exchange.asmx","username":"ana","command":"","hasPassword":true}"#,
+        ));
+        assert_eq!(
+            saved,
+            SavedAccount {
+                configured: true,
+                url: "https://x/EWS/Exchange.asmx".into(),
+                username: "ana".into(),
+                command: String::new(),
+                has_password: true,
+            }
+        );
+    }
+
+    #[test]
+    fn no_helper_reads_as_no_saved_account() {
+        let missing = Outcome::Failed {
+            kind: exact_runner::FailureKind::NotFound,
+            message: "path:pmail-ews".into(),
+        };
+        assert_eq!(saved_account(&missing), SavedAccount::default());
     }
 
     #[test]

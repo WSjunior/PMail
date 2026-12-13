@@ -41,6 +41,14 @@ shape MailFolder
   depth: number
   unread: number
 
+// The saved account the account screen fills its form from (data/src/mail.rs, `saved_account`): never its password.
+shape SavedAccount
+  configured: bool
+  url: string
+  username: string
+  command: string
+  hasPassword: bool
+
 shape Group
   id: string
   title: string
