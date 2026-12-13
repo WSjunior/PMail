@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="background" x1="180" y1="0" x2="850" y2="1024" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#427DFF"/>
+      <stop offset=".5" stop-color="#2F6BFF"/>
+      <stop offset="1" stop-color="#2155D9"/>
+    </linearGradient>
+    <linearGradient id="fold" x1="360" y1="300" x2="640" y2="560" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#B9E9FF"/>
+    </linearGradient>
+    <linearGradient id="paper" x1="512" y1="420" x2="512" y2="710" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#EFF5FF"/>
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#background)"/>
+  <path d="M232 437 477 600Q512 624 547 600L792 437V680Q792 724 748 724H276Q232 724 232 680Z" fill="#173B9A" opacity=".14"/>
+  <path d="M232 423 477 586Q512 610 547 586L792 423V666Q792 710 748 710H276Q232 710 232 666Z" fill="url(#paper)"/>
+  <path d="M249 350 754 290Q792 285 792 323V355L536 527Q512 543 488 527L239 360Q231 354 249 350Z" fill="url(#fold)"/>
+</svg>

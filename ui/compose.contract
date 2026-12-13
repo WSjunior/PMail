@@ -1,21 +1,111 @@
 // The new-message sheet: glass, rising from the bottom right corner.
+//
+// The body is the compose canvas (gpu/): Exact's text fields edit plain text only, so the GPU module draws the rich
+// text and places the caret. Typing reaches it from a hidden textarea that keeps the focus: each input posts its
+// text to the canvas and empties the field, and the editing keys post themselves. A press on the canvas bumps
+// `editor.focus`, and the `refocus` task gives the focus back to the textarea. The format bar shows and hides with
+// the Aa button, as Apple Mail's does. A pasted or dropped PNG or JPEG waits in `waiting` until the data module has
+// read it (`picture`), then goes to the canvas as a `data:` URL.
 
-use Capsule, CapsuleButton, SendButton, sheetIn, sheetOut from "./theme.contract"
+use ComposeState from "./model.contract"
+use Capsule, CapsuleButton, SendButton, FormatButton, FormatButtonOn, Swatch, sheetIn, sheetOut from "./theme.contract"
 use Icon from "./icon.contract"
 
 component ComposeSheet
   props
     to: string
     subject: string
-    body: string
+    seed: string
+    draft: number
+    editor: ComposeState
     still: bool
     setTo: action
     setSubject: action
-    setBody: action
     send: action
     close: action
+  state typed = ""
+  state refocused = 0
+  state formatting = false
+  state linkTo = ""
+  state waiting: Picked[] = []
+
+  resource picture = picture(match waiting.at(0) { case some(f) => f.path, case none => "" }, match waiting.at(0) { case some(f) => f.type, case none => "" }) when waiting.length > 0 as shape string else empty() transient
+
+  task place when waiting.length > 0 and current(picture) key=waiting.length
+    after(1, placePicture)
+
+  task refocus when editor.focus > refocused key=editor.focus
+    after(1, takeFocus)
+
+  action takeFocus()
+    refocused = editor.focus
+    focus("compose-typing", preventScroll=true)
+
+  action post(message: string)
+    postMessage(message, "compose")
+    focus("compose-typing", preventScroll=true)
+
+  action wrote(value: string, e: InputEvent)
+    if e.isComposing
+      postMessage(`preedit:${value}`, "compose")
+    else
+      if value != ""
+        postMessage(`insert:${value}`, "compose")
+      typed = ""
+
+  action pressed(k: string, e: KeyboardEvent)
+    if not e.isComposing
+      let command = e.ctrlKey or e.metaKey
+      if command and k == "c"
+        copyText(editor.selected)
+      else if command and k == "x"
+        preventDefault()
+        copyText(editor.selected)
+        postMessage("cut", "compose")
+      else if k == "Backspace" or k == "Delete" or (k == "Enter" and not command) or k == "ArrowLeft" or k == "ArrowRight" or k == "ArrowUp" or k == "ArrowDown" or k == "Home" or k == "End" or (command and (k == "a" or k == "b" or k == "i" or k == "u" or k == "z" or k == "y"))
+        preventDefault()
+        postMessage(`key:${command ? "c" : ""}${e.shiftKey ? "s" : ""}:${k}`, "compose")
+
+  action placePicture
+    if picture != ""
+      post(`image:${picture}`)
+    waiting = waiting.slice(1)
+
+  // A paste's text goes to the canvas, which reads the clipboard's HTML for the formatting where the host lets it
+  // (gpu/src/clipboard.rs); its pictures wait for the data module like a drop's.
+  action pasted(e: ClipboardEvent)
+    if e.files.length > 0
+      preventDefault()
+      takePictures(e.files)
+    else if e.text != ""
+      preventDefault()
+      post(`paste:${e.text}`)
+
+  action dropped(e: DragEvent)
+    takePictures(e.files)
+
+  action takePictures(files: Picked[])
+    waiting = waiting.concat(files.filter(f => f.type == "image/png" or f.type == "image/jpeg"))
+
+  action toggleFormatting
+    formatting = not formatting
+    focus("compose-typing", preventScroll=true)
+
+  action pickFamily(v: string)
+    post(`family:${v}`)
+
+  action pickSize(v: string)
+    post(`size:${v}`)
+
+  action setLinkTo(v: string)
+    linkTo = v
+
+  action applyLink
+    post(`link:${linkTo.trim()}`)
+    linkTo = ""
+
   view
-    column testId="compose" position="absolute" right=24 bottom=24 width=540 z-index=20 border-radius=20 overflow="hidden"
+    column testId="compose" position="absolute" right=24 bottom=24 width=600 z-index=20 border-radius=20 overflow="hidden"
       background-color="rgba(255,255,255,0.97)"
       box-shadow="inset 0 0 0 1px rgba(255,255,255,0.95), 0 30px 60px -20px rgba(15,40,100,0.5), 0 0 0 0.5px rgba(20,40,80,0.12)"
       animation=(still ? "none" : "sheetIn 440ms cubic-bezier(0.2, 0.9, 0.25, 1.05) both")
@@ -24,10 +114,101 @@ component ComposeSheet
         background-image="linear-gradient(180deg, rgba(47,107,255,0.08), rgba(47,107,255,0))"
         text (subject.trim() != "" ? subject : "Nova mensagem") font-size=14 font-weight=600 flex=1 line-clamp=1
         row class=Capsule
+          button appearance="none" class=CapsuleButton press=toggleFormatting retainFocus=true tabindex=-1
+            aria-label="Formatação" aria-pressed=formatting testId="compose-format"
+            text "Aa" font-size=13 font-weight=600 color=(formatting ? "#1d4ed8" : "#334155")
           button appearance="none" class=CapsuleButton press=close aria-label="Descartar" testId="compose-discard"
             Icon(name="trash", ink="#334155", size=14)
           button appearance="none" class=CapsuleButton press=close aria-label="Fechar" testId="compose-close"
             Icon(name="close", ink="#334155", size=12)
+      if formatting
+        row testId="compose-format-bar" align-items="center" gap=1 padding="5px 12px" retainFocus=true
+          background-color="rgba(240,245,255,0.7)" border-bottom="1px solid rgba(20,40,80,0.06)"
+          select value=editor.family change=pickFamily aria-label="Fonte" testId="format-family" font-size=12
+            width=112 height=26 padding="0 6px" border-radius=7 border-width=0 background-color="rgba(255,255,255,0.9)"
+            option "Padrão" value=""
+            option "Arial" value="Arial"
+            option "Georgia" value="Georgia"
+            option "Times New Roman" value="Times New Roman"
+            option "Courier New" value="Courier New"
+          select value=(editor.size == 0 ? "" : `${editor.size}`) change=pickSize aria-label="Tamanho" testId="format-size"
+            font-size=12 width=86 height=26 margin-left=4 padding="0 6px" border-radius=7 border-width=0
+            background-color="rgba(255,255,255,0.9)"
+            option "Pequeno" value="12"
+            option "Normal" value=""
+            option "Grande" value="18"
+            option "Enorme" value="24"
+          view width=1 height=16 margin="0 6px" background-color="rgba(20,40,80,0.12)"
+          button appearance="none" class=(editor.bold ? FormatButtonOn : FormatButton) press=post("mark:bold") tabindex=-1
+            aria-label="Negrito" aria-pressed=editor.bold testId="format-bold"
+            text "B" font-weight=700
+          button appearance="none" class=(editor.italic ? FormatButtonOn : FormatButton) press=post("mark:italic")
+            tabindex=-1 aria-label="Itálico" aria-pressed=editor.italic testId="format-italic"
+            text "I" font-style="italic"
+          button appearance="none" class=(editor.underline ? FormatButtonOn : FormatButton) press=post("mark:underline")
+            tabindex=-1 aria-label="Sublinhado" aria-pressed=editor.underline testId="format-underline"
+            text "U" text-decoration="underline"
+          button appearance="none" class=(editor.strike ? FormatButtonOn : FormatButton) press=post("mark:strike")
+            tabindex=-1 aria-label="Tachado" aria-pressed=editor.strike testId="format-strike"
+            text "S" text-decoration="line-through"
+          button appearance="none" class=FormatButton popovertarget="compose-colors" tabindex=-1 aria-label="Cor do texto"
+            testId="format-color"
+            column align-items="center" gap=1
+              text "A" font-weight=600 font-size=12 line-height=1
+              view width=12 height=3 border-radius=2 background-color=(editor.color != "" ? editor.color : "#141b2b")
+          button appearance="none" class=FormatButton popovertarget="compose-marks" tabindex=-1 aria-label="Realce"
+            testId="format-highlight"
+            text "ab" font-size=12 padding="0 3px" border-radius=3
+              background-color=(editor.background != "" ? editor.background : "#fde68a")
+          view width=1 height=16 margin="0 6px" background-color="rgba(20,40,80,0.12)"
+          button appearance="none" class=(editor.block == "bullet" ? FormatButtonOn : FormatButton)
+            press=post("block:bullet") tabindex=-1 aria-label="Lista" testId="format-bullets"
+            Icon(name="bullets", ink="#334155", size=16)
+          button appearance="none" class=(editor.block == "ordered" ? FormatButtonOn : FormatButton)
+            press=post("block:ordered") tabindex=-1 aria-label="Lista numerada" testId="format-numbers"
+            Icon(name="numbers", ink="#334155", size=16)
+          button appearance="none" class=(editor.block == "quote" ? FormatButtonOn : FormatButton)
+            press=post("block:quote") tabindex=-1 aria-label="Citação" testId="format-quote"
+            Icon(name="quote", ink="#334155", size=16)
+          button appearance="none" class=FormatButton popovertarget="compose-align" tabindex=-1 aria-label="Alinhamento"
+            testId="format-align"
+            Icon(name=(editor.align == "center" ? "aligncenter" : editor.align == "end" ? "alignend" : "alignstart"), ink="#334155", size=16)
+          button appearance="none" class=(editor.link != "" ? FormatButtonOn : FormatButton) popovertarget="compose-link"
+            tabindex=-1 aria-label="Link" testId="format-link"
+            Icon(name="link", ink="#334155", size=16)
+      column id="compose-colors" popover="auto" role="menu" padding=8 border-radius=12 background-color="#ffffff"
+        box-shadow="0 12px 30px -10px rgba(15,40,100,0.4), 0 0 0 0.5px rgba(20,40,80,0.12)"
+        row gap=6
+          for ink in ["#141b2b", "#d03030", "#e07a10", "#1f9d55", "#2f6bff", "#7c3aed", "#7c8798"] key=ink
+            button appearance="none" class=Swatch background-color=ink press=post(`color:${ink}`)
+              popovertarget="compose-colors" popovertargetaction="hide" tabindex=-1 aria-label=`Cor ${ink}`
+              testId=`color-${ink}`
+      column id="compose-marks" popover="auto" role="menu" padding=8 border-radius=12 background-color="#ffffff"
+        box-shadow="0 12px 30px -10px rgba(15,40,100,0.4), 0 0 0 0.5px rgba(20,40,80,0.12)"
+        row gap=6
+          for ink in ["#fde68a", "#bbf7d0", "#bfdbfe", "#fbcfe8", "#fed7aa"] key=ink
+            button appearance="none" class=Swatch background-color=ink press=post(`background:${ink}`)
+              popovertarget="compose-marks" popovertargetaction="hide" tabindex=-1 aria-label=`Realce ${ink}`
+              testId=`mark-${ink}`
+          button appearance="none" class=Swatch background-color="#ffffff" press=post("background:")
+            popovertarget="compose-marks" popovertargetaction="hide" tabindex=-1 aria-label="Sem realce"
+            testId="mark-none"
+            Icon(name="close", ink="#7c8798", size=10)
+      row id="compose-align" popover="auto" role="menu" padding=4 gap=2 border-radius=12 background-color="#ffffff"
+        box-shadow="0 12px 30px -10px rgba(15,40,100,0.4), 0 0 0 0.5px rgba(20,40,80,0.12)"
+        for side in ["start", "center", "end"] key=side
+          button appearance="none" class=(editor.align == side ? FormatButtonOn : FormatButton) press=post(`align:${side}`)
+            popovertarget="compose-align" popovertargetaction="hide" tabindex=-1 testId=`align-${side}`
+            aria-label=(side == "start" ? "Alinhar à esquerda" : side == "center" ? "Centralizar" : "Alinhar à direita")
+            Icon(name=`align${side}`, ink="#334155", size=16)
+      row id="compose-link" popover="auto" padding=8 gap=6 border-radius=12 background-color="#ffffff" align-items="center"
+        box-shadow="0 12px 30px -10px rgba(15,40,100,0.4), 0 0 0 0.5px rgba(20,40,80,0.12)"
+        input appearance="none" value=linkTo input=setLinkTo placeholder=(editor.link != "" ? editor.link : "https://")
+          aria-label="Endereço do link" testId="link-to" width=240 font-size=13 padding="6px 8px" border-radius=8
+          border="1px solid rgba(20,40,80,0.15)" outline="none"
+        button appearance="none" class=FormatButton press=applyLink popovertarget="compose-link"
+          popovertargetaction="hide" testId="link-apply"
+          text (linkTo.trim() == "" ? "Remover" : "Aplicar") font-size=12.5 font-weight=500
       row align-items="center" padding="0 18px" height=42
         text "Para" width=70 font-size=13 color="#7c8798"
         input id="compose-to" appearance="none" type="email" value=to input=setTo placeholder="nome@exemplo.com"
@@ -40,9 +221,10 @@ component ComposeSheet
           testId="compose-subject" flex=1 min-width=0 font-size=13.5 font-weight=500 background-color="transparent"
           border-width=0 outline="none"
       view height=1 margin="0 18px" background-color="rgba(20,40,80,0.08)"
-      textarea id="compose-body" appearance="none" value=body input=setBody rows=10 placeholder="Escreva sua mensagem"
-        aria-label="Mensagem" testId="compose-body" padding="14px 18px" font-size=14 line-height=1.6
-        background-color="transparent" border-width=0 outline="none"
+      view position="relative" height=240 drop=dropped
+        canvas surface=compose(seed, draft) width="100%" height="100%" aria-label="Mensagem" testId="compose-body"
+        textarea id="compose-typing" value=typed input=wrote key=pressed paste=pasted aria-label="Mensagem" testId="compose-typing"
+          position="absolute" left=0 top=0 width=4 height=4 opacity=0 border-width=0 padding=0 resize="none"
       row align-items="center" gap=10 padding="8px 14px 14px"
         button appearance="none" class=SendButton press=send testId="compose-send"
           Icon(name="send", ink="#ffffff", size=15)

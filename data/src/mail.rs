@@ -1,0 +1,278 @@
+//! The real account, through the `pmail-ews` helper (its own crate, `ews/`): Exact's data code has no socket of its
+//! own and EWS needs NTLM, so the app starts the helper with `@exact/child-process` and reads the JSON it prints.
+
+use exact_data::process::{self, ExecFile};
+use exact_runner::{Outcome, Request};
+use pmail_core::{Attachment, Category, Message, Section, Sender};
+use serde_json::{Value as Json, json};
+
+/// The helper, as the grant names it: the first `pmail-ews` on the login shell's `PATH`.
+pub const HELPER: &str = "path:pmail-ews";
+
+/// How many messages the inbox reads.
+const PAGE: &str = "50";
+
+/// What the account the list shows is.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Mailbox {
+    /// No helper or no account configured: the list shows the sample.
+    Sample,
+    Live(Vec<Message>),
+    /// The account is configured but could not be read; the text says why.
+    Failed(String),
+}
+
+/// Starts the helper for the inbox.
+pub fn inbox() -> Request {
+    process::exec_file(HELPER, &["inbox", PAGE], &options(None))
+}
+
+/// Starts the helper to send a message whose body is the compose editor's HTML.
+pub fn send(to: &str, subject: &str, html: &str) -> Request {
+    let draft = json!({ "to": to, "subject": subject, "html": html });
+    process::exec_file(HELPER, &["send"], &options(Some(draft.to_string().into_bytes())))
+}
+
+fn options(input: Option<Vec<u8>>) -> ExecFile {
+    ExecFile {
+        input,
+        // Above the helper's own worst case: four NTLM legs of at most 45 s each.
+        timeout: Some(200_000),
+        max_buffer: Some(4 << 20),
+        utf8: true,
+        ..ExecFile::default()
+    }
+}
+
+/// The inbox the helper answered. Only a helper that never ran, or one with no account, shows the sample: a reply
+/// cut short or late is the account failing, never a mailbox to stand in for.
+pub fn read(outcome: &Outcome) -> Mailbox {
+    let reply = match reply(outcome) {
+        Run::Absent => return Mailbox::Sample,
+        Run::Broken(why) => return Mailbox::Failed(why),
+        Run::Replied(reply) => reply,
+    };
+    if reply["ok"].as_bool() == Some(true) {
+        let messages = reply["messages"].as_array().map_or_default(Vec::as_slice);
+        return Mailbox::Live(messages.iter().map(message).collect());
+    }
+    match reply["kind"].as_str() {
+        Some("unconfigured") => Mailbox::Sample,
+        _ => Mailbox::Failed(error(&reply)),
+    }
+}
+
+/// `""` once the message went, else why not.
+pub fn sent(outcome: &Outcome) -> String {
+    match reply(outcome) {
+        Run::Replied(reply) if reply["ok"].as_bool() == Some(true) => String::new(),
+        Run::Replied(reply) => error(&reply),
+        Run::Broken(why) if why == LATE => format!("{LATE}; ela pode ter saído, confira os Enviados"),
+        Run::Broken(why) => why,
+        Run::Absent => "o PMail não achou o pmail-ews".into(),
+    }
+}
+
+const LATE: &str = "o pmail-ews passou do prazo";
+
+/// How a run of the helper ended.
+enum Run {
+    /// It did not start: not on the `PATH`, or refused.
+    Absent,
+    /// It ran but its reply cannot be read; the text says why.
+    Broken(String),
+    Replied(Json),
+}
+
+fn reply(outcome: &Outcome) -> Run {
+    let Ok(result) = process::exec_reply(outcome, true) else {
+        return Run::Absent;
+    };
+    if result.timed_out {
+        return Run::Broken(LATE.into());
+    }
+    if result.overflow.is_some() {
+        return Run::Broken("a resposta do pmail-ews passou do limite".into());
+    }
+    serde_json::from_slice(&result.stdout).map_or_else(
+        |_| Run::Broken(format!("o pmail-ews terminou sem resposta (código {:?})", result.code)),
+        Run::Replied,
+    )
+}
+
+fn error(reply: &Json) -> String {
+    reply["error"].as_str().unwrap_or("o pmail-ews falhou").to_owned()
+}
+
+fn message(m: &Json) -> Message {
+    let text = |key: &str| m[key].as_str().unwrap_or_default().to_owned();
+    let attachment = Some(text("attachment"))
+        .filter(|name| !name.is_empty())
+        .map(|name| Attachment {
+            name,
+            size: text("attachmentSize"),
+        });
+    Message {
+        id: text("id"),
+        from: Sender {
+            name: text("fromName"),
+            address: text("fromAddress"),
+        },
+        account: "Trabalho".into(),
+        subject: text("subject"),
+        preview: text("preview"),
+        body: text("body"),
+        time: text("time"),
+        date: text("date"),
+        section: match m["day"].as_str() {
+            Some("today") => Section::Today,
+            Some("yesterday") => Section::Yesterday,
+            _ => Section::Earlier,
+        },
+        category: Category::Primary,
+        group: None,
+        unread: m["unread"].as_bool().unwrap_or(false),
+        vip: false,
+        flagged: false,
+        summary: None,
+        replies: Vec::new(),
+        attachment,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use exact_runner::Response;
+
+    use super::*;
+
+    /// What the host answers for a finished `execFile`: its output in base64.
+    fn ran(stdout: &str) -> Outcome {
+        let body = json!({ "stdout": exact_runner::agent::base64(stdout.as_bytes()), "stderr": "", "code": 0 });
+        Outcome::Response(Response {
+            status: 200,
+            headers: Vec::new(),
+            body: body.to_string().into_bytes(),
+        })
+    }
+
+    const ONE: &str = r#"{"ok":true,"messages":[{"id":"AAMk","fromName":"Marina Costa","fromAddress":"marina@example.com","subject":"Proposta","preview":"","body":"\nOlá, Waldir.\nSegue.","unread":true,"attachment":"a.pdf","attachmentSize":"284 KB","time":"09:42","date":"12/12/2026 · 09:42","day":"today"}]}"#;
+
+    fn live(outcome: &Outcome) -> Vec<Message> {
+        match read(outcome) {
+            Mailbox::Live(messages) => messages,
+            other => panic!("not live: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_read_inbox_keeps_sender_subject_time_and_flags() {
+        let m = &live(&ran(ONE))[0];
+        assert_eq!(
+            m.from,
+            Sender {
+                name: "Marina Costa".into(),
+                address: "marina@example.com".into()
+            }
+        );
+        assert_eq!(
+            (m.subject.as_str(), m.time.as_str(), m.section),
+            ("Proposta", "09:42", Section::Today)
+        );
+        assert!(m.unread);
+    }
+
+    #[test]
+    fn an_attachment_keeps_its_name_and_size() {
+        let attachment = live(&ran(ONE))[0].attachment.clone();
+        assert_eq!(
+            attachment,
+            Some(Attachment {
+                name: "a.pdf".into(),
+                size: "284 KB".into()
+            })
+        );
+    }
+
+    #[test]
+    fn a_day_before_yesterday_is_earlier() {
+        let reply = ONE.replace(r#""day":"today""#, r#""day":"earlier""#);
+        assert_eq!(live(&ran(&reply))[0].section, Section::Earlier);
+    }
+
+    #[test]
+    fn no_account_configured_shows_the_sample() {
+        let reply = ran(r#"{"ok":false,"kind":"unconfigured","error":"nenhuma conta"}"#);
+        assert_eq!(read(&reply), Mailbox::Sample);
+    }
+
+    #[test]
+    fn a_helper_that_never_ran_shows_the_sample() {
+        let missing = Outcome::Failed {
+            kind: exact_runner::FailureKind::Network,
+            message: "ENOENT".into(),
+        };
+        assert_eq!(read(&missing), Mailbox::Sample);
+    }
+
+    fn ran_with(stdout: &str, extra: &Json) -> Outcome {
+        let mut body = json!({ "stdout": exact_runner::agent::base64(stdout.as_bytes()), "stderr": "", "code": 1 });
+        body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        Outcome::Response(Response {
+            status: 200,
+            headers: Vec::new(),
+            body: body.to_string().into_bytes(),
+        })
+    }
+
+    #[test]
+    fn a_reply_cut_at_the_buffer_is_a_failure_not_the_sample() {
+        let cut = ran_with(&ONE[..40], &json!({ "overflow": "stdout" }));
+        assert!(matches!(read(&cut), Mailbox::Failed(_)));
+    }
+
+    #[test]
+    fn a_helper_past_its_deadline_is_a_failure_not_the_sample() {
+        let late = ran_with("", &json!({ "timedOut": true, "signal": "SIGTERM", "code": null }));
+        assert!(matches!(read(&late), Mailbox::Failed(_)));
+    }
+
+    #[test]
+    fn a_send_past_its_deadline_says_it_may_have_gone() {
+        let late = ran_with("", &json!({ "timedOut": true, "signal": "SIGTERM", "code": null }));
+        assert!(sent(&late).contains("Enviados"));
+    }
+
+    #[test]
+    fn a_failing_account_says_why() {
+        let reply = ran(r#"{"ok":false,"kind":"auth","error":"o servidor recusou o usuário ou a senha"}"#);
+        assert_eq!(
+            read(&reply),
+            Mailbox::Failed("o servidor recusou o usuário ou a senha".into())
+        );
+    }
+
+    #[test]
+    fn a_sent_message_answers_empty() {
+        assert_eq!(sent(&ran(r#"{"ok":true}"#)), "");
+    }
+
+    #[test]
+    fn a_refused_send_answers_the_reason() {
+        let reply = ran(r#"{"ok":false,"kind":"server","error":"Exchange: At least one recipient is not valid."}"#);
+        assert_eq!(sent(&reply), "Exchange: At least one recipient is not valid.");
+    }
+
+    #[test]
+    fn send_hands_the_draft_to_the_helper_on_stdin() {
+        let request = send("ana@example.com", "Oi", "<div>Olá</div>");
+        let body: Json = serde_json::from_slice(&request.body).unwrap();
+        let input = exact_runner::agent::unbase64(body["input"].as_str().unwrap()).unwrap();
+        let draft: Json = serde_json::from_slice(&input).unwrap();
+        assert_eq!(body["args"], json!(["send"]));
+        assert_eq!(
+            draft,
+            json!({ "to": "ana@example.com", "subject": "Oi", "html": "<div>Olá</div>" })
+        );
+    }
+}

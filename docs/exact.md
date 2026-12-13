@@ -62,3 +62,35 @@ when worth fixing, an issue or pull request upstream (in English).
   a blur could only ever blur the app's own background. This is a pull request candidate.
 - A visible window paints with the GPU (vello over Vulkan) and still presents through `softbuffer`: every frame is
   read back from the GPU and copied into the window's shared-memory buffer (about 3 ms at 2553x1376).
+
+## Clipboard and files
+
+- A `ClipboardEvent` has `text` and `files`, never HTML, on any host. The Linux host fills only `text`: an image
+  copied from another app does not arrive as a file, and the driver refuses `type <id> paste --file` and
+  `--image` there. PMail reads the HTML itself on Linux (`gpu/src/clipboard.rs`); a pasted image works on Linux
+  only as a drop. HTML in the event, and the Linux host's pasted images, are pull request candidates.
+- A dropped or pasted file is a `doc:` path a data source reads with `storage::request("fs.readFile", …)` under the
+  grant `fs.read doc:/`. The data crate takes `exact-data.workspace = true` (the generated workspace adds it) and
+  `serde_json = "1"`.
+- A resource whose `when` is false asks nothing, and `current(name)` is false until the answer for the current
+  arguments arrives: a task on `current(name)` sees each answer once its arguments change.
+
+## Child processes
+
+- `@exact/child-process` is the way out of data code on desktop: a Rust source answers
+  `Answer::Later(exact_data::process::exec_file(...))` and reads `exec_reply` in `parse`. Linux and macOS only;
+  Windows, Android, iOS and the web refuse every name.
+- The request reserves about twice `maxBuffer` in base64 against the independent lane's budget (about 68 MiB here):
+  16 MiB was refused before the program ran (`fulfil … refused: This request needs …`), 4 MiB passes.
+- Under the agent a `path:` program runs only when the drive names it: `--process path:pmail-ews=real`, a file or a
+  `script:` JSON. Unnamed, the request is refused and `parse` sees a failed outcome.
+- The agent sets `TZ` to its own time zone (UTC by default), and a child inherits it: times a child formats come out
+  in UTC under a drive, in the system's zone in a real launch.
+- Every crate beside `app.json` joins a generated workspace, a helper binary too; a crate that adds dependencies
+  exact2's lock lacks needs the app's own `Cargo.lock`, written by `bun exact.mjs lock`.
+
+## Build-time checks
+
+- `bake-scroll-unbounded` fails the build when a `scroll` holds only a child of `height="100%"` (an empty state):
+  put the placeholder beside the scroll, absolutely positioned, not inside it. A resource that answers
+  `Answer::Later` is unbaked, so the bake draws its loading state, which may be a layout the sample never showed.

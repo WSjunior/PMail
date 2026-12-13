@@ -9,7 +9,23 @@ The project has two goals:
 
 ## Status
 
-Prototype: the inbox runs on sample data while the spike connects to IMAP, lists the inbox and opens an HTML email on the four platforms.
+Prototype. On Linux it reads the inbox of a Microsoft Exchange account and sends mail through it (EWS with NTLM, by the `pmail-ews` helper); without an account it shows sample data.
+
+## Connecting an Exchange account
+
+1. Build and install the helper: `cargo build --release --manifest-path .exact/shells/Cargo.toml -p pmail-ews` (after one `bun exact.mjs linux`), then copy `target/release/pmail-ews` to a folder on your `PATH`, such as `~/.local/bin`.
+2. Write `~/.config/pmail/exchange.env` (mode 600):
+
+   ```sh
+   EWS_URL=https://mail.example.com/EWS/Exchange.asmx
+   # Either the credentials themselves…
+   USERNAME=ana            # or DOMAIN\ana
+   PASSWORD=...
+   # …or a command that prints them as USERNAME=/PASSWORD= lines (an EXCHANGE_ prefix is accepted):
+   # SECRETS_COMMAND=gopass cat mail/exchange.env
+   ```
+
+3. Check it: `pmail-ews inbox 5` prints the newest messages as JSON.
 
 ## Supported accounts (planned)
 

@@ -45,6 +45,8 @@ pub enum Section {
     Priority,
     Today,
     Yesterday,
+    /// Before yesterday.
+    Earlier,
 }
 
 impl Section {
@@ -55,6 +57,7 @@ impl Section {
             Self::Priority => "priority",
             Self::Today => "today",
             Self::Yesterday => "yesterday",
+            Self::Earlier => "earlier",
         }
     }
 }

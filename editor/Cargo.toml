@@ -1,0 +1,20 @@
+# The compose editor's document: rich text, its edits and its HTML, with no Exact and no GPU. The GPU surface
+# (`gpu/`) draws and edits it, so it joins the GPU modules' workspace exact2 generates beside app.json.
+[package]
+name = "pmail-editor"
+version.workspace = true
+edition = "2024"
+license.workspace = true
+publish = false
+workspace = "../.exact/gpu"
+
+[lib]
+name = "pmail_editor"
+
+# The generated workspace has no [workspace.lints]: each PMail crate carries the same table.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }

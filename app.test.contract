@@ -1,3 +1,6 @@
+// Every test reads the sample inbox: the account source fails, as it does with no account configured.
+fail source mail
+
 test "the inbox opens on the priority message and switches when another is picked"
   clock data
   expect text "msg-subject-1" == "Proposta revisada do contrato"
@@ -85,3 +88,67 @@ test "a quick reply opens the draft addressed to the sender"
   clock +600
   expect tree missing "compose"
   expect text "toast-text" == "Mensagem enviada"
+
+test "the compose canvas turns typing and the format bar into HTML"
+  clock data
+  tap "act-compose"
+  tap "compose-format"
+  expect tree has "compose-format-bar"
+  type "compose-typing" "Olá"
+  tap "format-bold"
+  type "compose-typing" "!"
+  clock +100
+  expect state editor.html == "<div>Olá<b>!</b></div>"
+
+test "an image dropped on the compose body goes into the message"
+  clock data
+  tap "act-compose"
+  type "compose-typing" "Foto:"
+  tap "compose-body" drop file "fixtures/pixel.png"
+  clock settle
+  expect state editor.html == "<div>Foto:<img src=\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAABAQMAAADO7O3JAAAAA1BMVEUva/8/YGHmAAAACklEQVQI12NgAAAAAgAB4iG8MwAAAABJRU5ErkJggg==\" width=\"2\" height=\"1\" alt=\"\"></div>"
+
+test "a configured account lists its messages and opens the newest"
+  pass source mail
+  answer source mail with {"live": true, "error": "", "messages": [{"id": "AAMk-1", "fromName": "Ana Souza", "fromAddress": "ana@example.com", "initials": "AS", "tintFrom": "#5ab0ff", "tintTo": "#2f6bff", "subject": "Relatório de dezembro", "preview": "Segue o relatório.", "time": "09:42", "date": "12/12/2026 · 09:42", "unread": true, "section": "today", "account": "Trabalho", "category": "primary", "group": "", "vip": false, "flagged": false, "body": "Segue o relatório.", "summary": "", "replies": [], "attachment": "", "attachmentSize": ""}, {"id": "AAMk-2", "fromName": "Bia Lima", "fromAddress": "bia@example.com", "initials": "BL", "tintFrom": "#5ab0ff", "tintTo": "#2f6bff", "subject": "Ata antiga", "preview": "A ata.", "time": "01/12", "date": "01/12/2026 · 10:00", "unread": false, "section": "earlier", "account": "Trabalho", "category": "primary", "group": "", "vip": false, "flagged": false, "body": "A ata.", "summary": "", "replies": [], "attachment": "", "attachmentSize": ""}]}
+  clock data
+  clock settle
+  expect text "detail-subject" == "Relatório de dezembro"
+  expect tree has "msg-AAMk-2"
+  expect tree missing "msg-1"
+
+test "sending from a configured account goes through the helper"
+  pass source mail
+  answer source mail with {"live": true, "error": "", "messages": []}
+  answer source deliver with ""
+  clock data
+  tap "act-compose"
+  type "compose-to" "ana@example.com"
+  tap "compose-send"
+  clock data
+  clock settle
+  expect tree missing "compose"
+  expect text "toast-text" == "Mensagem enviada"
+
+test "a refused send says why and keeps the draft open"
+  pass source mail
+  answer source mail with {"live": true, "error": "", "messages": []}
+  answer source deliver with "Exchange: At least one recipient is not valid."
+  clock data
+  tap "act-compose"
+  type "compose-to" "ninguem"
+  type "compose-subject" "Assunto mantido"
+  tap "compose-send"
+  clock data
+  clock settle
+  expect tree has "compose"
+  expect state draftSubject == "Assunto mantido"
+  expect text "toast-text" == "Não foi enviada: Exchange: At least one recipient is not valid."
+
+test "an account that cannot be read says why"
+  pass source mail
+  answer source mail with {"live": true, "error": "o servidor recusou o usuário ou a senha", "messages": []}
+  clock data
+  clock settle
+  expect text "toast-text" == "Não consegui ler a conta: o servidor recusou o usuário ou a senha"
+  expect tree missing "msg-1"

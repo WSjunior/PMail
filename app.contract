@@ -1,6 +1,8 @@
-// PMail: the inbox. data/ answers the sources (a fixed sample for now); ui/ holds the components.
+// PMail: the inbox. data/ answers the sources (the Exchange account through the pmail-ews helper, else a fixed
+// sample); ui/ holds the components.
 // Look: Apple Mail's frame (a loose glass sidebar, action capsules floating over the message, category pills) with
-// Spark's list (a raised Priority block, Today and Yesterday sections, collapsed groups). Wide window, light theme.
+// Spark's list (a raised Priority block, Today, Yesterday and Earlier sections, collapsed groups). Wide window,
+// light theme.
 // What the person does (read, flag, archive, delete, write) lives in this component's state until mail is real.
 
 font "Rubik"
@@ -8,7 +10,7 @@ font "Rubik"
 font "JetBrains Mono"
   100 800 = "assets/fonts/JetBrainsMono.ttf"
 
-use Message, Group, Media, matches, passes, isFlagged, isUnread, fileKind from "./ui/model.contract"
+use Message, Group, Media, ComposeState, matches, passes, isFlagged, isUnread, fileKind, Account from "./ui/model.contract"
 use Mono, Capsule, CapsuleButton, Pill, PillOn, Reply, AttachCard, reveal, fadeIn, pop from "./ui/theme.contract"
 use Icon from "./ui/icon.contract"
 use Avatar from "./ui/avatar.contract"
@@ -20,9 +22,12 @@ use ComposeSheet from "./ui/compose.contract"
 use Toast from "./ui/toast.contract"
 
 component PMail
-  resource inbox = inbox() as shape Message[] else empty()
+  // The configured Exchange account, read by the pmail-ews helper; without one, the sample inbox.
+  resource mail = mail() as shape Account else empty()
+  resource sample = inbox() as shape Message[] else empty()
   resource groups = groups() as shape Group[] else empty()
   resource media = exactViewport() as shape Media
+  resource editor = exactSurface("compose") as shape ComposeState else empty()
 
   // Where the list looks: "inbox", "vip", "flagged", "archive", "trash" or an account's name.
   state box = "inbox"
@@ -46,8 +51,19 @@ component PMail
   state draftTo = ""
   state draftSubject = ""
   state draftBody = ""
+  // Bumped for each new draft: the compose canvas starts over with draftBody when it changes.
+  state draft = 0
+  // The send in flight, numbered so each one asks the helper anew; 0 while none is.
+  state sending = 0
+  state sends = 0
+  state sendTo = ""
+  state sendSubject = ""
+  state sendHtml = ""
+
+  resource delivery = deliver(sendTo, sendSubject, sendHtml, sending) when sending > 0 as shape string else empty() transient
 
   derive still = media.prefersReducedMotion
+  derive inbox = (pending(mail) ? [] : mail.live ? mail.messages : sample)
   derive live = inbox.filter(m => not archived.includes(m.id) and not deleted.includes(m.id))
   derive inBox = (box == "archive" ? inbox.filter(m => archived.includes(m.id)) : box == "trash" ? inbox.filter(m => deleted.includes(m.id)) : box == "vip" ? live.filter(m => m.vip) : box == "flagged" ? live.filter(m => isFlagged(m, flips)) : box == "inbox" ? live : live.filter(m => m.account == box))
   derive searching = query.trim() != "" or filter != ""
@@ -58,13 +74,14 @@ component PMail
   derive priority = loose.filter(m => m.section == "priority")
   derive today = loose.filter(m => m.section == "today")
   derive yesterday = loose.filter(m => m.section == "yesterday")
+  derive earlier = loose.filter(m => m.section == "earlier")
   derive bundled = shown.filter(m => grouping and m.group != "")
   derive firstGroups = groups.filter(g => g.first and bundled.filter(m => m.group == g.id).length > 0)
   derive laterGroups = groups.filter(g => not g.first and bundled.filter(m => m.group == g.id).length > 0)
   derive firstIds = firstGroups.map(g => g.id)
   derive openBundled = bundled.filter(m => expanded.includes(m.group))
   // The rows j and k walk, top to bottom, skipping closed groups.
-  derive navIds = priority.concat(openBundled.filter(m => firstIds.includes(m.group))).concat(today).concat(openBundled.filter(m => not firstIds.includes(m.group))).concat(yesterday).map(m => m.id)
+  derive navIds = priority.concat(openBundled.filter(m => firstIds.includes(m.group))).concat(today).concat(openBundled.filter(m => not firstIds.includes(m.group))).concat(yesterday).concat(earlier).map(m => m.id)
   derive open = inbox.filter(m => m.id == selected)
   derive hits = live.filter(m => matches(m, query)).slice(0, 5)
   derive unreadLive = live.filter(m => isUnread(m, seen))
@@ -74,6 +91,13 @@ component PMail
 
   task hideToast when toast != "" key=toastSeq
     after(4500, dismissToast)
+  task delivered when sending > 0 and current(delivery) key=sending
+    after(1, settleSend)
+  task mailFailed when mail.error != "" key=mail.error
+    after(1, sayMailError)
+  // A read account opens on its newest message.
+  task openNewest when mail.live and open.length == 0 and navIds.length > 0 key=navIds.length
+    after(1, pickNewest)
 
   action pick(id: string)
     selected = id
@@ -181,6 +205,7 @@ component PMail
     draftTo = ""
     draftSubject = ""
     draftBody = ""
+    draft = draft + 1
     composing = true
     focus("compose-to")
   action replyWith(text: string)
@@ -189,8 +214,9 @@ component PMail
         draftTo = m.fromAddress
         draftSubject = `Re: ${m.subject}`
         draftBody = text
+        draft = draft + 1
         composing = true
-        focus("compose-body")
+        focus("compose-typing")
       case none
         compose()
   action reply
@@ -200,6 +226,7 @@ component PMail
       case some(m)
         draftTo = ""
         draftSubject = `Enc: ${m.subject}`
+        draft = draft + 1
         draftBody = `\n\n---------- Mensagem encaminhada ----------\nDe: ${m.fromName} <${m.fromAddress}>\nAssunto: ${m.subject}\n\n${m.body}`
         composing = true
         focus("compose-to")
@@ -209,14 +236,38 @@ component PMail
     draftTo = v
   action setSubject(v: string)
     draftSubject = v
-  action setBody(v: string)
-    draftBody = v
   action send
     if draftTo.trim() == ""
       focus("compose-to")
-    else
+    else if not mail.live
       composing = false
       say("Mensagem enviada", "send", "", "")
+    else if sending > 0
+      say("Ainda enviando a mensagem…", "send", "", "")
+    else
+      // The sheet stays open until the server answers, so a refused message keeps everything typed.
+      sendTo = draftTo
+      sendSubject = draftSubject
+      sendHtml = editor.html
+      let next = sends + 1
+      sends = next
+      sending = next
+      say("Enviando…", "send", "", "")
+  action settleSend
+    if delivery == ""
+      composing = false
+      say("Mensagem enviada", "send", "", "")
+    else
+      say(`Não foi enviada: ${delivery}`, "send", "", "")
+    sending = 0
+  action sayMailError
+    say(`Não consegui ler a conta: ${mail.error}`, "send", "", "")
+  action pickNewest
+    match navIds.at(0)
+      case some(id)
+        pick(id)
+      case none
+        selected = selected
   action closeCompose
     composing = false
 
@@ -307,7 +358,10 @@ component PMail
               Icon(name="megaphone", ink=(category == "updates" ? "#ffffff" : "#46536a"), size=15)
               if category == "updates"
                 text "Novidades" animation=(still ? "none" : "fadeIn 220ms ease both")
-        if shown.length == 0 and not pending(inbox)
+        if pending(mail)
+          column testId="loading" flex=1 min-height=0 align-items="center" justify-content="center" gap=6 padding=24
+            text "Buscando mensagens…" font-size=13 color="#7c8798"
+        else if shown.length == 0 and not pending(sample)
           column testId=(searching ? "no-results" : "empty") flex=1 min-height=0 align-items="center" justify-content="center" gap=6 padding=24
             animation=(still ? "none" : "fadeIn 240ms ease both")
             if searching
@@ -342,16 +396,21 @@ component PMail
               text "Ontem" font-size=12 font-weight=600 color="#6f7b8f" padding="12px 8px 6px"
             for m, i in yesterday key=m.id
               MessageRow(m=m, active=(m.id == selected), unread=isUnread(m, seen), flagged=isFlagged(m, flips), delay=((i + 8) * 40), still=still, pick=pick)
+            if earlier.length > 0
+              text "Anteriores" font-size=12 font-weight=600 color="#6f7b8f" padding="12px 8px 6px"
+            for m, i in earlier key=m.id
+              MessageRow(m=m, active=(m.id == selected), unread=isUnread(m, seen), flagged=isFlagged(m, flips), delay=((min(i, 6) + 9) * 40), still=still, pick=pick)
 
       // Reading pane: the message scrolls under the action capsules.
       column flex=1 min-width=0 position="relative" background-color="#ffffff"
+        // Outside the scroll: a placeholder as tall as its scroller would never scroll.
+        if open.length == 0
+          column testId="nothing-open" position="absolute" inset=0 align-items="center" justify-content="center" gap=8
+            animation=(still ? "none" : "fadeIn 300ms ease both")
+            Icon(name="inbox", ink="#c3cede", size=44)
+            text "Nenhuma mensagem aberta" font-size=14 font-weight=500 color="#6f7b8f"
+            text "Escolha uma na lista ou use j e k." font-size=12.5 color="#94a3b8"
         scroll id="message-body" position="absolute" inset=0 padding="72px 46px 40px"
-          if open.length == 0
-            column testId="nothing-open" height="100%" align-items="center" justify-content="center" gap=8
-              animation=(still ? "none" : "fadeIn 300ms ease both")
-              Icon(name="inbox", ink="#c3cede", size=44)
-              text "Nenhuma mensagem aberta" font-size=14 font-weight=500 color="#6f7b8f"
-              text "Escolha uma na lista ou use j e k." font-size=12.5 color="#94a3b8"
           for m in open key=m.id
             column gap=0 max-width=760 animation=(still ? "none" : "reveal 280ms cubic-bezier(0.2, 0.8, 0.2, 1) both")
               text m.subject role="heading" aria-level=2 font-size=24 font-weight=650 margin="8px 0 16px" testId="detail-subject"
@@ -430,7 +489,7 @@ component PMail
           SearchBox(query=query, filter=filter, open=searchOpen, wide=(searchOpen or searching), hits=hits, recent=recent, still=still, edit=search, focusIn=openSearch, focusOut=closeSearch, keys=searchKey, clear=clearSearch, applyFilter=applyFilter, useRecent=useRecent, pickHit=pickHit)
 
       if composing
-        ComposeSheet(to=draftTo, subject=draftSubject, body=draftBody, still=still, setTo=setTo, setSubject=setSubject, setBody=setBody, send=send, close=closeCompose)
+        ComposeSheet(to=draftTo, subject=draftSubject, seed=draftBody, draft=draft, editor=editor, still=still, setTo=setTo, setSubject=setSubject, send=send, close=closeCompose)
       row position="absolute" bottom=24 left=0 right=0 justify-content="center" pointer-events="none" z-index=30
         for s in toastKeys key=s
           Toast(message=toast, icon=toastIcon, canUndo=(undoId != ""), still=still, undo=undo, dismiss=dismissToast)

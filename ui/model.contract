@@ -24,6 +24,13 @@ shape Message
   attachment: string
   attachmentSize: string
 
+// The account the list reads (data/src/mail.rs): `live` once a configured account answered, with its messages or
+// why it could not be read. Not live, the list shows the sample inbox.
+shape Account
+  live: bool
+  error: string
+  messages: Message[]
+
 shape Group
   id: string
   title: string
@@ -52,3 +59,22 @@ fn filterLabel(f: string): string = f == "unread" ? "Não lidas" : f == "attachm
 
 // "Contrato-v3.pdf" is "PDF".
 fn fileKind(name: string): string = name.slice(name.indexOf(".") + 1).toUpperCase()
+
+// What the compose canvas publishes (gpu/src/editing.rs, `Editor::state`): the draft's HTML, the selection's text
+// and the style at the caret, which the format bar shows.
+shape ComposeState
+  focus: number
+  html: string
+  empty: bool
+  selected: string
+  bold: bool
+  italic: bool
+  underline: bool
+  strike: bool
+  block: string
+  align: string
+  size: number
+  color: string
+  background: string
+  family: string
+  link: string

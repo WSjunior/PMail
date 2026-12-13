@@ -43,12 +43,28 @@ Portuguese.
 
 - `app.contract`: the root screen only (state, actions, page). `ui/`: one component per file, with the shapes and
   filter rules in `ui/model.contract` and styles and motion in `ui/theme.contract`.
-- `core/` (`pmail-core`): the mail model, with no Exact and no I/O. A mail source (the sample today, IMAP next)
+- `core/` (`pmail-core`): the mail model, with no Exact and no I/O. A mail source (the sample, an Exchange account)
   builds its types.
 - `data/` (`pmail-data`): the Exact adapter. It answers the view's sources, maps the model onto the generated
-  shapes (`view.rs`) and holds the sample. It depends on `core`, never the other way.
-- Exact finds app crates only directly beside `app.json`, each with `package.workspace = "../.exact/shells"`: a new
-  crate is a new top-level folder, not `crates/<name>`.
+  shapes (`view.rs`) and holds the sample. It depends on `core`, never the other way. Its `mail` source reads the
+  account and `deliver` sends, both by starting `pmail-ews` with `@exact/child-process` (`data/src/mail.rs`).
+- `ews/` (`pmail-ews`): a helper program that talks to Exchange over EWS with NTLM and prints JSON. Exact's data
+  code has only fetch, whose pooled connections cannot carry NTLM's connection-bound handshake, and no socket for
+  IMAP or SMTP; the helper is found on the login shell's `PATH` (grant `process.spawn path:pmail-ews`), so Linux and
+  macOS only. Its account file and commands are in `ews/src/config.rs` and `ews/src/main.rs`. With no account
+  file, the app shows the sample inbox.
+- `editor/` (`pmail-editor`): the compose editor's document (text, inline styles, paragraphs) and its HTML, with no
+  Exact and no GPU.
+- `gpu/` (`pmail-gpu`): the GPU module. Its `compose` surface is the message body: parley lays the document out,
+  vello draws it, and typing arrives from a hidden textarea in `ui/compose.contract` through `postMessage` (the
+  protocol is in `gpu/src/protocol.rs`). It depends on `editor`, never the other way.
+- Pictures and formatted paste: a dropped or pasted PNG or JPEG is lent as a `doc:` path, which `data/`'s `picture`
+  source reads (grant `fs.read doc:/`) and hands to the canvas as a `data:` URL. Exact's Linux host gives a paste
+  plain text only, so on Linux the canvas reads the clipboard's `text/html` itself over wlr data-control
+  (`gpu/src/clipboard.rs`) and `editor` reads it into the document; with no HTML, a paste is its plain text.
+- Exact finds app crates only directly beside `app.json`: a new crate is a new top-level folder, not
+  `crates/<name>`. Host-side crates join `package.workspace = "../.exact/shells"`; `gpu/` and what it links join
+  `"../.exact/gpu"`, a separate workspace.
 
 ## Rust
 
@@ -67,11 +83,25 @@ there is no nightly or custom linker here. Before committing:
 ./exact.mjs linux && ./exact.mjs test linux
 cargo +1.100.1 fmt --manifest-path data/Cargo.toml --check
 cargo +1.100.1 fmt --manifest-path core/Cargo.toml --check
+cargo +1.100.1 fmt --manifest-path editor/Cargo.toml --check
+cargo +1.100.1 fmt --manifest-path gpu/Cargo.toml --check
 cargo +1.100.1 clippy --manifest-path .exact/shells/Cargo.toml -p pmail-core -p pmail-data --all-targets -- -D warnings
+cargo +1.100.1 clippy --manifest-path .exact/gpu/Cargo.toml -p pmail-editor -p pmail-gpu --all-targets -- -D warnings
 cargo +1.100.1 test --manifest-path .exact/shells/Cargo.toml -p pmail-core -p pmail-data
+cargo +1.100.1 test --manifest-path .exact/gpu/Cargo.toml -p pmail-editor -p pmail-gpu
 ```
 
-On Linux only Wayland on Hyprland matters: no X11 and no Xvfb.
+`pmail-ews` is built with the app's workspace and installed by hand:
+`cargo build --release --manifest-path .exact/shells/Cargo.toml -p pmail-ews`, then copy `target/release/pmail-ews`
+onto the `PATH` (`~/.local/bin`). An agent drive starts it only when named: `--process path:pmail-ews=real` reads
+the real account, and without it the app falls back to the sample. `app.test.contract` fails the `mail` source
+for every test and scripts `mail` and `deliver` with `answer source` where a test needs an account.
+
+On Linux only Wayland on Hyprland matters: no X11 and no Xvfb. A headless drive (`exact.mjs agent linux`) draws the
+compose canvas only under `EXACT_GPU_RENDER=1`; without it the screenshot shows the canvas flat. A drive reads
+dropped files only with a scratch store (`--storage <name>`). To drive a formatted paste without touching the
+desktop's clipboard, run a headless sway (`WLR_BACKENDS=headless sway`), put the HTML on its clipboard with
+`wl-copy --type text/html` and give the drive its `WAYLAND_DISPLAY`.
 
 Before writing Contract, changing the build or blaming Exact for a bug, read `docs/exact.md`: the limits and traps
 of Exact found in this repository.
