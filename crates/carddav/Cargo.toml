@@ -1,0 +1,19 @@
+# CardDAV address books: discovery, incremental sync and write-back.
+[package]
+name = "pmail-carddav"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64.workspace = true
+pmail-core.workspace = true
+roxmltree.workspace = true
+rustls.workspace = true
+thiserror.workspace = true
+ureq.workspace = true
+url = "2.5.9"
+
+[lints]
+workspace = true

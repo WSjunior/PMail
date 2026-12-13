@@ -105,6 +105,7 @@ impl Inbox {
             Place::Account(name) => name.clone(),
             Place::Folder(_) => folder_name.unwrap_or("Pasta").into(),
             Place::Calendar => "Calendário".into(),
+            Place::Contacts => "Contatos".into(),
         }
     }
 

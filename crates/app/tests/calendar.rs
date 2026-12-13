@@ -6,7 +6,7 @@ use gpui_kit::TestAppContext;
 
 fn calendar(cx: &mut TestAppContext) -> common::Harness {
     let app = common::open(cx);
-    app.click(cx, "box-calendar");
+    app.click(cx, "rail-calendar");
     app
 }
 

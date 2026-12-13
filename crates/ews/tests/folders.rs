@@ -1,6 +1,7 @@
-//! The mailbox's own folders, which the sidebar lists under the ones every mailbox has.
+//! The mailbox's own folders, as a sync keeps them under the ones every mailbox has.
 
-use pmail_ews::folders::{self, Entry};
+use pmail_core::sync::RemoteFolder;
+use pmail_ews::folders;
 use pmail_ews::soap;
 
 fn fixture(name: &str) -> String {
@@ -40,28 +41,28 @@ fn the_known_folders_reply_gives_the_ids_found() {
     assert_eq!(soap::parse_known(&fixture("known.xml")).unwrap(), ["F-inbox", "F-sent"]);
 }
 
-fn entries() -> Vec<Entry> {
+fn kept() -> Vec<RemoteFolder> {
     let all = soap::parse_folders(&fixture("folders.xml")).unwrap();
-    folders::tree(all, &["F-inbox".into(), "F-sent".into()], &[])
+    folders::remote(all, &[], &["F-inbox".into(), "F-sent".into()], &[])
 }
 
 #[test]
-fn the_tree_lists_mail_folders_by_name_with_children_under_their_parent() {
-    let names: Vec<(String, u32)> = entries().into_iter().map(|e| (e.name, e.depth)).collect();
+fn the_folders_come_by_name_with_children_under_their_parent() {
+    let names: Vec<(String, Option<String>)> = kept().into_iter().map(|f| (f.name, f.parent)).collect();
     assert_eq!(
         names,
         [
-            ("Ações".into(), 0),
-            ("A fazer".into(), 1),
-            ("Notas fiscais".into(), 0),
-            ("Projetos".into(), 0)
+            ("Ações".into(), None),
+            ("A fazer".into(), Some("F-acoes".into())),
+            ("Notas fiscais".into(), None),
+            ("Projetos".into(), None)
         ]
     );
 }
 
 #[test]
-fn the_tree_keeps_each_folder_unread_count() {
-    assert_eq!(entries()[0].unread, 2);
+fn each_folder_keeps_its_unread_count() {
+    assert_eq!(kept()[0].unread, 2);
 }
 
 #[test]
@@ -72,6 +73,7 @@ fn a_folder_deleted_into_the_trash_leaves_the_list_with_its_subfolders() {
         name: name.into(),
         class: "IPF.Note".into(),
         unread: 0,
+        total: 0,
     };
     let all = vec![
         folder("F-trash", "F-root", "Itens Excluídos"),
@@ -79,9 +81,9 @@ fn a_folder_deleted_into_the_trash_leaves_the_list_with_its_subfolders() {
         folder("F-old-child", "F-old", "Filha"),
         folder("F-keep", "F-root", "Projetos"),
     ];
-    let names: Vec<String> = folders::tree(all, &["F-trash".into()], &["F-trash".into()])
+    let names: Vec<String> = folders::remote(all, &[], &["F-trash".into()], &["F-trash".into()])
         .into_iter()
-        .map(|e| e.name)
+        .map(|f| f.name)
         .collect();
     assert_eq!(names, ["Projetos"]);
 }

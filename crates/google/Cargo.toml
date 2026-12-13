@@ -1,5 +1,4 @@
-# pmail-google: a Google account, signed in with OAuth in the browser: Gmail over IMAP and SMTP (XOAUTH2) and Google
-# Calendar over its REST API.
+# pmail-google: a Google account's OAuth sign-in in the browser, its tokens, and Google Calendar over its REST API.
 [package]
 name = "pmail-google"
 version.workspace = true
@@ -8,25 +7,14 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-base64 = "0.23"
-chrono = { version = "0.4.46", default-features = false, features = ["clock", "std"] }
-imap = { version = "3.0.0-alpha.15", default-features = false }
-imap-proto = "0.16"
-keyring = "4.2.0"
-lettre = { version = "0.11.26", default-features = false, features = ["smtp-transport", "builder", "rustls", "ring", "webpki-roots", "hostname"] }
-mail-parser = "1.0.4"
-pmail-core.workspace = true
+base64.workspace = true
+chrono.workspace = true
 ring = "0.17"
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-serde = { version = "1.0.230", features = ["derive"] }
-serde_json = "1.0.157"
-thiserror = "2.0.21"
-ureq = { version = "3.6", default-features = false, features = ["gzip", "rustls-no-provider", "rustls-webpki-roots", "json"] }
-utf7-imap = "0.3.2"
-webpki-roots = "1.0.12"
-
-[dev-dependencies]
-tempfile = "3.27.0"
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+ureq = { workspace = true, features = ["json"] }
 
 [lints]
 workspace = true

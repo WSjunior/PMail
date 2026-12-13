@@ -233,6 +233,7 @@ fn send_saves_a_copy_and_escapes_what_the_person_wrote() {
         cc: vec!["bia@example.com".into()],
         subject: "Teste <1> & 2".into(),
         html: "<div>Olá</div>".into(),
+        reply_to: Vec::new(),
         reference: None,
     });
     assert!(xml.contains(r#"MessageDisposition="SendAndSaveCopy""#));
@@ -245,6 +246,21 @@ fn send_saves_a_copy_and_escapes_what_the_person_wrote() {
     assert!(xml.contains(
         "<t:CcRecipients><t:Mailbox><t:EmailAddress>bia@example.com</t:EmailAddress></t:Mailbox></t:CcRecipients>"
     ));
+}
+
+#[test]
+fn the_identity_s_reply_to_goes_with_the_message() {
+    let xml = soap::send(&Outgoing {
+        to: vec!["ana@example.com".into()],
+        reply_to: vec!["vendas@example.com".into()],
+        ..Outgoing::default()
+    });
+    assert!(
+        xml.contains(
+            "</t:ToRecipients><t:ReplyTo><t:Mailbox><t:EmailAddress>vendas@example.com</t:EmailAddress></t:Mailbox></t:ReplyTo></t:Message>"
+        ),
+        "{xml}"
+    );
 }
 
 #[test]

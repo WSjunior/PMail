@@ -1,4 +1,5 @@
-//! The sidebar: a glass panel off the window's edge with Favoritos, Contas and the account's own Pastas.
+//! The rail at the window's edge (E-mail, Calendário, Contatos, Configurações and the person's avatar), and the
+//! sidebar: a glass panel with Favoritos, the mail of every account together, then each account with its own folders.
 
 use gpui_kit::component::input::Input;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -8,35 +9,94 @@ use gpui_kit::{
     deferred, div, px, rgb,
 };
 
-use super::{FolderEdit, MailWindow, SIDEBAR};
+use pmail_core::sync::Role;
+
+use super::{FolderEdit, MailWindow, RAIL, SIDEBAR};
 use crate::icons::icon;
 use crate::look;
 use crate::settings::Pane;
 use crate::source::{Folder, Place};
 
 impl MailWindow {
-    #[expect(clippy::too_many_lines, reason = "the sidebar reads top to bottom as it is drawn")]
+    /// The rail at the window's edge: what the window shows (mail, calendar, contacts), the settings and the person.
+    pub(super) fn rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let place = &self.inbox.place;
+        let mail = !matches!(place, Place::Calendar | Place::Contacts);
+        let me = self.me.clone();
+        let (name, address) = me.as_ref().map_or_else(
+            || ("PMail".to_owned(), String::new()),
+            |i| (sender_name(&i.line), i.line.clone()),
+        );
+        let first = me.and_then(|i| i.id.parse::<i64>().ok());
+        div()
+            .id("rail")
+            .flex()
+            .flex_col()
+            .flex_none()
+            .items_center()
+            .w(px(RAIL))
+            .py(px(16.))
+            .gap(px(6.))
+            .child(rail_button("rail-mail", "mail", "E-mail", mail).on_click(cx.listener(
+                |this, _: &ClickEvent, _, cx| {
+                    if matches!(this.inbox.place, Place::Calendar | Place::Contacts) {
+                        this.go(Place::Inbox, cx);
+                    }
+                },
+            )))
+            .child(
+                rail_button("rail-calendar", "calendar", "Calendário", *place == Place::Calendar)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.go(Place::Calendar, cx))),
+            )
+            .child(
+                rail_button("rail-contacts", "contacts", "Contatos", *place == Place::Contacts)
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_contacts(window, cx))),
+            )
+            .child(div().flex_1())
+            .child(rail_button("rail-settings", "gear", "Configurações", false).on_click(
+                cx.listener(|this, _: &ClickEvent, window, cx| this.open_settings(Pane::General, window, cx)),
+            ))
+            .child(
+                div()
+                    .id("rail-avatar")
+                    .test_support()
+                    .aria_label(name.clone())
+                    .mt(px(6.))
+                    .rounded_full()
+                    .cursor_pointer()
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(address.clone()).build(window, cx)
+                    })
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        let pane = first.map_or(Pane::AddAccount, Pane::Account);
+                        this.open_settings(pane, window, cx);
+                    }))
+                    .child(look::avatar(
+                        &name,
+                        &self.me.as_ref().map_or_else(String::new, |i| i.line.clone()),
+                        34.,
+                    )),
+            )
+    }
+
     pub(super) fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let home = &self.home;
-        let unread = |account: Option<&str>| {
-            home.iter()
-                .filter(|m| m.unread && account.is_none_or(|a| m.account == a))
-                .count()
-        };
         let favourites: Vec<AnyElement> = vec![
             self.item(
                 "inbox",
                 &Place::Inbox,
                 "Entrada unificada",
-                Mark::Icon("inbox", look::BLUE),
-                unread(None),
+                "inbox",
+                look::BLUE,
+                home.iter().filter(|m| m.unread).count(),
                 cx,
             ),
             self.item(
                 "vip",
                 &Place::Vip,
                 "VIPs",
-                Mark::Icon("star", look::GOLD),
+                "star",
+                look::GOLD,
                 home.iter().filter(|m| m.vip).count(),
                 cx,
             ),
@@ -44,86 +104,35 @@ impl MailWindow {
                 "flagged",
                 &Place::Flagged,
                 "Sinalizados",
-                Mark::Icon("flag", look::ORANGE),
+                "flag",
+                look::ORANGE,
                 home.iter().filter(|m| m.flagged).count(),
                 cx,
             ),
-            self.item("sent", &Place::Sent, "Enviados", Mark::Icon("send", 0x64748b), 0, cx),
-            self.item(
-                "archive",
-                &Place::Archive,
-                "Arquivo",
-                Mark::Icon("archive", 0x64748b),
-                0,
-                cx,
-            ),
-            self.item("trash", &Place::Trash, "Lixeira", Mark::Icon("trash", 0x64748b), 0, cx),
+            self.item("sent", &Place::Sent, "Enviados", "send", 0x64748b, 0, cx),
+            self.item("archive", &Place::Archive, "Arquivo", "archive", 0x64748b, 0, cx),
+            self.item("trash", &Place::Trash, "Lixeira", "trash", 0x64748b, 0, cx),
         ];
-        let accounts: Vec<AnyElement> = self
-            .accounts
-            .iter()
-            .map(|name| {
-                let place = Place::Account(name.clone());
-                self.item(
-                    &format!("account-{name}"),
-                    &place,
-                    &self.account_label(name),
-                    Mark::Dot(look::account_dot(name)),
-                    unread(Some(name)),
-                    cx,
-                )
-            })
-            .collect();
-        div()
+        look::glass_panel(SIDEBAR)
             .id("sidebar")
-            .flex()
-            .flex_col()
-            .flex_none()
-            .w(px(SIDEBAR))
-            .m(px(10.))
-            .px(px(10.))
-            .py(px(14.))
-            .gap(px(2.))
-            .rounded(px(18.))
-            .bg(look::white(0.58))
-            .border_1()
-            .border_color(look::white(0.8))
-            .shadow(vec![look::shadow(8., 24., -10., 0x1e3c8247)])
+            .my(px(10.))
+            .mr(px(10.))
             .overflow_y_scroll()
             .child(look::heading("Favoritos").px(px(10.)).pt(px(10.)).pb(px(6.)))
             .children(favourites)
-            .child(section("Calendário"))
-            .child(self.item(
-                "calendar",
-                &Place::Calendar,
-                "Calendário",
-                Mark::Icon("calendar", look::BLUE),
-                0,
-                cx,
-            ))
             .child(section_with(
                 "Contas",
-                header_button("account-edit", "gear", "Configurações de contas").on_click(
-                    cx.listener(|this, _: &ClickEvent, window, cx| this.open_settings(Pane::Account, window, cx)),
-                ),
-            ))
-            .children(accounts)
-            .child(section_with(
-                "Pastas",
-                header_button("folder-new", "plus", "Nova pasta").on_click(
-                    cx.listener(|this, _: &ClickEvent, window, cx| this.edit_folder(FolderEdit::New(None), window, cx)),
+                header_button("account-add", "plus", "Adicionar conta").on_click(
+                    cx.listener(|this, _: &ClickEvent, window, cx| this.open_settings(Pane::AddAccount, window, cx)),
                 ),
             ))
             .children(self.folder_rows(cx))
-            .when(self.folder_edit == Some(FolderEdit::New(None)), |side| {
-                side.child(self.name_row(0))
-            })
     }
 
     /// The field where a folder's name is typed: Enter saves, Esc gives up.
     fn name_row(&self, depth: u32) -> AnyElement {
         #[expect(clippy::cast_precision_loss, reason = "folder depth is small")]
-        let indent = depth as f32 * 16. + 34.;
+        let indent = depth.saturating_sub(1) as f32 * 16. + 42.;
         div()
             .key_context("FolderName")
             .flex()
@@ -221,31 +230,25 @@ impl MailWindow {
             .into_any_element()
     }
 
+    #[expect(clippy::too_many_arguments, reason = "a row's place, words, icon and count")]
     fn item(
         &self,
         key: &str,
         place: &Place,
         label: &str,
-        mark: Mark,
+        icon_name: &'static str,
+        ink: u32,
         count: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let active = &self.inbox.place == place;
         let place = place.clone();
-        side_row(SharedString::from(format!("box-{key}")), active)
+        look::side_row(SharedString::from(format!("box-{key}")), active)
             .test_support()
             .aria_label(label.to_owned())
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.go(place.clone(), cx)))
-            .child(match mark {
-                Mark::Icon(name, ink) => icon(name, ink, 17.).into_any_element(),
-                Mark::Dot(color) => div()
-                    .size(px(9.))
-                    .mx(px(4.))
-                    .rounded(px(3.))
-                    .bg(rgb(color))
-                    .into_any_element(),
-            })
-            .child(label_text(label, active))
+            .child(icon(icon_name, ink, 17.))
+            .child(look::row_label(label, active).flex_1())
             .when(count > 0, |row| row.child(count_text(count)))
             .into_any_element()
     }
@@ -266,7 +269,9 @@ impl MailWindow {
             path.truncate(folder.depth as usize);
             let shown = path.iter().all(|f| self.open_folders.contains(&f.id));
             let holds = self.folders.get(i + 1).is_some_and(|next| next.depth > folder.depth);
-            if shown {
+            if folder.account {
+                rows.push(self.account_row(folder, cx));
+            } else if shown {
                 // A closed folder counts its subfolders' unread mail too, as Thunderbird's folder pane does.
                 let mut count = folder.unread;
                 if holds && !self.open_folders.contains(&folder.id) {
@@ -296,6 +301,120 @@ impl MailWindow {
         rows
     }
 
+    /// An account's row: its colour, name and unread mail, with a chevron that shows its folders and, on hover, a
+    /// new folder and its settings. Its name opens its inbox.
+    fn account_row(&self, folder: &Folder, cx: &mut Context<Self>) -> AnyElement {
+        let place = Place::Account(folder.name.clone());
+        let active = self.inbox.place == place;
+        let open = self.open_folders.contains(&folder.id);
+        let problem = self
+            .problems
+            .iter()
+            .find(|(name, _)| *name == folder.name)
+            .map(|(_, error)| format!("A última sincronização falhou: {error}"));
+        let account = folder.id.strip_prefix('a').and_then(|n| n.parse::<i64>().ok());
+        let new_id = folder.id.clone();
+        let toggle = Self::account_toggle(&folder.id, open, cx);
+        let hover_button = |id: String, name: &'static str, tip: &'static str| {
+            div()
+                .id(SharedString::from(id))
+                .test_support()
+                .aria_label(tip)
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(20.))
+                .rounded(px(6.))
+                .opacity(0.)
+                .group_hover("account-row", |b| b.opacity(1.))
+                .hover(|b| b.bg(look::white(0.9)))
+                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx))
+                .child(icon(name, look::MUTED, 13.))
+        };
+        look::side_row(SharedString::from(format!("account-{}", folder.id)), active)
+            .group("account-row")
+            .mt(px(4.))
+            .gap(px(6.))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.go(place.clone(), cx)))
+            .child(toggle)
+            .child(
+                div()
+                    .size(px(9.))
+                    .mx(px(4.))
+                    .rounded(px(3.))
+                    .bg(rgb(look::account_dot(&folder.name))),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(13.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(folder.name.clone()),
+            )
+            .when_some(problem, |row, problem| {
+                row.child(
+                    div()
+                        .id(SharedString::from(format!("account-problem-{}", folder.id)))
+                        .test_support()
+                        .aria_label(problem.clone())
+                        .size(px(8.))
+                        .rounded_full()
+                        .bg(rgb(look::ORANGE))
+                        .tooltip(move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(problem.clone()).build(window, cx)
+                        }),
+                )
+            })
+            .when(folder.unread > 0, |row| row.child(count_text(folder.unread as usize)))
+            .child(
+                hover_button(format!("account-new-folder-{}", folder.id), "plus", "Nova pasta").on_click(cx.listener(
+                    move |this, _: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.edit_folder(FolderEdit::New(Some(new_id.clone())), window, cx);
+                    },
+                )),
+            )
+            .child(
+                hover_button(format!("account-gear-{}", folder.id), "gear", "Configurações da conta").on_click(
+                    cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        let pane = account.map_or(Pane::General, Pane::Account);
+                        this.open_settings(pane, window, cx);
+                    }),
+                ),
+            )
+            .into_any_element()
+    }
+
+    /// The chevron that shows or hides an account's folders.
+    fn account_toggle(id: &str, open: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let toggle_id = id.to_owned();
+        div()
+            .id(SharedString::from(format!("account-toggle-{id}")))
+            .test_support()
+            .aria_label(if open { "Ocultar pastas" } else { "Mostrar pastas" })
+            .w(px(14.))
+            .flex()
+            .justify_center()
+            .cursor_pointer()
+            .child(
+                div()
+                    .when(!open, |d| d.child(icon("right", look::MUTED, 11.)))
+                    .when(open, |d| d.child(icon("chevron", look::MUTED, 12.))),
+            )
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                if let Some(i) = this.open_folders.iter().position(|f| f == &toggle_id) {
+                    this.open_folders.remove(i);
+                } else {
+                    this.open_folders.push(toggle_id.clone());
+                }
+                cx.notify();
+            }))
+    }
+
     fn folder_row(&self, folder: &Folder, holds: bool, unread: u32, cx: &mut Context<Self>) -> AnyElement {
         let place = Place::Folder(folder.id.clone());
         let active = self.inbox.place == place;
@@ -323,10 +442,12 @@ impl MailWindow {
                         cx.notify();
                     }))
             });
+        // Under its account's row, one step in.
         #[expect(clippy::cast_precision_loss, reason = "folder depth is small")]
-        let indent = folder.depth as f32 * 16.;
+        let indent = folder.depth.saturating_sub(1) as f32 * 16. + 8.;
         let (menu_id, more_id) = (folder.id.clone(), folder.id.clone());
-        side_row(SharedString::from(format!("folder-{}", folder.id)), active)
+        let name = shown_name(folder);
+        look::side_row(SharedString::from(format!("folder-{}", folder.id)), active)
             .group("folder-row")
             .pl(px(indent))
             .gap(px(6.))
@@ -336,8 +457,8 @@ impl MailWindow {
                 cx.listener(move |this, _, _, cx| this.toggle_folder_menu(menu_id.clone(), cx)),
             )
             .child(toggle)
-            .child(icon("folder", 0x64748b, 17.))
-            .child(label_text(&folder.name, active))
+            .child(icon(role_icon(folder.role), 0x64748b, 17.))
+            .child(look::row_label(&name, active).flex_1())
             .when(unread > 0, |row| row.child(count_text(unread as usize)))
             .child(
                 div()
@@ -362,16 +483,62 @@ impl MailWindow {
     }
 }
 
-/// What stands before a sidebar row's name.
-#[derive(Clone, Copy)]
-enum Mark {
-    Icon(&'static str, u32),
-    /// An account's colour.
-    Dot(u32),
+/// The icon of a folder's job.
+const fn role_icon(role: Option<Role>) -> &'static str {
+    match role {
+        Some(Role::Inbox) => "inbox",
+        Some(Role::Sent) => "send",
+        Some(Role::Drafts) => "draft",
+        Some(Role::Trash) => "trash",
+        Some(Role::Archive) => "archive",
+        Some(Role::Junk) => "junk",
+        Some(Role::All) => "mail",
+        None => "folder",
+    }
 }
 
-fn section(title: &'static str) -> Div {
-    look::heading(title).px(px(10.)).pt(px(14.)).pb(px(6.))
+/// A folder's name as the sidebar shows it: the inbox as "Entrada" whatever the server calls it (IMAP's `INBOX`).
+fn shown_name(folder: &Folder) -> String {
+    if folder.role == Some(Role::Inbox) {
+        "Entrada".to_owned()
+    } else {
+        folder.name.clone()
+    }
+}
+
+/// The name in a `Name <address>` line, else the address.
+fn sender_name(line: &str) -> String {
+    match line.split_once('<') {
+        Some((name, _)) if !name.trim().is_empty() => name.trim().trim_matches('"').to_owned(),
+        _ => line.trim_matches(['<', '>', ' ']).to_owned(),
+    }
+}
+
+fn rail_button(
+    id: &'static str,
+    name: &'static str,
+    tip: &'static str,
+    active: bool,
+) -> gpui_kit::base::ObservedElement<gpui_kit::Stateful<Div>> {
+    div()
+        .id(id)
+        .test_support()
+        .aria_label(tip)
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(40.))
+        .rounded(px(12.))
+        .cursor_pointer()
+        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx))
+        .when(active, |b| {
+            b.bg(look::white(0.92)).shadow(vec![
+                look::shadow(1., 2., 0., 0x0000000d),
+                look::shadow(6., 16., -8., 0x1e46a059),
+            ])
+        })
+        .when(!active, |b| b.hover(|b| b.bg(look::white(0.6))))
+        .child(icon(name, if active { look::BLUE } else { look::SLATE }, 20.))
 }
 
 /// A section's heading with a small button at its end: the gear of Contas, the "+" of Pastas.
@@ -380,7 +547,7 @@ fn section_with(title: &'static str, button: impl IntoElement) -> Div {
         .flex()
         .items_center()
         .pr(px(4.))
-        .child(section(title).flex_1())
+        .child(look::panel_heading(title).flex_1())
         .child(button)
 }
 
@@ -403,37 +570,6 @@ fn header_button(
         .hover(|b| b.bg(look::white(0.8)))
         .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx))
         .child(icon(name, look::MUTED, 14.))
-}
-
-fn side_row(id: SharedString, active: bool) -> gpui_kit::base::ObservedElement<gpui_kit::Stateful<Div>> {
-    div()
-        .id(id.clone())
-        .test_support()
-        .aria_label(id)
-        .flex()
-        .items_center()
-        .gap(px(10.))
-        .px(px(10.))
-        .py(px(7.))
-        .rounded(px(10.))
-        .cursor_pointer()
-        .when(active, |row| {
-            row.bg(look::white(0.92)).shadow(vec![
-                look::shadow(1., 2., 0., 0x0000000d),
-                look::shadow(6., 16., -8., 0x1e46a059),
-            ])
-        })
-        .when(!active, |row| row.hover(|row| row.bg(look::white(0.6))))
-}
-
-fn label_text(label: &str, active: bool) -> impl IntoElement {
-    div()
-        .flex_1()
-        .min_w_0()
-        .truncate()
-        .text_size(px(13.5))
-        .font_weight(if active { FontWeight::MEDIUM } else { FontWeight::NORMAL })
-        .child(label.to_owned())
 }
 
 fn count_text(count: usize) -> impl IntoElement {

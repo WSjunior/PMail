@@ -1,0 +1,205 @@
+# Architecture
+
+Where PMail keeps things, how it keeps them, and how the pieces talk. Thunderbird is the model throughout: each
+section names the Thunderbird part it follows (its source is `comm-central`, under `mail/` and `mailnews/`).
+
+## Crates
+
+A virtual workspace; every crate is in `crates/<folder>/` and is named `pmail-<folder>`.
+
+| Crate | Layer | What it does |
+| --- | --- | --- |
+| `core` | base | The mail model with no I/O: messages, folders and their sync batches (`sync.rs`), contacts and vCard 3.0/4.0 (`contact.rs`, `vcard.rs`), the cleaned page a message's HTML is shown in, the list's dates and addresses. |
+| `editor` | base | The compose editor's document and its HTML. |
+| `store` | runtime | The profile's SQLite database: accounts, logins, folders, messages, bodies, search, address books, prefs. |
+| `ews` | runtime | Exchange over EWS with NTLM: folders, incremental sync, messages, sending, calendar, the Contacts folder. |
+| `imap` | runtime | Any IMAP/SMTP server, with a password or OAuth (XOAUTH2): folders, incremental sync, IDLE, flags, moves, APPEND, composing and reading messages. |
+| `carddav` | runtime | `CardDAV` address books (RFC 6352): discovery, incremental sync (RFC 6578), write-back. |
+| `google` | runtime | Google's sign-in (installed-app OAuth with PKCE), access tokens, the Calendar API. |
+| `autoconfig` | runtime | Finds an address's servers, as Thunderbird's account setup does. |
+| `app` | adapter | The window (binary `pmail`), the sync engine, the accounts. |
+| `tray` | adapter | The Linux tray icon and new-mail notifications, with the window closed. |
+
+The window never calls a server: it reads the store, and what changes something goes to the server first, then into
+the store (`app/src/stored.rs`).
+
+## The profile
+
+Everything PMail keeps lives in one folder, the profile (Thunderbird's profile folder):
+
+- `$PMAIL_PROFILE` when set;
+- else `pmail` under the user's data folder: `$XDG_DATA_HOME/pmail`, or `~/.local/share/pmail` (Linux);
+  `%APPDATA%\pmail` (Windows).
+
+It holds two files:
+
+| File | What | Thunderbird's |
+| --- | --- | --- |
+| `pmail.db` | The SQLite database, in WAL mode (with its `-wal` and `-shm` beside it). | `prefs.js`, the `.msf` summaries, the offline mbox files, `logins.json`, `abook.sqlite`, `history.sqlite`, gloda |
+| `key.bin` | 32 random bytes, mode 600: the key the logins are sealed with. | `key4.db` |
+
+Nothing else is written: no `.env`, no JSON settings file, no keyring entry. Copying the folder moves the whole
+profile; losing `key.bin` loses the passwords (the accounts ask for them again), not the mail.
+
+## The database
+
+The tables are created on first open and upgraded by `PRAGMA user_version` (`store/src/schema.rs`); every write
+that belongs together runs in one transaction, and each write the window shows bumps a counter (`Store::version`)
+the window polls every 2 seconds to reload.
+
+### `accounts`
+
+One row per account, with its identity, as Thunderbird's `mail.account.*`, `mail.identity.*` and `mail.server.*`
+prefs hold them (one identity per account):
+
+| Column | Settings screen |
+| --- | --- |
+| `name` | Nome da conta |
+| `position` | the order in the sidebar |
+| `kind` | `exchange`, `google` or `imap` |
+| `server` | JSON, the protocol's settings: `{"type":"exchange","url","username"}`, `{"type":"google"}` or `{"type":"imap","incoming":{host,port,security,username,oauth},"outgoing":{…}}` |
+| `full_name`, `email`, `reply_to`, `organization` | Seu nome, Endereço de email, Responder para, Organização |
+| `signature`, `sign_replies`, `sign_forwards` | Texto da assinatura; sign replies, sign forwards |
+| `check_new`, `check_minutes` | Verificar novas mensagens a cada N minutos |
+| `delete_now` | Ao excluir: mover para a Lixeira or excluir imediatamente |
+
+### `logins`: passwords and tokens
+
+Keyed as Thunderbird's `logins.json`: `origin`, `realm`, `username`, unique together. `secret` is the password or
+refresh token sealed with AES-256-GCM under `key.bin`: a fresh 12-byte nonce, then the ciphertext and its tag
+(`store/src/crypto.rs`). The realm is the origin.
+
+| Account | Origin | Username |
+| --- | --- | --- |
+| Exchange | `ews://<host of the EWS URL>` | the sign-in user (`DOMAIN\user` or `user`) |
+| IMAP | `imap://<host>` and `smtp://<host>` | each server's user |
+| Google | `oauth://accounts.google.com` | the address; the secret is the OAuth refresh token |
+
+Changing an account's server moves its password to the new origin; removing an account forgets its logins.
+
+### Mail: `folders`, `messages`, `bodies`, `search`
+
+What Thunderbird keeps in its `.msf` summaries, offline mbox files and gloda:
+
+- `folders`: one row per server folder (`remote_id` is the EWS folder id or the IMAP path), its parent, depth,
+  role (inbox, sent, drafts, archive, trash, junk), counts, its **sync state** (`sync_state`, opaque to the store:
+  the EWS `SyncState`, or the IMAP state as JSON) and `older` (more messages wait on the server).
+- `messages`: the headers of every message kept (sender, recipients, subject, preview, date, flags, attachment),
+  keyed by `remote_id` within the folder (the EWS item id, or the IMAP UID).
+- `bodies`: a message's cleaned HTML page and its attachments' list, once opened or prefetched. Attachments
+  themselves are fetched from the server when opened.
+- `search`: an FTS5 index (accents and case ignored) over subject, sender, recipients and the bodies already kept.
+
+Deleting an account cascades to its folders, messages and bodies.
+
+### Address books: `books`, `contacts`, `contact_emails`
+
+As Thunderbird's `abook.sqlite`, `history.sqlite` and `CardDAV` books:
+
+- `books`: "Catálogo pessoal" and "Endereços coletados" (local, always there), plus one per account that has one:
+  Google's contacts over `CardDAV` (`kind = carddav`, writable) and Exchange's Contacts folder (`kind = exchange`,
+  read-only, as in Thunderbird). Each keeps its sync state (the WebDAV sync token, or the EWS `SyncState`).
+- `contacts`: the fields Thunderbird's card editor has (name, first, last, nickname, organization, title, address,
+  birthday, notes, phones as JSON), the vCard `uid`, the server's `remote_id` and `etag`, and `popularity` (one per
+  message sent to the address, Thunderbird's `PopularityIndex`, which orders autocomplete). A contact changed or
+  deleted here is marked `dirty` or `deleted` until the next sync pushes it.
+- `contact_emails`: each contact's addresses in order, indexed for autocomplete.
+
+Sending a message adds its recipients to "Endereços coletados" when no book has them, and raises their popularity.
+
+### `prefs`
+
+Settings that belong to no account, as `key → value`. `app.settings` holds the Geral screen as JSON: `autoRead`,
+`readDelay`, `readSeconds`, `confirmSend` (`app/src/prefs.rs`).
+
+## Getting mail: the sync engine
+
+`app/src/engine.rs`, as Thunderbird's biff, folder updates and autosync. Each account has its own background
+thread; the window only reads the database.
+
+One cycle:
+
+1. list the folders and apply them (new, renamed, removed);
+2. for each folder, inbox first and trash last, ask the server for the changes since the folder's sync state, a
+   batch at a time, and apply each batch with the state it ends at in one transaction, so an interrupted sync
+   resumes where its last batch left off;
+3. download the bodies of the newest messages (40 of the inbox, 10 of Sent) so they open at once and offline;
+4. every 30 minutes (Thunderbird's `carddav.syncinterval`), sync the address book, pushing first what changed here.
+
+Then the thread sleeps until the account's check interval passes, or something wakes it: an act on a message, a
+setting saved, "Atualizar" (F5), or, for IMAP, the server saying the inbox changed. A second thread per IMAP
+account waits in IDLE on the inbox (re-armed every 25 minutes) and wakes the first.
+
+Per protocol:
+
+- **EWS** (`ews/src/sync.rs`): `SyncFolderItems` with the folder's opaque state, headers in the item shape, at most
+  a fixed number of changes per call; an expired state starts the folder over.
+- **IMAP** (`imap/src/sync.rs`): the state keeps `UIDVALIDITY`, the UID range kept, the UIDs kept with which are
+  unread and flagged, and `HIGHESTMODSEQ`. New messages come by `UID <highest+1>:*`, flag changes by CONDSTORE's
+  `CHANGEDSINCE` (else a `FLAGS` fetch of the kept range), removals by comparing UIDs; a new `UIDVALIDITY` starts the
+  folder over. The first sync keeps the newest 500 messages; the rest come when the list is scrolled to the end.
+
+A failed cycle leaves its reason in the account's status, shown by the account in the sidebar; the next cycle tries
+again.
+
+## Accounts and sign-in
+
+`app/src/accounts.rs` (`Profile`) owns the store and the engine and implements what the settings screen calls.
+
+### New account (Adicionar conta)
+
+As Thunderbird's account setup (`mail/components/accountcreation`), in `pmail-autoconfig`. From the name, address
+and password it asks, all at once:
+
+1. the provider's own autoconfig file (`autoconfig.<domain>`, `<domain>/.well-known/autoconfig`);
+2. Thunderbird's ISP database (`live.thunderbird.net`);
+3. both again for the domain the MX records point at;
+4. Exchange Autodiscover (POX), signed in with NTLM, trying the user names Windows servers commonly take (the
+   address, the local part, `DOMAIN\user`);
+5. when none answers, the usual host names (`imap.`, `mail.`, `smtp.`) probed on the usual ports, and the usual EWS
+   addresses.
+
+The results are ranked: Exchange when Autodiscover signed in with the password, then Google, then the IMAP settings
+by source (the provider's file, the ISP database, the MX's), then the guess. The one picked is tested by signing in
+before the account is saved. A Gmail address, or a domain whose MX is Google's (Google Workspace), goes to Google's
+sign-in instead of a password.
+
+### Google
+
+`pmail-google` runs the installed-app OAuth flow: a loopback port, the browser on Google's consent page, PKCE, then
+the code exchanged for tokens. The refresh token is kept as the `oauth://accounts.google.com` login; access tokens
+are refreshed in memory. One token covers Gmail (IMAP `imap.gmail.com:993` and SMTP `smtp.gmail.com:465` with
+XOAUTH2, through `pmail-imap`), Google Calendar (its REST API) and Google Contacts (`CardDAV`). The scopes are
+`openid`, `email`, `https://mail.google.com/`, Calendar and `CardDAV`.
+
+The OAuth client is not in the repository: it is built in from `PMAIL_GOOGLE_CLIENT_ID` and
+`PMAIL_GOOGLE_CLIENT_SECRET`, or read from `google-client.json` in the user's config folder.
+
+### Exchange
+
+EWS with NTLM: the account keeps the EWS URL and the sign-in user, the password is the `ews://<host>` login. Mail,
+calendar and the Contacts folder all go through the same URL.
+
+## The window
+
+- **Rail** (left edge): Mail, Calendário, Contatos, then Configurações and the avatar (the first account's settings).
+- **Sidebar**: Favoritos (the unified Entrada, VIPs, Sinalizadas, Enviadas, Arquivo, Lixeira across every account),
+  then each account under its name, collapsible, with its own folders, its sync problem, "+" for a new folder and a
+  gear for its settings; "+" by Contas adds an account.
+- **List and reader**: the place picked, read from the store; opening a message reads its kept body, else fetches it.
+- **Compose**: "De" picks the identity (one per account); To and Cc complete from the address books, most-used first.
+- **Settings**: Geral, then per account Configurações da conta (name, identity, signature), Configurações do servidor
+  (server, password, check interval, deleting), Redação (signing replies and forwards), and Adicionar conta.
+- **Contatos**: the books, a contact list with search, the card editor, and "Escrever" to compose to a contact.
+
+## Moving from older versions
+
+Versions before the profile kept the Exchange account in `exchange.env`, the Google account in `google.json` with its
+refresh token in the system keyring, and the settings in `settings.json`, all in the config folder
+(`~/.config/pmail`). On first start the app moves each into the profile, the passwords and token into `logins`, and
+then removes the old file and keyring entry (`app/src/accounts/legacy.rs`).
+
+## The tray
+
+`pmail-tray` opens the same profile, reads the first Exchange account and its password from the store, and checks the
+inbox every minute through `pmail-ews`, notifying each new unread message.

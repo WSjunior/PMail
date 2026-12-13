@@ -1,5 +1,5 @@
-# pmail-tray: PMail's system-tray companion on Linux. It shows the icon, polls the inbox through pmail-ews and sends
-# the desktop notifications, so mail is watched with the window closed.
+# pmail-tray: PMail's system-tray companion on Linux. It shows the icon, polls the profile's Exchange inbox through
+# pmail-ews and sends the desktop notifications, so mail is watched with the window closed.
 [package]
 name = "pmail-tray"
 version.workspace = true
@@ -13,10 +13,11 @@ path = "src/main.rs"
 
 [dependencies]
 pmail-ews.workspace = true
+pmail-store.workspace = true
 png = "0.18"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-thiserror = "2"
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
 # zbus 6 dropped the blocking API this program's plain threads use; 5.19 is the latest 5.x.
 zbus = "5.19"
 

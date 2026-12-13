@@ -1,0 +1,22 @@
+# PMail's local store: one SQLite database with the accounts, mail, contacts and encrypted logins.
+[package]
+name = "pmail-store"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+aes-gcm = "0.11.1"
+getrandom = "0.4.4"
+pmail-core.workspace = true
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

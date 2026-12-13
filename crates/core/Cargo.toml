@@ -12,8 +12,8 @@ name = "pmail_core"
 [dependencies]
 # A message's HTML is cleaned before it is shown.
 ammonia = "4.2.6"
-base64 = "0.23"
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+base64.workspace = true
+chrono.workspace = true
 
 # The generated workspace has no [workspace.lints]: each PMail crate carries the same table.
 [lints]

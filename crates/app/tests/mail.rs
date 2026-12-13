@@ -403,3 +403,10 @@ fn a_received_message_should_say_it_came_to_you(cx: &mut TestAppContext) {
     let who = app.label(cx, "head-who").unwrap_or_default();
     assert!(who.starts_with("Para: você"), "{who}");
 }
+
+#[gpui_kit::test]
+fn opening_the_window_should_read_the_accounts_off_the_ui_thread(cx: &mut TestAppContext) {
+    let (_app, watched) = common::open_watched(cx, Vec::new());
+
+    assert_eq!(watched.on_ui(), Vec::<&str>::new());
+}

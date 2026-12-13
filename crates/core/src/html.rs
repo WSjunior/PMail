@@ -85,3 +85,22 @@ pub fn page(html: &str, pictures: &[Picture]) -> String {
 pub fn data_url(page: &str) -> String {
     format!("data:text/html;charset=utf-8;base64,{}", STANDARD.encode(page))
 }
+
+/// Text as XML and HTML write it, in content and in quoted attribute values: `&`, `<`, `>` and `"` escaped, and
+/// control characters other than tab and line breaks dropped, since XML 1.0 cannot carry them.
+#[must_use]
+pub fn escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\t' | '\n' | '\r' => out.push(c),
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+    }
+    out
+}

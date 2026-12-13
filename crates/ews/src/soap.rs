@@ -4,12 +4,15 @@
 //! calendar's: `FindItem` over a `CalendarView`, `CreateItem` and `DeleteItem` for an event.
 
 use std::fmt::Write;
+use std::time::Duration;
 
 use base64::Engine as _;
 use base64::prelude::BASE64_STANDARD;
 use chrono::{DateTime, SecondsFormat, Utc};
 use roxmltree::{Document, Node};
 use serde::Serialize;
+
+pub(crate) use pmail_core::html::escape;
 
 use crate::{Error, mail};
 
@@ -19,8 +22,8 @@ pub const BODY_LIMIT: usize = 20_000;
 /// How much of the body stands in for a preview the server left empty.
 const PREVIEW_FROM_BODY: usize = 300;
 
-const TYPES: &str = "http://schemas.microsoft.com/exchange/services/2006/types";
-const MESSAGES: &str = "http://schemas.microsoft.com/exchange/services/2006/messages";
+pub(crate) const TYPES: &str = "http://schemas.microsoft.com/exchange/services/2006/types";
+pub(crate) const MESSAGES: &str = "http://schemas.microsoft.com/exchange/services/2006/messages";
 const SOAP: &str = "http://schemas.xmlsoap.org/soap/envelope/";
 
 /// A message to send. The body is HTML, as the compose editor writes it.
@@ -30,6 +33,8 @@ pub struct Outgoing {
     pub cc: Vec<String>,
     pub subject: String,
     pub html: String,
+    /// Where answers go instead of the sender (the identity's "Responder para"); empty for none.
+    pub reply_to: Vec<String>,
     /// The message this one answers or forwards, which keeps it in that conversation.
     pub reference: Option<Reference>,
 }
@@ -73,6 +78,7 @@ pub struct Folder {
     /// `IPF.Note` for mail; a calendar or contacts folder has its own.
     pub class: String,
     pub unread: u32,
+    pub total: u32,
 }
 
 /// One page of a folder's ids, and whether older ones are left.
@@ -267,15 +273,24 @@ pub fn get_body(id: &str) -> String {
 /// [`Error::Server`] for a fault or a refused request, [`Error::Xml`] for a reply that is no EWS.
 pub fn parse_body(xml: &str) -> Result<Body, Error> {
     let doc = parse(xml)?;
-    let message = single(&doc, "GetItemResponseMessage")?;
-    let item = message
+    Ok(body(&first_item(&doc)?))
+}
+
+/// The one item a `GetItem` for one id answered.
+pub(crate) fn first_item<'a>(doc: &'a Document) -> Result<Node<'a, 'a>, Error> {
+    let message = single(doc, "GetItemResponseMessage")?;
+    message
         .children()
         .filter(|n| is(n, MESSAGES, "Items"))
         .flat_map(|items| items.children())
         .find(Node::is_element)
-        .ok_or_else(|| Error::Xml("sem item".into()))?;
+        .ok_or_else(|| Error::Xml("sem item".into()))
+}
+
+/// The item's body and which of its attachments are inline pictures.
+pub(crate) fn body(item: &Node) -> Body {
     // A picture the body shows by `cid:`; a file the person was sent is listed by the reading pane instead.
-    let inline = child(&item, "Attachments")
+    let inline = child(item, "Attachments")
         .into_iter()
         .flat_map(|a| a.children())
         .filter(|n| is(n, TYPES, "FileAttachment"))
@@ -287,10 +302,10 @@ pub fn parse_body(xml: &str) -> Result<Body, Error> {
                 .map(str::to_owned)
         })
         .collect();
-    Ok(Body {
-        html: child(&item, "Body").map_or_default(|n| text(&n)),
+    Body {
+        html: child(item, "Body").map_or_default(|n| text(&n)),
         inline,
-    })
+    }
 }
 
 /// The attachments' contents.
@@ -382,11 +397,12 @@ pub fn send(message: &Outgoing) -> String {
         recipients("CcRecipients", &message.cc),
     );
     let html = escape(&message.html);
+    let reply_to = recipients("ReplyTo", &message.reply_to);
     // A reply or forward is a response object: Exchange quotes the original (a forward also carries its
-    // attachments) below the new text and files it in the original's conversation.
+    // attachments) below the new text and files it in the original's conversation. Its schema has no `ReplyTo`.
     let item = match &message.reference {
         None => format!(
-            r#"<t:Message><t:Subject>{subject}</t:Subject><t:Body BodyType="HTML">{html}</t:Body>{to}{cc}</t:Message>"#
+            r#"<t:Message><t:Subject>{subject}</t:Subject><t:Body BodyType="HTML">{html}</t:Body>{to}{cc}{reply_to}</t:Message>"#
         ),
         Some(reference) => {
             let tag = match reference.respond {
@@ -439,11 +455,11 @@ pub fn parse_change_key(xml: &str) -> Result<String, Error> {
         .ok_or_else(|| Error::Xml("sem ChangeKey".into()))
 }
 
-/// Every folder under the mailbox's top one, with its parent, class and unread count.
+/// Every folder under the mailbox's top one, with its parent, class, unread and total counts.
 #[must_use]
 pub fn folders() -> String {
     envelope(
-        r#"<m:FindFolder Traversal="Deep"><m:FolderShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties><t:FieldURI FieldURI="folder:DisplayName"/><t:FieldURI FieldURI="folder:ParentFolderId"/><t:FieldURI FieldURI="folder:FolderClass"/><t:FieldURI FieldURI="folder:UnreadCount"/></t:AdditionalProperties></m:FolderShape><m:ParentFolderIds><t:DistinguishedFolderId Id="msgfolderroot"/></m:ParentFolderIds></m:FindFolder>"#,
+        r#"<m:FindFolder Traversal="Deep"><m:FolderShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties><t:FieldURI FieldURI="folder:DisplayName"/><t:FieldURI FieldURI="folder:ParentFolderId"/><t:FieldURI FieldURI="folder:FolderClass"/><t:FieldURI FieldURI="folder:UnreadCount"/><t:FieldURI FieldURI="folder:TotalCount"/></t:AdditionalProperties></m:FolderShape><m:ParentFolderIds><t:DistinguishedFolderId Id="msgfolderroot"/></m:ParentFolderIds></m:FindFolder>"#,
     )
 }
 
@@ -471,6 +487,7 @@ pub fn parse_folders(xml: &str) -> Result<Vec<Folder>, Error> {
             name: field(&f, "DisplayName"),
             class: field(&f, "FolderClass"),
             unread: field(&f, "UnreadCount").parse().unwrap_or(0),
+            total: field(&f, "TotalCount").parse().unwrap_or(0),
         })
         .collect())
 }
@@ -492,14 +509,26 @@ pub fn known_folders(names: &[&str]) -> String {
 /// # Errors
 /// [`Error::Server`] for a fault, [`Error::Xml`] for a reply that is no EWS.
 pub fn parse_known(xml: &str) -> Result<Vec<String>, Error> {
+    Ok(parse_known_each(xml)?.into_iter().flatten().collect())
+}
+
+/// The id `GetFolder` found for each folder asked, in the order asked; none for a folder the mailbox lacks.
+///
+/// # Errors
+/// [`Error::Server`] for a fault, [`Error::Xml`] for a reply that is no EWS.
+pub fn parse_known_each(xml: &str) -> Result<Vec<Option<String>>, Error> {
     let doc = parse(xml)?;
     fault(&doc)?;
     Ok(doc
         .descendants()
-        .filter(|n| is(n, MESSAGES, "GetFolderResponseMessage") && n.attribute("ResponseClass") == Some("Success"))
-        .flat_map(|m| m.descendants().filter(|n| is(n, TYPES, "FolderId")))
-        .filter_map(|n| n.attribute("Id"))
-        .map(str::to_owned)
+        .filter(|n| is(n, MESSAGES, "GetFolderResponseMessage"))
+        .map(|m| {
+            (m.attribute("ResponseClass") == Some("Success"))
+                .then(|| m.descendants().find(|n| is(n, TYPES, "FolderId")))
+                .flatten()
+                .and_then(|n| n.attribute("Id"))
+                .map(str::to_owned)
+        })
         .collect())
 }
 
@@ -751,14 +780,39 @@ pub fn parse_moved(xml: &str, asked: &[String]) -> Result<Vec<String>, Error> {
         .collect())
 }
 
-fn folder_id(folder: &Place) -> String {
+/// The longest wait a busy server is granted before the request goes again.
+pub const MAX_BACK_OFF: Duration = Duration::from_mins(5);
+
+/// How long a reply that says the server is busy (`ErrorServerBusy`, in a response message or a SOAP fault) asks
+/// to wait before asking again, at most [`MAX_BACK_OFF`]; none for any other reply.
+#[must_use]
+pub fn back_off(xml: &str) -> Option<Duration> {
+    // Most replies are not busy ones: skip parsing them.
+    if !xml.contains("ErrorServerBusy") {
+        return None;
+    }
+    let doc = Document::parse(xml).ok()?;
+    let busy = doc.descendants().any(|n| {
+        let name = n.tag_name().name();
+        (name == "ResponseCode" || name == "faultcode") && text(&n).ends_with("ErrorServerBusy")
+    });
+    if !busy {
+        return None;
+    }
+    doc.descendants()
+        .find(|n| n.tag_name().name() == "Value" && n.attribute("Name") == Some("BackOffMilliseconds"))
+        .and_then(|n| text(&n).trim().parse().ok())
+        .map(|ms| Duration::from_millis(ms).min(MAX_BACK_OFF))
+}
+
+pub(crate) fn folder_id(folder: &Place) -> String {
     match folder {
         Place::Known(name) => format!(r#"<t:DistinguishedFolderId Id="{}"/>"#, escape(name)),
         Place::Id(id) => format!(r#"<t:FolderId Id="{}"/>"#, escape(id)),
     }
 }
 
-fn item_ids(ids: &[String]) -> String {
+pub(crate) fn item_ids(ids: &[String]) -> String {
     ids.iter().fold(String::new(), |mut all, id| {
         let _ = write!(all, r#"<t:ItemId Id="{}"/>"#, escape(id));
         all
@@ -770,18 +824,18 @@ fn instant(at: &DateTime<Utc>) -> String {
     at.to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
-fn envelope(body: &str) -> String {
+pub(crate) fn envelope(body: &str) -> String {
     format!(
         r#"<?xml version="1.0" encoding="utf-8"?><soap:Envelope xmlns:soap="{SOAP}" xmlns:t="{TYPES}" xmlns:m="{MESSAGES}"><soap:Header><t:RequestServerVersion Version="Exchange2013"/></soap:Header><soap:Body>{body}</soap:Body></soap:Envelope>"#
     )
 }
 
-fn parse(xml: &str) -> Result<Document<'_>, Error> {
+pub(crate) fn parse(xml: &str) -> Result<Document<'_>, Error> {
     Document::parse(xml).map_err(|e| Error::Xml(e.to_string()))
 }
 
 /// The one response message of `name`, or why the server refused the request.
-fn single<'a>(doc: &'a Document, name: &str) -> Result<Node<'a, 'a>, Error> {
+pub(crate) fn single<'a>(doc: &'a Document, name: &str) -> Result<Node<'a, 'a>, Error> {
     fault(doc)?;
     let message = doc
         .descendants()
@@ -794,13 +848,14 @@ fn single<'a>(doc: &'a Document, name: &str) -> Result<Node<'a, 'a>, Error> {
 }
 
 /// Why the server refused a response message's request.
-fn refusal(message: &Node) -> Error {
+pub(crate) fn refusal(message: &Node) -> Error {
     let code = message
         .children()
         .find(|n| is(n, MESSAGES, "ResponseCode"))
         .map(|n| text(&n));
     // The refusals a person causes from the app read in its language; the rest keep the server's words.
     match code.as_deref() {
+        Some("ErrorInvalidSyncStateData") => return Error::SyncState,
         Some("ErrorFolderExists") => return Error::Server("já existe uma pasta com esse nome".into()),
         Some("ErrorCalendarEndDateIsEarlierThanStartDate") => {
             return Error::Server("o evento termina antes de começar".into());
@@ -816,7 +871,7 @@ fn refusal(message: &Node) -> Error {
     )
 }
 
-fn fault(doc: &Document) -> Result<(), Error> {
+pub(crate) fn fault(doc: &Document) -> Result<(), Error> {
     match doc.descendants().find(|n| is(n, SOAP, "Fault")) {
         Some(f) => Err(Error::Server(
             f.children()
@@ -827,27 +882,16 @@ fn fault(doc: &Document) -> Result<(), Error> {
     }
 }
 
-fn is(node: &Node, namespace: &str, name: &str) -> bool {
+pub(crate) fn is(node: &Node, namespace: &str, name: &str) -> bool {
     node.tag_name().namespace() == Some(namespace) && node.tag_name().name() == name
 }
 
-fn child<'a>(node: &Node<'a, 'a>, name: &str) -> Option<Node<'a, 'a>> {
+pub(crate) fn child<'a>(node: &Node<'a, 'a>, name: &str) -> Option<Node<'a, 'a>> {
     node.children().find(|n| is(n, TYPES, name))
 }
 
-fn text(node: &Node) -> String {
+pub(crate) fn text(node: &Node) -> String {
     node.text().unwrap_or_default().to_owned()
-}
-
-/// Text and attribute values as XML writes them.
-fn escape(text: &str) -> String {
-    text.chars()
-        .filter(|&c| !c.is_control() || matches!(c, '\t' | '\n' | '\r'))
-        .collect::<String>()
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
 }
 
 /// A body cut at [`BODY_LIMIT`] characters, so fifty newsletters stay far below what the app reads from the helper.

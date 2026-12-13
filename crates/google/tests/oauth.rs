@@ -38,6 +38,16 @@ fn a_verifier_is_long_enough_for_google() {
 }
 
 #[test]
+fn the_sign_in_page_asks_for_the_contacts_over_carddav() {
+    let url = oauth::authorize_url(&app(), "http://127.0.0.1:5000", "CH", "ST", "ana@gmail.com");
+
+    assert!(
+        url.contains("https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcarddav"),
+        "{url}"
+    );
+}
+
+#[test]
 fn the_sign_in_page_asks_for_mail_and_calendar_with_a_refresh_token() {
     let url = oauth::authorize_url(&app(), "http://127.0.0.1:5000", "CH", "ST", "ana@gmail.com");
 

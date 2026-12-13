@@ -24,7 +24,9 @@ pub(crate) const TOKEN: &str = "https://oauth2.googleapis.com/token";
 /// Reading and changing every Gmail message (IMAP and SMTP accept no narrower scope) and the calendars.
 pub const MAIL: &str = "https://mail.google.com/";
 pub const CALENDAR: &str = "https://www.googleapis.com/auth/calendar";
-const SCOPES: [&str; 4] = ["openid", "email", MAIL, CALENDAR];
+/// The contacts, over `CardDAV`.
+pub const CONTACTS: &str = "https://www.googleapis.com/auth/carddav";
+const SCOPES: [&str; 5] = ["openid", "email", MAIL, CALENDAR, CONTACTS];
 
 /// The page the browser shows once it has handed the code over.
 const DONE_PAGE: &str = "<!doctype html><html lang=\"pt-BR\"><meta charset=\"utf-8\"><title>PMail</title>\

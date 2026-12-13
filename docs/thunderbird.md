@@ -1,20 +1,21 @@
 # PMail and Thunderbird
 
 PMail follows Thunderbird's fields, settings, shortcuts and flows, so Thunderbird is the yardstick for what it does
-and what it lacks. This compares the two by area, as of the Google account's arrival. "Yes" means PMail does it the
+and what it lacks. This compares the two by area, as of the local profile's arrival. "Yes" means PMail does it the
 way Thunderbird does; "Partly" says what is missing; "No" is not there yet.
 
 ## Accounts
 
 | Thunderbird | PMail | Notes |
 | --- | --- | --- |
-| Exchange (EWS) | Yes | One account, NTLM, settings tested by signing in before saving. |
-| Gmail with OAuth2 (IMAP + SMTP) | Yes | "Adicionar conta de email": name and address, the settings found for Gmail, then Google's sign-in in the browser. The refresh token is kept in the system keyring. |
-| Any IMAP/SMTP or POP3 server, found through autoconfig (ISPDB, MX lookup) | No | Only `gmail.com` and `googlemail.com` are recognised; a Google Workspace domain is not looked up by its MX. |
+| Exchange (EWS) | Yes | NTLM; found by Autodiscover from the address and password; settings tested by signing in before saving. |
+| Gmail with OAuth2 (IMAP + SMTP) | Yes | "Adicionar conta": name and address, then Google's sign-in in the browser. The refresh token is kept, encrypted, in the profile's logins. |
+| Any IMAP/SMTP or POP3 server, found through autoconfig (ISPDB, MX lookup) | Partly | IMAP/SMTP found through the provider's file, the ISP database, MX, Autodiscover and guessing, or typed by hand. No POP3. |
 | Microsoft 365 / Outlook.com with OAuth2 | No | |
-| Several accounts at once, with unified folders | Partly | Unified inbox, Sent, Archive and Trash merged by arrival; each account's folders under its name. One Exchange and one Google account; a second Google address asks to remove the first. |
-| Several identities per account, and choosing the sender in compose | Partly | One identity; a new message goes from the first account (compose has no "De" picker yet). An answer goes from the account of the message it answers. |
-| Removing an account | Partly | Google: "Remover conta". Exchange: edit or replace the server settings. |
+| Several accounts at once, with unified folders | Yes | Any number of accounts. Unified Entrada, VIPs, Sinalizadas, Enviadas, Arquivo and Lixeira; each account's folders under its name, collapsible. |
+| Several identities per account, and choosing the sender in compose | Partly | One identity per account, picked in compose's "De"; an answer starts from the account of the message it answers. |
+| Removing an account | Yes | "Remover conta" forgets the account, its mail kept here and its passwords. |
+| Saved passwords (`logins.json` sealed with `key4.db`) | Yes | The profile's `logins` table, AES-256-GCM with the key in `key.bin`, keyed by origin as Thunderbird's. No primary password. |
 
 ## Reading
 
@@ -25,11 +26,11 @@ way Thunderbird does; "Partly" says what is missing; "No" is not there yet.
 | Attachments: open and save | Partly | Opens the first attachment with the system's program; no "Salvar como" or list of every attachment. |
 | Threads (conversation view) | Partly | Groups collapse in the list; no threaded tree. |
 | Columns and sorting | No | Newest first only. |
-| Quick filter (unread, starred, has attachment) and search | Partly | Unread filter and a search over the loaded list (accents and case ignored); no server-side or full-text search. |
+| Quick filter (unread, starred, has attachment) and search | Partly | Unread filter; full-text search (accents and case ignored) over every header and the bodies kept here. No server-side search. |
 | Tags | No | Category pills come from the sample only. |
-| Junk mail filtering | No | The provider's spam folder is not shown. |
+| Junk mail filtering | Partly | The provider's spam folder is shown under its account; no filtering of our own. |
 | Message source, headers view, print | No | |
-| Offline mail (local copies) | No | Every list and body is read from the server. |
+| Offline mail (local copies) | Yes | Headers of every folder synced into the profile, bodies kept once opened and prefetched for the newest. See [architecture.md](architecture.md). |
 
 ## Organising
 
@@ -37,7 +38,7 @@ way Thunderbird does; "Partly" says what is missing; "No" is not there yet.
 | --- | --- | --- |
 | Archive, delete, flag, mark read/unread, move, with undo | Yes | "Desfazer" in the toast. Gmail archives by its labels (taking `\Inbox` off). |
 | Delete to Trash or remove at once | Yes | The server setting, as Thunderbird's. |
-| Folders: new, subfolder, rename, delete | Yes | Gmail labels, nested ones included. |
+| Folders: new, subfolder, rename, delete | Yes | On every account; on Gmail they are labels, nested ones included. |
 | Message filters (rules) | No | Planned. |
 | Saved searches and virtual folders | No | |
 
@@ -51,7 +52,7 @@ way Thunderbird does; "Partly" says what is missing; "No" is not there yet.
 | Bcc | No | |
 | Attaching files | No | |
 | Drafts and templates | No | |
-| Address book and autocomplete | No | |
+| Address book and autocomplete | Yes | Personal book, collected addresses, Google's contacts (`CardDAV`) and Exchange's (read-only); To and Cc complete, most-used first. |
 | Signature per identity, for replies and forwards | Yes | |
 | Spell check | No | |
 | Ask before sending with a shortcut | Yes | |
@@ -74,8 +75,8 @@ way Thunderbird does; "Partly" says what is missing; "No" is not there yet.
 | Thunderbird | PMail | Notes |
 | --- | --- | --- |
 | Keyboard shortcuts | Yes | Thunderbird's: Ctrl+N, Ctrl+R, Ctrl+Shift+R, Ctrl+L, Ctrl+K, F5, A, Delete, S, M, F/B, N/P, Ctrl+Enter, Escape. |
-| New mail check every N minutes | Yes | |
-| New mail notification and tray icon | Yes | `pmail-tray` on Linux, for the Exchange account. |
+| New mail check every N minutes | Yes | Per account, in the background; IMAP also by IDLE. |
+| New mail notification and tray icon | Partly | `pmail-tray` on Linux, for the first Exchange account. |
 | Newsgroups, RSS, chat | No | Out of scope. |
 | Add-ons | No | Out of scope. |
 | Import and export | No | |

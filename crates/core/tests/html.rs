@@ -59,3 +59,11 @@ fn a_data_url_carries_the_page_as_base64_html() {
     let url = html::data_url("<p>Olá</p>");
     assert_eq!(url, "data:text/html;charset=utf-8;base64,PHA+T2zDoTwvcD4=");
 }
+
+#[test]
+fn escaped_text_carries_no_markup_and_no_control_characters() {
+    assert_eq!(
+        html::escape("a & <b> \"c\"\u{1}\td"),
+        "a &amp; &lt;b&gt; &quot;c&quot;\td"
+    );
+}

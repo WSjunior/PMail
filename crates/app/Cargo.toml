@@ -11,15 +11,21 @@ name = "pmail"
 path = "src/main.rs"
 
 [dependencies]
+pmail-autoconfig.workspace = true
+pmail-carddav.workspace = true
 pmail-core.workspace = true
 pmail-ews.workspace = true
 pmail-google.workspace = true
+pmail-imap.workspace = true
+pmail-store.workspace = true
+# Reads and forgets the Google token older versions kept in the system keyring, once, when moving it in.
+keyring = "4.2.0"
 # The error type GPUI's AssetSource returns.
 anyhow = "1"
-# The settings file.
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+# The app's settings, kept as JSON in the profile.
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
 gpui-kit = "0.13.0"
 # A message's HTML body, laid out with its CSS and painted on the CPU: wry embeds a child webview only under X11 on
 # Linux, and the app runs on Wayland.
@@ -39,6 +45,7 @@ taffy = { version = "0.16.1", default-features = false }
 parley = "0.14.0"
 
 [dev-dependencies]
+tempfile.workspace = true
 gpui-kit = { version = "0.13.0", features = ["test-support"] }
 # The fake Google sign-in's wait, ended by the test.
 futures = "0.3.34"

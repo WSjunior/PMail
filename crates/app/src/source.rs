@@ -1,15 +1,20 @@
 //! Where the window's mail and calendar come from: a [`Mailbox`] the window calls off the UI thread.
 //!
-//! Two answer it: [`Sample`], an in-memory mailbox the app shows with no account (and the UI tests drive), and the
-//! Exchange account (`crate::exchange`). Every call blocks; the window runs it on the background executor.
+//! Two answer it: [`Sample`], an in-memory mailbox for trying the app (`--sample`) and for the UI tests, and the
+//! profile's mail ([`crate::stored::Stored`]). Every call blocks; the window runs it on the background executor.
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use chrono::{DateTime, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone as _};
 use pmail_core::{Message, Section, Sender};
 
+pub use pmail_core::Contact;
+pub use pmail_store::{Account, Book, BookKind, NewAccount, Server as AccountServer, StoredContact};
+
+pub use crate::engine::Status;
+pub use crate::prefs::Prefs;
 use crate::sample;
 
 /// A place the sidebar opens.
@@ -26,6 +31,7 @@ pub enum Place {
     /// One of the account's own folders, by its id.
     Folder(String),
     Calendar,
+    Contacts,
 }
 
 impl Place {
@@ -41,13 +47,17 @@ impl Place {
 }
 
 /// One of the account's own folders, in the sidebar's order.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Folder {
     pub id: String,
     pub name: String,
     /// 0 for a top folder.
     pub depth: u32,
     pub unread: u32,
+    /// The folder's job (inbox, sent…), which picks its icon.
+    pub role: Option<pmail_core::sync::Role>,
+    /// An account's heading: its folders follow it, one level deeper.
+    pub account: bool,
 }
 
 /// A place's messages, newest first, and whether older ones are left.
@@ -88,6 +98,9 @@ pub enum Respond {
 /// A message to send.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Draft {
+    /// The account it goes from, by an [`Identity::id`]; empty for the first, or for the account of the message it
+    /// answers.
+    pub from: String,
     /// Comma-separated addresses, as typed.
     pub to: String,
     pub cc: String,
@@ -154,7 +167,7 @@ pub trait Mailbox: Send + Sync + 'static {
     /// The file of the attachment with this [`Attachment::id`](pmail_core::Attachment::id).
     fn attachment(&self, id: &str) -> Result<Vec<u8>, Failure>;
     /// Does `act` to the messages; the ids they have afterwards, in the same order (a server may give a moved
-    /// message a new one), none for deleted ones.
+    /// message a new one), an empty one for a message deleted for good.
     fn act(&self, act: &Act, ids: &[String]) -> Result<Vec<String>, Failure>;
     fn send(&self, draft: &Draft) -> Result<(), Failure>;
     /// The events that overlap `[from, to)`.
@@ -167,70 +180,131 @@ pub trait Mailbox: Send + Sync + 'static {
     fn folder_rename(&self, id: &str, name: &str) -> Result<(), Failure>;
     /// Deletes the folder with what it holds.
     fn folder_delete(&self, id: &str) -> Result<(), Failure>;
+    /// Moves whenever what the window shows changed underneath it (a sync brought mail, a body was kept): the
+    /// window lists again when it does. A mailbox that never changes on its own stays at 0.
+    fn version(&self) -> u64 {
+        0
+    }
+    /// Every message that matches what was typed, across the whole mailbox; none when the mailbox has no index and
+    /// the window filters the list it has.
+    fn search(&self, text: &str, limit: u32) -> Result<Option<Listing>, Failure> {
+        let _ = (text, limit);
+        Ok(None)
+    }
+    /// The accounts a new message can go from, in the sidebar's order.
+    fn identities(&self) -> Vec<Identity> {
+        Vec::new()
+    }
+    /// Addresses for a recipient being typed, as `Name <address>` lines, best first.
+    fn complete(&self, typed: &str) -> Vec<String> {
+        let _ = typed;
+        Vec::new()
+    }
+    /// Checks every account for new mail now.
+    fn refresh(&self) {}
+    /// Accounts whose last sync failed, with why.
+    fn problems(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
 }
 
-/// The server settings' form, as typed: an empty password keeps the saved one.
+/// An account a message can go from, as the compose window offers it, with Thunderbird's signature settings.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ServerForm {
-    pub url: String,
-    pub user: String,
-    pub password: String,
+pub struct Identity {
+    /// What [`Draft::from`] takes.
+    pub id: String,
+    /// The account's name, as [`Message::account`] carries it.
+    pub account: String,
+    /// `Name <address>`, or the address alone.
+    pub line: String,
+    pub signature: String,
+    pub sign_replies: bool,
+    pub sign_forwards: bool,
 }
 
-/// What the server settings show of the saved account: never the password.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Server {
-    pub url: String,
-    pub user: String,
-    pub has_password: bool,
+/// The address books kept in the profile, behind the Contatos view: the personal book and the collected addresses,
+/// and each account's server book (Google's over `CardDAV`, Exchange's read-only). A change is kept at once and
+/// sent to the server by the account's next sync, which [`AddressBooks::save`] and [`AddressBooks::delete`] start.
+#[expect(
+    clippy::missing_errors_doc,
+    reason = "every call answers the refusal in the window's words"
+)]
+pub trait AddressBooks: Send + Sync + 'static {
+    /// Every book: the personal one, the collected addresses, then the accounts'.
+    fn books(&self) -> Result<Vec<Book>, Failure>;
+    /// The contacts of one book (none: of every book) whose name, nickname or address holds `filter`, by name.
+    fn contacts(&self, book: Option<i64>, filter: &str) -> Result<Vec<StoredContact>, Failure>;
+    fn contact(&self, id: i64) -> Result<StoredContact, Failure>;
+    /// Keeps a new (`id` none) or changed contact in `book`; its id.
+    fn save(&self, book: i64, id: Option<i64>, contact: &Contact) -> Result<i64, Failure>;
+    fn delete(&self, id: i64) -> Result<(), Failure>;
+    /// Syncs every account's book now.
+    fn refresh(&self);
+    /// Counts the changes kept, so a view reads again when it grows.
+    fn version(&self) -> u64;
 }
 
-/// What a sign-in ends with: every account's mail.
-pub type Opened = Pin<Box<dyn Future<Output = Result<Arc<dyn Mailbox>, Failure>> + Send>>;
+/// What a Google sign-in ends with: the account's id.
+pub type SignedIn = Pin<Box<dyn Future<Output = Result<i64, Failure>> + Send>>;
 
 /// A Google sign-in waiting for the browser.
 pub struct GoogleSignIn {
     /// Google's sign-in page, for the browser.
     pub url: String,
-    /// Ends when the browser comes back: every account's mail, the new one with them.
-    pub done: Opened,
+    /// Ends when the browser comes back, with the account added or signed in again.
+    pub done: SignedIn,
     /// Stops the wait: `done` then ends with the cancellation.
     pub cancel: Box<dyn Fn() + Send + Sync>,
 }
 
-/// The accounts kept on this computer, behind the settings: Thunderbird tests a server's address, user and password
-/// by signing in before it keeps them, and adds a Google account through Google's sign-in in the browser.
+/// The accounts and settings kept in the profile, behind the settings screen. As Thunderbird's account setup, an
+/// account is added only after its server took the sign-in, and a Google account through Google's sign-in in the
+/// browser.
+#[expect(
+    clippy::missing_errors_doc,
+    reason = "every call answers the refusal in the window's words"
+)]
 pub trait Accounts: Send + Sync + 'static {
-    /// The saved account, or an empty form when there is none.
-    fn shown(&self) -> Server;
-    /// Signs in with the form.
-    ///
-    /// # Errors
-    /// Why the server or the form refused.
-    fn check(&self, form: &ServerForm) -> Result<(), Failure>;
-    /// Signs in with the form, then writes it as the account; the mailbox it opens.
-    ///
-    /// # Errors
-    /// Why the server or the form refused, or the file would not write.
-    fn save(&self, form: &ServerForm) -> Result<Arc<dyn Mailbox>, Failure>;
-    /// The Google account kept, by its address.
-    fn google(&self) -> Option<String>;
-    /// Starts signing in to Google as `address`, by the person named `name`.
-    ///
-    /// # Errors
-    /// Why the sign-in could not start: this build has no OAuth client, or no local port is free.
-    fn google_begin(&self, name: &str, address: &str) -> Result<GoogleSignIn, Failure>;
-    /// Forgets the Google account; every other account's mail.
-    ///
-    /// # Errors
-    /// Why the keyring or the account file refused.
-    fn google_disconnect(&self) -> Result<Arc<dyn Mailbox>, Failure>;
+    /// Every account, in the sidebar's order.
+    fn list(&self) -> Vec<Account>;
+    /// Whether the account is syncing, and why its last sync failed.
+    fn status(&self, id: i64) -> Status;
+    /// The servers an address and password could use, best first, as Thunderbird's account setup finds them. Blocks
+    /// for a while: the window runs it off the UI thread.
+    fn detect(&self, email: &str, password: &str) -> Result<Vec<AccountServer>, Failure>;
+    /// Signs in to the new account's server, then keeps the account and its password; its id.
+    fn add(&self, new: &NewAccount, password: &str) -> Result<i64, Failure>;
+    /// Keeps an account's changed settings; a changed server or a new password signs in first.
+    fn update(&self, account: &Account, password: Option<&str>) -> Result<(), Failure>;
+    /// Removes the account, its mail kept and its password.
+    fn remove(&self, id: i64) -> Result<(), Failure>;
+    /// Puts the accounts in this order.
+    fn order(&self, ids: &[i64]) -> Result<(), Failure>;
+    /// Syncs the account and its address book now.
+    fn sync_now(&self, id: i64);
+    /// Starts signing in to Google as `address`: a new account named `name` for the person `full_name`, or the
+    /// account `account` again.
+    fn google_begin(
+        &self,
+        name: &str,
+        full_name: &str,
+        address: &str,
+        account: Option<i64>,
+    ) -> Result<GoogleSignIn, Failure>;
+    /// The app's settings.
+    fn prefs(&self) -> Prefs;
+    fn save_prefs(&self, prefs: &Prefs) -> Result<(), Failure>;
 }
 
 /// The sample mailbox: the fixed inbox, mail moved and sent while the app runs, and a week of events around `today`.
 pub struct Sample {
     state: Mutex<SampleState>,
+    identities: Mutex<Vec<Identity>>,
 }
+
+/// The sample's accounts, in the sidebar's order; folders made while the app runs go in [`SAMPLE_OWN`].
+const SAMPLE_ACCOUNTS: [&str; 3] = ["Pessoal", "Trabalho", "Projetos"];
+const SAMPLE_OWN: usize = 1;
 
 struct SampleState {
     inbox: Vec<Message>,
@@ -258,7 +332,16 @@ impl Sample {
                 events: sample_events(today),
                 next_id: 1,
             }),
+            identities: Mutex::new(Vec::new()),
         }
+    }
+
+    /// The accounts a message can go from; none by default, so the compose sheet shows no "De".
+    pub fn set_identities(&self, identities: Vec<Identity>) {
+        *self
+            .identities
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = identities;
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, SampleState> {
@@ -269,7 +352,7 @@ impl Sample {
 
 impl Mailbox for Sample {
     fn accounts(&self) -> Vec<String> {
-        vec!["Pessoal".into(), "Trabalho".into(), "Projetos".into()]
+        SAMPLE_ACCOUNTS.iter().map(|&a| a.to_owned()).collect()
     }
 
     fn live(&self) -> bool {
@@ -277,7 +360,47 @@ impl Mailbox for Sample {
     }
 
     fn folders(&self) -> Result<Vec<Folder>, Failure> {
-        Ok(self.state().folders.clone())
+        let state = self.state();
+        let mut out = Vec::new();
+        for (at, name) in SAMPLE_ACCOUNTS.iter().enumerate() {
+            let unread = state.inbox.iter().filter(|m| m.unread && m.account == *name).count();
+            out.push(Folder {
+                id: format!("a{}", at + 1),
+                name: (*name).to_owned(),
+                unread: u32::try_from(unread).unwrap_or(u32::MAX),
+                account: true,
+                ..Folder::default()
+            });
+            if at == SAMPLE_OWN {
+                out.extend(state.folders.iter().map(|f| Folder {
+                    depth: f.depth + 1,
+                    ..f.clone()
+                }));
+            }
+        }
+        Ok(out)
+    }
+
+    fn identities(&self) -> Vec<Identity> {
+        self.identities
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// The inbox's senders whose name or address holds what was typed.
+    fn complete(&self, typed: &str) -> Vec<String> {
+        let typed = typed.to_lowercase();
+        let mut lines: Vec<String> = Vec::new();
+        for m in &self.state().inbox {
+            let hit = m.from.name.to_lowercase().contains(&typed) || m.from.address.to_lowercase().contains(&typed);
+            let line = pmail_core::mail::line(&m.from.name, &m.from.address);
+            if hit && !lines.contains(&line) {
+                lines.push(line);
+            }
+        }
+        lines.truncate(8);
+        lines
     }
 
     fn list(&self, place: &Place, _limit: u32) -> Result<Listing, Failure> {
@@ -297,7 +420,7 @@ impl Mailbox for Sample {
                 .filter(|(f, _)| f == id)
                 .map(|(_, m)| m.clone())
                 .collect(),
-            Place::Calendar => Vec::new(),
+            Place::Calendar | Place::Contacts => Vec::new(),
         };
         Ok(Listing { messages, more: false })
     }
@@ -354,8 +477,8 @@ impl Mailbox for Sample {
                         state.filed.extend(moving.into_iter().map(|m| (folder.clone(), m)));
                         return Ok(ids.to_vec());
                     }
-                    // Deleted at once: nowhere.
-                    _ => return Ok(Vec::new()),
+                    // Deleted for good: nowhere, so no id.
+                    _ => return Ok(vec![String::new(); ids.len()]),
                 };
                 to.splice(0..0, moving);
                 Ok(ids.to_vec())
@@ -370,6 +493,13 @@ impl Mailbox for Sample {
             .map(str::trim)
             .find(|a| !a.is_empty())
             .ok_or("A mensagem não tem destinatário")?;
+        let account = self
+            .identities
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .find(|i| i.id == draft.from)
+            .map_or_else(|| "Pessoal".to_owned(), |i| i.account.clone());
         let mut state = self.state();
         let id = format!("sent-{}", state.next_id);
         state.next_id += 1;
@@ -388,7 +518,7 @@ impl Mailbox for Sample {
                     name: to.to_owned(),
                     address: to.to_owned(),
                 },
-                account: "Pessoal".into(),
+                account,
                 subject: draft.subject.clone(),
                 preview,
                 body: draft.body.clone(),
@@ -459,6 +589,8 @@ impl Mailbox for Sample {
         let mut state = self.state();
         let id = format!("folder-{}", state.next_id);
         state.next_id += 1;
+        // An account's row stands for its top level.
+        let parent = parent.filter(|p| !is_account_row(p));
         // A subfolder goes after its parent's last descendant, so the list keeps the tree's order.
         let (at, depth) = match parent {
             Some(parent) => {
@@ -479,7 +611,7 @@ impl Mailbox for Sample {
                 id: id.clone(),
                 name: name.to_owned(),
                 depth,
-                unread: 0,
+                ..Folder::default()
             },
         );
         Ok(id)
@@ -531,6 +663,12 @@ impl SampleState {
         moving.extend(gone.into_iter().map(|(_, m): (String, Message)| m));
         moving
     }
+}
+
+/// Whether a folder id is an account's row (`a1`), not a folder.
+fn is_account_row(id: &str) -> bool {
+    id.strip_prefix('a')
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// A few events in `today`'s week, in Brazilian Portuguese.

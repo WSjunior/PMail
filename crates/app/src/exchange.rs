@@ -1,81 +1,117 @@
-//! The Exchange account as a [`Mailbox`]: each call goes through `pmail-ews`'s client and its answer is mapped to the
-//! window's types. Times cross over in the person's local time zone.
+//! An Exchange account's server ([`Remote`]): each call goes through `pmail-ews`'s client and its answer is mapped
+//! to the store's and the window's types. Times cross over in the person's local time zone.
+
+use std::collections::HashSet;
 
 use chrono::{DateTime, Local, NaiveDateTime, Utc};
-use pmail_core::{Attachment, Category, Message, Section, Sender};
-use pmail_ews::client::{self, Client};
-use pmail_ews::{config, folders, mail::Mail, soap};
+use pmail_core::sync::RemoteFolder;
+use pmail_core::{ContactBatch, ContactChange};
+use pmail_ews::client::{self, Action, Client};
+use pmail_ews::{config, soap};
+use pmail_store::{FolderRow, MessageRow, Opened, Restart, StoredAttachment};
 
 use crate::body;
-use crate::source::{
-    Act, Draft, Event, Failure, Folder, Listing, Mailbox, NewEvent, Place, Respond, Server, ServerForm, local_time, say,
-};
+use crate::remote::{Answering, Moves, Remote, RemoteBook, Synced};
+use crate::source::{Act, Draft, Event, Failure, NewEvent, Respond, local_time, say};
 
 pub struct Exchange {
     client: Client,
-    /// The address the account signs in as, the sidebar's account name.
-    name: String,
+    /// The identity's "Responder para", sent with each new message; empty for none.
+    reply_to: String,
 }
 
 impl Exchange {
-    /// The account in the account file.
-    ///
-    /// # Errors
-    /// `pmail_ews::Error::Unconfigured` with no account file, else why the file did not load.
-    pub fn load() -> Result<Self, pmail_ews::Error> {
-        let account = config::load()?;
-        let name = account.username.rsplit('\\').next().unwrap_or_default().to_owned();
-        Ok(Self {
-            client: Client::new(account),
-            name,
-        })
+    /// The account at `url`, signing in as `user` (`DOMAIN\user` or `user`) with `password`.
+    #[must_use]
+    pub fn new(url: &str, user: &str, password: &str) -> Self {
+        Self::over(Client::new(config::Account::new(url, user, password)))
+    }
+
+    /// The account `client` reaches.
+    #[must_use]
+    pub fn over(client: Client) -> Self {
+        Self {
+            client,
+            reply_to: String::new(),
+        }
+    }
+
+    /// The identity's "Responder para", sent with each new message.
+    #[must_use]
+    pub fn reply_to(mut self, reply_to: &str) -> Self {
+        reply_to.trim().clone_into(&mut self.reply_to);
+        self
     }
 }
 
-impl Mailbox for Exchange {
-    fn accounts(&self) -> Vec<String> {
-        vec![self.name.clone()]
+/// The address book's name in Contatos.
+const BOOK: &str = "Contatos do Exchange";
+
+impl Remote for Exchange {
+    fn check(&self) -> Result<(), Failure> {
+        self.client.check().map_err(say)
     }
 
-    fn live(&self) -> bool {
-        true
+    fn folders(&self) -> Result<Vec<RemoteFolder>, Failure> {
+        self.client.remote_folders().map_err(say)
     }
 
-    fn folders(&self) -> Result<Vec<Folder>, Failure> {
-        Ok(self.client.folders().map_err(say)?.into_iter().map(folder).collect())
+    fn sync(&self, folder: &FolderRow, state: Option<&str>) -> Result<Synced, Failure> {
+        match self.client.sync_items(&folder.remote_id, state) {
+            Ok(batch) => Ok(Synced::Batch(batch)),
+            // An expired SyncState leaves the item ids as they were.
+            Err(pmail_ews::Error::SyncState) => Ok(Synced::Reset(Restart::SameIds)),
+            Err(e) => Err(say(e)),
+        }
     }
 
-    fn list(&self, place: &Place, limit: u32) -> Result<Listing, Failure> {
-        let Some(name) = folder_of(place) else {
-            return Ok(Listing::default());
-        };
-        let listing = self.client.list(&name, limit).map_err(say)?;
-        let messages = listing
-            .messages
-            .into_iter()
-            .map(|m| message(m, &self.name))
-            .filter(|m| place.shows(m))
-            .collect();
-        Ok(Listing {
-            messages,
-            more: listing.more,
+    fn open(&self, _: &FolderRow, message: &MessageRow) -> Result<Opened, Failure> {
+        let opened = self.client.open(&message.remote_id).map_err(say)?;
+        Ok(Opened {
+            text: crate::text::plain(&opened.html),
+            preview: String::new(),
+            html: opened.html,
+            to: opened.to,
+            cc: opened.cc,
+            reply_to: opened.reply_to,
+            attachments: opened
+                .attachments
+                .into_iter()
+                .map(|a| StoredAttachment {
+                    id: a.id,
+                    name: a.name,
+                    size: a.size,
+                })
+                .collect(),
         })
     }
 
-    fn body(&self, id: &str) -> Result<String, Failure> {
-        self.client.body(id).map_err(say)
-    }
-
-    fn attachment(&self, id: &str) -> Result<Vec<u8>, Failure> {
+    fn attachment(&self, _: &FolderRow, _: &MessageRow, id: &str) -> Result<Vec<u8>, Failure> {
         self.client.attachment(id).map(|file| file.content).map_err(say)
     }
 
-    fn act(&self, act: &Act, ids: &[String]) -> Result<Vec<String>, Failure> {
-        self.client.act(&verb(act), ids).map_err(say)
+    fn act(&self, act: &Act, moves: &Moves<'_>, ids: &[String]) -> Result<Vec<String>, Failure> {
+        // A move goes to the folder the store chose, so both agree on where the message is.
+        let action = match (act, moves.to) {
+            (Act::Archive | Act::Trash | Act::ToInbox | Act::ToSent | Act::Move(_), Some(to)) => {
+                Action::Move(to.remote_id.clone())
+            }
+            _ => action(act),
+        };
+        self.client.act(&action, ids).map_err(say)
     }
 
-    fn send(&self, draft: &Draft) -> Result<(), Failure> {
-        self.client.send(outgoing(draft)).map_err(say)
+    fn send(&self, draft: &Draft, answering: Option<&Answering<'_>>) -> Result<(), Failure> {
+        let mut draft = draft.clone();
+        draft.answers = draft
+            .answers
+            .take()
+            .and_then(|(_, how)| answering.map(|a| (a.message.remote_id.clone(), how)));
+        self.client.send(outgoing(&draft, &self.reply_to)).map_err(say)
+    }
+
+    fn calendar(&self) -> bool {
+        true
     }
 
     fn events(&self, from: NaiveDateTime, to: NaiveDateTime) -> Result<Vec<Event>, Failure> {
@@ -99,153 +135,94 @@ impl Mailbox for Exchange {
         self.client.delete_event(id).map_err(say)
     }
 
-    fn folder_new(&self, parent: Option<&str>, name: &str) -> Result<String, Failure> {
-        self.client.folder_new(parent.unwrap_or("root"), name).map_err(say)
+    fn folder_new(&self, parent: Option<&FolderRow>, name: &str) -> Result<String, Failure> {
+        self.client
+            .folder_new(parent.map_or("root", |f| f.remote_id.as_str()), name)
+            .map_err(say)
     }
 
-    fn folder_rename(&self, id: &str, name: &str) -> Result<(), Failure> {
-        self.client.folder_rename(id, name).map_err(say)
+    fn folder_rename(&self, folder: &FolderRow, name: &str) -> Result<(), Failure> {
+        self.client.folder_rename(&folder.remote_id, name).map_err(say)
     }
 
-    fn folder_delete(&self, id: &str) -> Result<(), Failure> {
-        self.client.folder_delete(id).map_err(say)
+    fn folder_delete(&self, folder: &FolderRow) -> Result<(), Failure> {
+        self.client.folder_delete(&folder.remote_id).map_err(say)
+    }
+
+    fn book(&self) -> Option<RemoteBook> {
+        Some(RemoteBook {
+            name: BOOK.into(),
+            url: "contacts".into(),
+            writable: false,
+        })
+    }
+
+    fn sync_contacts(&self, state: Option<&str>, known: &[(String, String)]) -> Result<ContactBatch, Failure> {
+        let Some(state) = state else {
+            return self.all_contacts(known);
+        };
+        match self.client.contacts(Some(state)) {
+            Err(pmail_ews::Error::SyncState) => self.all_contacts(known),
+            other => other.map_err(say),
+        }
     }
 }
 
-/// The form against the saved file: what to write, and the account it signs in as.
-fn settle(form: &ServerForm) -> Result<(config::Settings, config::Account), Failure> {
-    let saved = config::saved().map_err(say)?;
-    let form = config::Form {
-        url: form.url.clone(),
-        username: form.user.clone(),
-        password: form.password.clone(),
-    };
-    let settings = config::settle(form, &saved).map_err(say)?;
-    let account = config::resolve(&settings).map_err(say)?;
-    Ok((settings, account))
+impl Exchange {
+    /// Every contact of the Contacts folder, page after page, as one batch. A listing from no state says nothing of
+    /// what was deleted, so the `known` contacts no page brought are removed (one changed here is kept by the store).
+    fn all_contacts(&self, known: &[(String, String)]) -> Result<ContactBatch, Failure> {
+        let mut all = self.client.contacts(None).map_err(say)?;
+        while all.more {
+            let page = self.client.contacts(Some(&all.state)).map_err(say)?;
+            all.changes.extend(page.changes);
+            all.state = page.state;
+            all.more = page.more;
+        }
+        let listed: HashSet<&str> = all
+            .changes
+            .iter()
+            .filter_map(|c| match c {
+                ContactChange::Upsert(contact) => Some(contact.id.as_str()),
+                ContactChange::Remove(_) => None,
+            })
+            .collect();
+        let gone: Vec<ContactChange> = known
+            .iter()
+            .filter(|(id, _)| !listed.contains(id.as_str()))
+            .map(|(id, _)| ContactChange::Remove(id.clone()))
+            .collect();
+        all.changes.extend(gone);
+        Ok(all)
+    }
 }
 
-/// What the server settings show of the saved account file.
+/// What `pmail-ews` does for an act.
 #[must_use]
-pub fn shown() -> Server {
-    let saved = config::saved().unwrap_or_default();
-    let shown = config::shown(&saved, &config::secrets(&saved));
-    Server {
-        url: shown.url,
-        user: shown.username,
-        has_password: shown.has_password,
-    }
-}
-
-/// Signs in with the form.
-///
-/// # Errors
-/// Why the server or the form refused.
-pub fn check(form: &ServerForm) -> Result<(), Failure> {
-    let (_, account) = settle(form)?;
-    Client::new(account).check().map_err(say)
-}
-
-/// Signs in with the form, then writes it as the account file.
-///
-/// # Errors
-/// Why the server or the form refused, or the file would not write.
-pub fn save(form: &ServerForm) -> Result<(), Failure> {
-    let (settings, account) = settle(form)?;
-    Client::new(account).check().map_err(say)?;
-    config::save(&config::render(&settings).map_err(say)?).map_err(say)
-}
-
-/// The `pmail-ews` folder a place lists, or none for a place with no messages.
-#[must_use]
-pub fn folder_of(place: &Place) -> Option<String> {
-    Some(match place {
-        Place::Inbox | Place::Vip | Place::Flagged | Place::Account(_) => "inbox".into(),
-        Place::Sent => "sentitems".into(),
-        Place::Archive => "archive".into(),
-        Place::Trash => "deleteditems".into(),
-        Place::Folder(id) => format!("id:{id}"),
-        Place::Calendar => return None,
-    })
-}
-
-/// The `pmail-ews act` verb for an act.
-#[must_use]
-pub fn verb(act: &Act) -> String {
+pub fn action(act: &Act) -> Action {
     match act {
-        Act::Read => "read".into(),
-        Act::Unread => "unread".into(),
-        Act::Flag => "flag".into(),
-        Act::Unflag => "unflag".into(),
-        Act::Archive => "archive".into(),
-        Act::Trash => "trash".into(),
-        Act::Delete => "delete".into(),
-        Act::ToInbox => "inbox".into(),
-        Act::ToSent => "sent".into(),
-        Act::Move(id) => format!("move:{id}"),
+        Act::Read => Action::Read,
+        Act::Unread => Action::Unread,
+        Act::Flag => Action::Flag,
+        Act::Unflag => Action::Unflag,
+        Act::Archive => Action::Archive,
+        Act::Trash => Action::Trash,
+        Act::Delete => Action::Delete,
+        Act::ToInbox => Action::Inbox,
+        Act::ToSent => Action::Sent,
+        Act::Move(id) => Action::Move(id.clone()),
     }
 }
 
-/// An Exchange message as the list shows it, in `account`.
+/// The draft `pmail-ews` sends, with the identity's `reply_to`: the plain body becomes HTML.
 #[must_use]
-pub fn message(m: Mail, account: &str) -> Message {
-    let section = match m.day.as_str() {
-        "today" => Section::Today,
-        "yesterday" => Section::Yesterday,
-        _ => Section::Earlier,
-    };
-    let attachment = (!m.attachment.is_empty()).then_some(Attachment {
-        id: m.attachment_id,
-        name: m.attachment,
-        size: m.attachment_size,
-    });
-    Message {
-        id: m.id,
-        from: Sender {
-            name: if m.from_name.is_empty() {
-                m.from_address.clone()
-            } else {
-                m.from_name
-            },
-            address: m.from_address,
-        },
-        account: account.to_owned(),
-        subject: m.subject,
-        preview: m.preview,
-        body: m.body,
-        time: m.time,
-        date: m.date,
-        received: m.received,
-        section,
-        category: Category::Primary,
-        group: None,
-        unread: m.unread,
-        vip: false,
-        flagged: m.flagged,
-        summary: None,
-        replies: Vec::new(),
-        reply_to: String::new(),
-        attachment,
-    }
-}
-
-fn folder(e: folders::Entry) -> Folder {
-    Folder {
-        id: e.id,
-        name: e.name,
-        depth: e.depth,
-        unread: e.unread,
-    }
-}
-
-/// The draft `pmail-ews` sends: the plain body becomes HTML.
-#[must_use]
-pub fn outgoing(draft: &Draft) -> client::Draft {
+pub fn outgoing(draft: &Draft, reply_to: &str) -> client::Draft {
     client::Draft {
         to: draft.to.clone(),
         cc: draft.cc.clone(),
         subject: draft.subject.clone(),
         html: body::from_text(&draft.body),
+        reply_to: reply_to.to_owned(),
         reply: draft.answers.as_ref().map(|(id, how)| {
             let how = match how {
                 Respond::Reply => soap::Respond::Reply,
@@ -296,37 +273,93 @@ fn utc(at: NaiveDateTime) -> Result<DateTime<Utc>, Failure> {
 
 #[cfg(test)]
 mod tests {
+    use std::fmt::Write as _;
+
     use super::*;
 
-    fn mail(day: &str) -> Mail {
-        Mail {
-            id: "m1".into(),
-            from_name: String::new(),
-            from_address: "ana@example.com".into(),
-            subject: "Oi".into(),
-            day: day.into(),
-            ..Mail::default()
-        }
+    fn fixture(name: &str) -> String {
+        std::fs::read_to_string(format!("{}/../ews/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
+    }
+
+    /// A `SyncFolderItems` reply on the Contacts folder: these contacts created, the state it ends at, and whether
+    /// more wait.
+    fn contacts_page(ids: &[&str], state: &str, more: bool) -> String {
+        let created = ids.iter().fold(String::new(), |mut xml, id| {
+            let _ = write!(
+                xml,
+                r#"<t:Create><t:Contact><t:ItemId Id="{id}" ChangeKey="CK"/></t:Contact></t:Create>"#
+            );
+            xml
+        });
+        format!(
+            r#"<?xml version="1.0" encoding="utf-8"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><m:SyncFolderItemsResponse xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages" xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types"><m:ResponseMessages><m:SyncFolderItemsResponseMessage ResponseClass="Success"><m:ResponseCode>NoError</m:ResponseCode><m:SyncState>{state}</m:SyncState><m:IncludesLastItemInRange>{}</m:IncludesLastItemInRange><m:Changes>{created}</m:Changes></m:SyncFolderItemsResponseMessage></m:ResponseMessages></m:SyncFolderItemsResponse></s:Body></s:Envelope>"#,
+            !more
+        )
+    }
+
+    fn removed(batch: &ContactBatch) -> Vec<&str> {
+        batch
+            .changes
+            .iter()
+            .filter_map(|c| match c {
+                ContactChange::Remove(id) => Some(id.as_str()),
+                ContactChange::Upsert(_) => None,
+            })
+            .collect()
+    }
+
+    fn known(ids: &[&str]) -> Vec<(String, String)> {
+        ids.iter().map(|id| ((*id).to_owned(), "CK".to_owned())).collect()
     }
 
     #[test]
-    fn a_message_from_yesterday_sits_in_yesterday() {
-        assert_eq!(message(mail("yesterday"), "conta").section, Section::Yesterday);
+    fn contacts_listed_again_after_an_expired_state_drop_those_the_server_no_longer_has() {
+        let exchange = Exchange::over(Client::with_transport(|soap: &str| {
+            if soap.contains("<m:SyncState>C-expired</m:SyncState>") {
+                Ok(fixture("sync-invalid-state.xml"))
+            } else if soap.contains("<m:SyncFolderItems>") {
+                Ok(fixture("contacts-sync.xml"))
+            } else if soap.contains("<m:GetItem>") {
+                Ok(fixture("contacts-items.xml"))
+            } else {
+                Err(pmail_ews::Error::Http("unexpected request".into()))
+            }
+        }));
+
+        let batch = exchange
+            .sync_contacts(Some("C-expired"), &known(&["C-ana", "C-left"]))
+            .unwrap();
+
+        assert_eq!(removed(&batch), ["C-old", "C-left"]);
     }
 
     #[test]
-    fn a_sender_without_a_name_shows_the_address() {
-        assert_eq!(message(mail("today"), "conta").from.name, "ana@example.com");
+    fn a_listing_from_no_state_drops_only_what_no_page_brought() {
+        let exchange = Exchange::over(Client::with_transport(|soap: &str| {
+            if soap.contains("<m:SyncState>P1</m:SyncState>") {
+                Ok(contacts_page(&["C-bia"], "P2", false))
+            } else if soap.contains("<m:SyncFolderItems>") {
+                Ok(contacts_page(&["C-ana"], "P1", true))
+            } else if soap.contains("<m:GetItem>") {
+                Ok(fixture("contacts-items.xml"))
+            } else {
+                Err(pmail_ews::Error::Http("unexpected request".into()))
+            }
+        }));
+
+        let batch = exchange
+            .sync_contacts(None, &known(&["C-ana", "C-bia", "C-left"]))
+            .unwrap();
+
+        assert_eq!(
+            (removed(&batch), batch.state.as_str(), batch.more),
+            (vec!["C-left"], "P2", false)
+        );
     }
 
     #[test]
     fn moving_to_a_folder_names_its_id() {
-        assert_eq!(verb(&Act::Move("abc".into())), "move:abc");
-    }
-
-    #[test]
-    fn the_trash_lists_deleted_items() {
-        assert_eq!(folder_of(&Place::Trash).as_deref(), Some("deleteditems"));
+        assert_eq!(action(&Act::Move("abc".into())), Action::Move("abc".into()));
     }
 
     #[test]
@@ -337,7 +370,7 @@ mod tests {
             ..Draft::default()
         };
 
-        assert!(matches!(outgoing(&draft).reply, Some((id, soap::Respond::ReplyAll)) if id == "m1"));
+        assert!(matches!(outgoing(&draft, "").reply, Some((id, soap::Respond::ReplyAll)) if id == "m1"));
     }
 
     fn all_day(start: &str, end: &str) -> soap::Event {

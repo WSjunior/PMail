@@ -1,24 +1,31 @@
-//! The mailbox's own folders as the sidebar lists them: mail folders only, each under its parent, by name.
+//! The mailbox's own folders, as a sync keeps them: mail folders only, each under its parent, by name.
 
 use std::collections::{HashMap, HashSet};
 
+use pmail_core::sync::{RemoteFolder, Role};
+
 use crate::soap::Folder;
 
-/// One folder in the sidebar's order.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-pub struct Entry {
-    pub id: String,
-    pub name: String,
-    /// How far under a top folder it sits: 0 for a top one.
-    pub depth: u32,
-    pub unread: u32,
+/// The mail folders a sync keeps, depth first and by name: all but `hidden` (the Outbox) and whatever lies under
+/// `gone` (Deleted Items), each with the role `roles` gives its id. A folder whose parent is outside the list (the
+/// mailbox's top folder) has none.
+#[must_use]
+pub fn remote(all: Vec<Folder>, roles: &[(String, Role)], hidden: &[String], gone: &[String]) -> Vec<RemoteFolder> {
+    ordered(&mail(all, hidden, gone))
+        .into_iter()
+        .map(|(f, _, parent)| RemoteFolder {
+            id: f.id.clone(),
+            parent: parent.map(str::to_owned),
+            name: f.name.clone(),
+            role: roles.iter().find(|(id, _)| *id == f.id).map(|(_, role)| *role),
+            unread: f.unread,
+            total: f.total,
+        })
+        .collect()
 }
 
-/// The mail folders but `hidden` (the ones the sidebar has its own row for) and whatever lies under `gone` (Deleted
-/// Items, where a deleted folder goes), depth first and by name. A folder whose parent is hidden or outside the
-/// list is a top one.
-#[must_use]
-pub fn tree(all: Vec<Folder>, hidden: &[String], gone: &[String]) -> Vec<Entry> {
+/// The mail folders (`IPF.Note`, or no class) but `hidden` and whatever lies under `gone`.
+fn mail(all: Vec<Folder>, hidden: &[String], gone: &[String]) -> Vec<Folder> {
     let hidden: HashSet<&str> = hidden.iter().map(String::as_str).collect();
     let parents: HashMap<String, String> = all.iter().map(|f| (f.id.clone(), f.parent.clone())).collect();
     let under_gone = |id: &str| {
@@ -33,14 +40,17 @@ pub fn tree(all: Vec<Folder>, hidden: &[String], gone: &[String]) -> Vec<Entry> 
         }
         false
     };
-    let mail: Vec<Folder> = all
-        .into_iter()
+    all.into_iter()
         .filter(|f| (f.class.is_empty() || f.class.starts_with("IPF.Note")) && !hidden.contains(f.id.as_str()))
         .filter(|f| !under_gone(&f.id))
-        .collect();
+        .collect()
+}
+
+/// The folders depth first and by name, each with its depth and its parent among them.
+fn ordered(mail: &[Folder]) -> Vec<(&Folder, u32, Option<&str>)> {
     let ids: HashSet<&str> = mail.iter().map(|f| f.id.as_str()).collect();
     let mut children: HashMap<&str, Vec<&Folder>> = HashMap::new();
-    for f in &mail {
+    for f in mail {
         let parent = if ids.contains(f.parent.as_str()) {
             f.parent.as_str()
         } else {
@@ -56,14 +66,14 @@ pub fn tree(all: Vec<Folder>, hidden: &[String], gone: &[String]) -> Vec<Entry> 
     entries
 }
 
-fn walk(children: &HashMap<&str, Vec<&Folder>>, parent: &str, depth: u32, entries: &mut Vec<Entry>) {
+fn walk<'a>(
+    children: &HashMap<&str, Vec<&'a Folder>>,
+    parent: &str,
+    depth: u32,
+    entries: &mut Vec<(&'a Folder, u32, Option<&'a str>)>,
+) {
     for f in children.get(parent).map_or(&[][..], Vec::as_slice) {
-        entries.push(Entry {
-            id: f.id.clone(),
-            name: f.name.clone(),
-            depth,
-            unread: f.unread,
-        });
+        entries.push((f, depth, (depth > 0).then_some(f.parent.as_str())));
         walk(children, &f.id, depth + 1, entries);
     }
 }

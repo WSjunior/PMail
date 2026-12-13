@@ -3,16 +3,22 @@
 
 #![allow(dead_code, reason = "each test binary uses part of the harness")]
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use chrono::NaiveDate;
+use chrono::NaiveDateTime;
 use futures::channel::oneshot;
 use gpui_kit::test::{ElementSnapshot, TestWindowExt as _};
 use gpui_kit::{
     App, AppContext as _, Entity, Focusable as _, TestAppContext, Window, WindowHandle, base::Root, px, size,
 };
+use pmail_app::accounts::Profile;
 use pmail_app::prefs::Prefs;
-use pmail_app::source::{Accounts, Event, Failure, GoogleSignIn, Mailbox, Place, Sample, Server, ServerForm};
+use pmail_app::source::{
+    Account, AccountServer, Accounts, Act, Draft, Event, Failure, Folder, GoogleSignIn, Identity, Listing, Mailbox,
+    NewAccount, NewEvent, Place, Sample, Status,
+};
 use pmail_app::{MailWindow, Setup};
 use pmail_core::Message;
 
@@ -21,9 +27,7 @@ pub fn today() -> NaiveDate {
     NaiveDate::from_ymd_opt(2026, 12, 13).expect("a real day")
 }
 
-/// The server the fake account file accepts, and the password it takes.
-pub const SERVER: &str = "https://mail.example.com/EWS/Exchange.asmx";
-pub const USER: &str = "ana";
+/// The password the fake accounts' servers take.
 pub const PASSWORD: &str = "certa";
 
 /// The Google sign-in page the fake opens for an address.
@@ -31,55 +35,143 @@ pub fn google_url(address: &str) -> String {
     format!("https://accounts.google.com/o/oauth2/v2/auth?login_hint={address}")
 }
 
-type Done = oneshot::Sender<Result<Arc<dyn Mailbox>, Failure>>;
+type Done = oneshot::Sender<Result<i64, Failure>>;
 
-/// An account file that signs in only with [`SERVER`], [`USER`] and [`PASSWORD`], and keeps what it saved; its
-/// Google sign-in waits until the test ends it.
+/// What a Google sign-in started with: the name, full name, address and account.
+pub type Begun = (String, String, String, Option<i64>);
+
+/// The profile's accounts in memory: a server signs in only with [`PASSWORD`]; the autodetection answers what the
+/// test put in `found`; a Google sign-in waits until the test ends it.
+#[derive(Default)]
 pub struct FakeAccounts {
-    pub saved: Mutex<Option<ServerForm>>,
-    /// The mailbox a save opens: another sample, so a test can tell it from the first.
-    pub opens: Arc<Sample>,
-    /// The Google account kept, by its address.
-    pub google: Mutex<Option<String>>,
-    /// The name and address the last Google sign-in started with.
-    pub begun: Mutex<Option<(String, String)>>,
+    pub accounts: Mutex<Vec<Account>>,
+    pub prefs: Mutex<Prefs>,
+    /// What [`Accounts::detect`] answers.
+    pub found: Mutex<Option<Result<Vec<AccountServer>, Failure>>>,
+    /// The password each account was added or updated with.
+    pub passwords: Mutex<Vec<(i64, String)>>,
+    /// The name, full name, address and account the last Google sign-in started with.
+    pub begun: Mutex<Option<Begun>>,
     /// Ends the Google sign-in under way.
     pub waiting: Arc<Mutex<Option<Done>>>,
+    pub synced: Mutex<Vec<i64>>,
+    /// Why each account's last sync failed, for [`Accounts::status`].
+    pub failed: Mutex<Vec<(i64, String)>>,
+}
+
+impl FakeAccounts {
+    fn next_id(&self) -> i64 {
+        self.accounts
+            .lock()
+            .expect("the lock")
+            .iter()
+            .map(|a| a.id)
+            .max()
+            .unwrap_or(0)
+            + 1
+    }
+
+    /// Keeps an account as the store would, with Thunderbird's defaults; its id.
+    pub fn keep(&self, new: &NewAccount) -> i64 {
+        let id = self.next_id();
+        let mut accounts = self.accounts.lock().expect("the lock");
+        let position = i64::try_from(accounts.len()).expect("few accounts");
+        accounts.push(Account {
+            id,
+            name: new.name.clone(),
+            position,
+            server: new.server.clone(),
+            full_name: new.full_name.clone(),
+            email: new.email.clone(),
+            reply_to: String::new(),
+            organization: String::new(),
+            signature: String::new(),
+            sign_replies: true,
+            sign_forwards: false,
+            check_new: true,
+            check_minutes: 10,
+            delete_now: false,
+        });
+        id
+    }
 }
 
 impl Accounts for FakeAccounts {
-    fn shown(&self) -> Server {
-        self.saved
+    fn list(&self) -> Vec<Account> {
+        self.accounts.lock().expect("the lock").clone()
+    }
+
+    fn status(&self, id: i64) -> Status {
+        let error = self
+            .failed
             .lock()
             .expect("the lock")
-            .as_ref()
-            .map_or_else(Server::default, |form| Server {
-                url: form.url.clone(),
-                user: form.user.clone(),
-                has_password: !form.password.is_empty(),
-            })
+            .iter()
+            .find(|(failed, _)| *failed == id)
+            .map(|(_, error)| error.clone());
+        Status { error }
     }
 
-    fn check(&self, form: &ServerForm) -> Result<(), Failure> {
-        if form.url == SERVER && form.user == USER && form.password == PASSWORD {
-            Ok(())
-        } else {
-            Err("o servidor recusou o usuário ou a senha".to_owned())
+    fn detect(&self, _: &str, _: &str) -> Result<Vec<AccountServer>, Failure> {
+        self.found
+            .lock()
+            .expect("the lock")
+            .clone()
+            .unwrap_or_else(|| Err("nenhum servidor de e-mail encontrado".to_owned()))
+    }
+
+    fn add(&self, new: &NewAccount, password: &str) -> Result<i64, Failure> {
+        if password != PASSWORD {
+            return Err("o servidor recusou o usuário ou a senha".to_owned());
         }
+        let id = self.keep(new);
+        self.passwords.lock().expect("the lock").push((id, password.to_owned()));
+        Ok(id)
     }
 
-    fn save(&self, form: &ServerForm) -> Result<Arc<dyn Mailbox>, Failure> {
-        self.check(form)?;
-        *self.saved.lock().expect("the lock") = Some(form.clone());
-        Ok(self.opens.clone())
+    fn update(&self, account: &Account, password: Option<&str>) -> Result<(), Failure> {
+        if let Some(password) = password.filter(|p| !p.is_empty()) {
+            if password != PASSWORD {
+                return Err("o servidor recusou o usuário ou a senha".to_owned());
+            }
+            self.passwords
+                .lock()
+                .expect("the lock")
+                .push((account.id, password.to_owned()));
+        }
+        let mut accounts = self.accounts.lock().expect("the lock");
+        let kept = accounts
+            .iter_mut()
+            .find(|a| a.id == account.id)
+            .ok_or_else(|| "conta inexistente".to_owned())?;
+        *kept = account.clone();
+        Ok(())
     }
 
-    fn google(&self) -> Option<String> {
-        self.google.lock().expect("the lock").clone()
+    fn remove(&self, id: i64) -> Result<(), Failure> {
+        self.accounts.lock().expect("the lock").retain(|a| a.id != id);
+        Ok(())
     }
 
-    fn google_begin(&self, name: &str, address: &str) -> Result<GoogleSignIn, Failure> {
-        *self.begun.lock().expect("the lock") = Some((name.to_owned(), address.to_owned()));
+    fn order(&self, ids: &[i64]) -> Result<(), Failure> {
+        let mut accounts = self.accounts.lock().expect("the lock");
+        accounts.sort_by_key(|a| ids.iter().position(|id| *id == a.id).unwrap_or(usize::MAX));
+        Ok(())
+    }
+
+    fn sync_now(&self, id: i64) {
+        self.synced.lock().expect("the lock").push(id);
+    }
+
+    fn google_begin(
+        &self,
+        name: &str,
+        full_name: &str,
+        address: &str,
+        account: Option<i64>,
+    ) -> Result<GoogleSignIn, Failure> {
+        *self.begun.lock().expect("the lock") =
+            Some((name.to_owned(), full_name.to_owned(), address.to_owned(), account));
         let (done, wait) = oneshot::channel();
         *self.waiting.lock().expect("the lock") = Some(done);
         let waiting = self.waiting.clone();
@@ -94,9 +186,13 @@ impl Accounts for FakeAccounts {
         })
     }
 
-    fn google_disconnect(&self) -> Result<Arc<dyn Mailbox>, Failure> {
-        *self.google.lock().expect("the lock") = None;
-        Ok(self.opens.clone())
+    fn prefs(&self) -> Prefs {
+        self.prefs.lock().expect("the lock").clone()
+    }
+
+    fn save_prefs(&self, prefs: &Prefs) -> Result<(), Failure> {
+        *self.prefs.lock().expect("the lock") = prefs.clone();
+        Ok(())
     }
 }
 
@@ -122,42 +218,135 @@ pub fn open(cx: &mut TestAppContext) -> Harness {
 /// The window over the sample with `prefs` as the settings.
 pub fn open_with(cx: &mut TestAppContext, prefs: Prefs) -> Harness {
     let mailbox = Arc::new(Sample::new(today()));
-    open_full(cx, mailbox.clone(), mailbox, prefs)
+    open_full(cx, mailbox.clone(), mailbox, prefs, None)
 }
 
 /// The window over `source`, which may wrap `mailbox` to change how some calls answer.
 pub fn open_over(cx: &mut TestAppContext, source: Arc<dyn Mailbox>, mailbox: Arc<Sample>) -> Harness {
-    open_full(cx, source, mailbox, quick())
+    open_full(cx, source, mailbox, quick(), None)
 }
 
-fn open_full(cx: &mut TestAppContext, source: Arc<dyn Mailbox>, mailbox: Arc<Sample>, prefs: Prefs) -> Harness {
+/// The sample, noting which of the calls that read the store's accounts (`accounts`, `identities`) came while the
+/// window's own code ran on the UI thread, rather than from a task it started.
+pub struct Watched {
+    pub sample: Arc<Sample>,
+    /// Set while the test runs the window's code, before its tasks run.
+    on_ui: AtomicBool,
+    seen: Mutex<Vec<&'static str>>,
+}
+
+impl Watched {
+    fn note(&self, call: &'static str) {
+        if self.on_ui.load(Ordering::Acquire) {
+            self.seen.lock().expect("the lock").push(call);
+        }
+    }
+
+    /// The calls made on the UI thread so far.
+    pub fn on_ui(&self) -> Vec<&'static str> {
+        self.seen.lock().expect("the lock").clone()
+    }
+}
+
+impl Mailbox for Watched {
+    fn accounts(&self) -> Vec<String> {
+        self.note("accounts");
+        self.sample.accounts()
+    }
+    fn live(&self) -> bool {
+        self.sample.live()
+    }
+    fn folders(&self) -> Result<Vec<Folder>, Failure> {
+        self.sample.folders()
+    }
+    fn list(&self, place: &Place, limit: u32) -> Result<Listing, Failure> {
+        self.sample.list(place, limit)
+    }
+    fn body(&self, id: &str) -> Result<String, Failure> {
+        self.sample.body(id)
+    }
+    fn attachment(&self, id: &str) -> Result<Vec<u8>, Failure> {
+        self.sample.attachment(id)
+    }
+    fn act(&self, act: &Act, ids: &[String]) -> Result<Vec<String>, Failure> {
+        self.sample.act(act, ids)
+    }
+    fn send(&self, draft: &Draft) -> Result<(), Failure> {
+        self.sample.send(draft)
+    }
+    fn events(&self, from: NaiveDateTime, to: NaiveDateTime) -> Result<Vec<Event>, Failure> {
+        self.sample.events(from, to)
+    }
+    fn create_event(&self, event: &NewEvent) -> Result<String, Failure> {
+        self.sample.create_event(event)
+    }
+    fn delete_event(&self, id: &str) -> Result<(), Failure> {
+        self.sample.delete_event(id)
+    }
+    fn folder_new(&self, parent: Option<&str>, name: &str) -> Result<String, Failure> {
+        self.sample.folder_new(parent, name)
+    }
+    fn folder_rename(&self, id: &str, name: &str) -> Result<(), Failure> {
+        self.sample.folder_rename(id, name)
+    }
+    fn folder_delete(&self, id: &str) -> Result<(), Failure> {
+        self.sample.folder_delete(id)
+    }
+    fn identities(&self) -> Vec<Identity> {
+        self.note("identities");
+        self.sample.identities()
+    }
+}
+
+/// The window over the sample with `identities`, watched for reads of the accounts on the UI thread.
+pub fn open_watched(cx: &mut TestAppContext, identities: Vec<Identity>) -> (Harness, Arc<Watched>) {
+    let sample = Arc::new(Sample::new(today()));
+    sample.set_identities(identities);
+    let watched = Arc::new(Watched {
+        sample: sample.clone(),
+        on_ui: AtomicBool::new(false),
+        seen: Mutex::new(Vec::new()),
+    });
+    let app = open_full(cx, watched.clone(), sample, quick(), Some(&watched.on_ui));
+    (app, watched)
+}
+
+/// `ui`, when given, is set while the window is built, before the tasks it starts run.
+fn open_full(
+    cx: &mut TestAppContext,
+    source: Arc<dyn Mailbox>,
+    mailbox: Arc<Sample>,
+    prefs: Prefs,
+    ui: Option<&AtomicBool>,
+) -> Harness {
     cx.update(|cx| {
         gpui_kit::init(cx);
         pmail_app::bind_keys(cx);
     });
     let accounts = Arc::new(FakeAccounts {
-        saved: Mutex::new(None),
-        opens: Arc::new(Sample::new(today())),
-        google: Mutex::new(None),
-        begun: Mutex::new(None),
-        waiting: Arc::new(Mutex::new(None)),
+        prefs: Mutex::new(prefs),
+        ..FakeAccounts::default()
     });
+    let books = Arc::new(Profile::over(Arc::new(
+        pmail_store::Store::in_memory().expect("an in-memory profile"),
+    )));
     let setup = Setup {
         source,
         accounts: accounts.clone(),
-        prefs,
-        prefs_path: None,
+        books,
         // Each test runs in a process of its own, so its files do not meet another test's.
         files: std::env::temp_dir().join(format!("pmail-test-{}", std::process::id())),
         today: today(),
     };
     let mut view = None;
-    let handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+    ui.inspect(|ui| ui.store(true, Ordering::Release));
+    let handle = cx.open_window(size(px(1344.), px(820.)), |window, cx| {
         let mail = cx.new(|cx| MailWindow::new(setup, window, cx));
         window.focus(&mail.focus_handle(cx), cx);
         view = Some(mail.clone());
         Root::new(mail, window, cx)
     });
+    ui.inspect(|ui| ui.store(false, Ordering::Release));
     cx.run_until_parked();
     Harness {
         handle,
@@ -178,6 +367,21 @@ impl Harness {
             .expect("the window is open");
         cx.run_until_parked();
         out
+    }
+
+    /// As [`Harness::act`], with `watched` told the UI thread is busy while `act` runs, before its tasks do.
+    pub fn act_watched<R>(
+        &self,
+        cx: &mut TestAppContext,
+        watched: &Watched,
+        act: impl FnOnce(&mut Window, &mut App) -> R,
+    ) -> R {
+        self.act(cx, |window, cx| {
+            watched.on_ui.store(true, Ordering::Release);
+            let out = act(window, cx);
+            watched.on_ui.store(false, Ordering::Release);
+            out
+        })
     }
 
     pub fn click(&self, cx: &mut TestAppContext, id: &str) {
@@ -241,12 +445,16 @@ impl Harness {
             .messages
     }
 
-    /// Google answers the sign-in under way: the account `address` is kept and the save's mailbox opens.
+    /// Google answers the sign-in under way: the account `address` is kept.
     pub fn finish_google(&self, cx: &mut TestAppContext, address: &str) {
-        *self.accounts.google.lock().expect("the lock") = Some(address.to_owned());
+        let id = self.accounts.keep(&NewAccount {
+            name: address.to_owned(),
+            full_name: String::new(),
+            email: address.to_owned(),
+            server: AccountServer::Google,
+        });
         let done = self.accounts.waiting.lock().expect("the lock").take();
-        let opens: Arc<dyn Mailbox> = self.accounts.opens.clone();
-        let _ = done.expect("a sign-in under way").send(Ok(opens));
+        let _ = done.expect("a sign-in under way").send(Ok(id));
         cx.run_until_parked();
     }
 

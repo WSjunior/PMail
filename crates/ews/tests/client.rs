@@ -1,42 +1,8 @@
-//! What the client checks before it reaches the server: the verbs it takes, a draft's recipients and a folder's
-//! name.
+//! What the client checks before it reaches the server: a draft's recipients and a folder's name.
 
 use pmail_ews::Error;
-use pmail_ews::client::{self, Action, Draft};
+use pmail_ews::client::{self, Draft};
 use pmail_ews::soap::Respond;
-
-#[test]
-fn every_verb_the_command_takes_is_an_action() {
-    let verbs = [
-        "read", "unread", "flag", "unflag", "delete", "archive", "trash", "inbox", "sent",
-    ];
-    let actions = [
-        Action::Read,
-        Action::Unread,
-        Action::Flag,
-        Action::Unflag,
-        Action::Delete,
-        Action::Archive,
-        Action::Trash,
-        Action::Inbox,
-        Action::Sent,
-    ];
-    for (verb, action) in verbs.iter().zip(actions) {
-        assert_eq!(verb.parse::<Action>().unwrap(), action);
-    }
-    assert_eq!(
-        "move:F-acoes".parse::<Action>().unwrap(),
-        Action::Move("F-acoes".into())
-    );
-}
-
-#[test]
-fn an_unknown_verb_or_a_move_without_a_folder_is_refused() {
-    for verb in ["mark", "move:", ""] {
-        let error = verb.parse::<Action>().unwrap_err();
-        assert!(matches!(error, Error::Config(ref m) if m == &format!("ação desconhecida: {verb}")));
-    }
-}
 
 #[test]
 fn a_draft_needs_a_recipient() {

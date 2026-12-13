@@ -351,7 +351,7 @@ impl MailWindow {
         let (name, tint, ink) = match id.as_str() {
             "notifications" => ("bell", 0xe0edff, 0x1d4ed8),
             "newsletters" => ("news", 0xfff4e5, 0xd97706),
-            _ => ("folder", 0xeef2f7, 0x475569),
+            _ => ("folder", 0xeef2f7, look::LABEL),
         };
         let unread = bundle.messages.iter().any(|m| m.unread);
         let toggle = id.clone();

@@ -1,9 +1,12 @@
 //! The app's colours and fonts, and how a sender looks: initials over a tint their address picks.
 
+use gpui_kit::base::ObservedElement;
+use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    BoxShadow, Div, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Rgba, SharedString,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, hsla, linear_color_stop, linear_gradient,
-    point, px, rgb, rgba,
+    BoxShadow, Div, Entity, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Rgba,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled, TestSupportExt as _, div, hsla, linear_color_stop,
+    linear_gradient, point, px, rgb, rgba,
 };
 
 use crate::icons::icon;
@@ -29,6 +32,8 @@ pub const MUTED: u32 = 0x7c8798;
 pub const INK: u32 = 0x141b2b;
 /// The action icons' stroke.
 pub const SLATE: u32 = 0x334155;
+/// A form's labels and quiet text beside the ink: a contact's details, a note that is waiting, a folder's icon.
+pub const LABEL: u32 = 0x475569;
 
 /// Top and bottom of an avatar's gradient.
 const TINTS: [(u32, u32); 8] = [
@@ -154,6 +159,103 @@ pub fn heading(title: &'static str) -> Div {
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(MUTED))
         .child(title)
+}
+
+/// A section's heading in a [`glass_panel`]: Contas, Pastas, Configurações.
+#[must_use]
+pub fn panel_heading(title: &'static str) -> Div {
+    heading(title).px(px(10.)).pt(px(14.)).pb(px(6.))
+}
+
+/// The raised glass a side panel sits in, `width` wide: the mail sidebar, the settings' tree, the address books.
+#[must_use]
+pub fn glass_panel(width: f32) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .w(px(width))
+        .px(px(10.))
+        .py(px(14.))
+        .gap(px(2.))
+        .rounded(px(18.))
+        .bg(white(0.58))
+        .border_1()
+        .border_color(white(0.8))
+        .shadow(vec![shadow(8., 24., -10., 0x1e3c8247)])
+}
+
+/// A row of a [`glass_panel`]'s list, raised in white when it is the one picked: a mailbox, a settings page, a book.
+/// Its accessible name is its id until the caller gives it another.
+#[must_use]
+pub fn side_row(id: SharedString, active: bool) -> ObservedElement<Stateful<Div>> {
+    div()
+        .id(id.clone())
+        .test_support()
+        .aria_label(id)
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .px(px(10.))
+        .py(px(7.))
+        .rounded(px(10.))
+        .cursor_pointer()
+        .when(active, |row| {
+            row.bg(white(0.92))
+                .shadow(vec![shadow(1., 2., 0., 0x0000000d), shadow(6., 16., -8., 0x1e46a059)])
+        })
+        .when(!active, |row| row.hover(|row| row.bg(white(0.6))))
+}
+
+/// A [`side_row`]'s name, cut short when it does not fit and a little heavier on the picked row.
+#[must_use]
+pub fn row_label(label: &str, active: bool) -> Div {
+    div()
+        .min_w_0()
+        .truncate()
+        .text_size(px(13.5))
+        .font_weight(if active { FontWeight::MEDIUM } else { FontWeight::NORMAL })
+        .child(label.to_owned())
+}
+
+/// The column a form's labels stand in: how wide it is, and whether they keep to its start or, as in
+/// Thunderbird's account pages, to its end beside the field.
+#[derive(Debug, Clone, Copy)]
+pub enum Labels {
+    Start(f32),
+    End(f32),
+}
+
+/// A form's row: the label in its column, then the control. A `top` row is for a tall control, with the label at its
+/// top as in Thunderbird's signature row.
+#[must_use]
+pub fn form_row(label: &'static str, control: impl IntoElement, labels: Labels, top: bool) -> Div {
+    let (width, end) = match labels {
+        Labels::Start(width) => (width, false),
+        Labels::End(width) => (width, true),
+    };
+    div()
+        .flex()
+        .when(top, Styled::items_start)
+        .when(!top, Styled::items_center)
+        .gap(px(14.))
+        .child(
+            div()
+                .w(px(width))
+                .flex_none()
+                .when(top, |label| label.pt(px(8.)))
+                .text_size(px(13.))
+                .text_color(rgb(LABEL))
+                .when(end, |label| label.flex().justify_end())
+                .child(label),
+        )
+        .child(div().flex_1().min_w_0().child(control))
+}
+
+/// A one-line text field with its id.
+#[must_use]
+pub fn field(input: &Entity<InputState>, id: impl Into<SharedString>) -> Input {
+    Input::new(input).id(id.into())
 }
 
 /// A round avatar: the initials over the gradient the address picks.

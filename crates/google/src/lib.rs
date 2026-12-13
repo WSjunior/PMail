@@ -1,21 +1,16 @@
-//! A Google account: signed in once in the browser (OAuth with PKCE, the code handed back to a loopback address),
-//! then Gmail over IMAP and SMTP with XOAUTH2, and Google Calendar over its REST API.
+//! A Google account's sign-in and calendar: signed in once in the browser (OAuth with PKCE, the code handed back to
+//! a loopback address), its access tokens refreshed as they expire, and Google Calendar over its REST API.
 //!
-//! Gmail is reached as Thunderbird reaches it: IMAP for reading and organising, SMTP for sending (Gmail files what
-//! it sends in Sent by itself). A message is found again by its `Message-ID`, which Gmail keeps across labels, so an
-//! id survives archiving and moving.
+//! Gmail itself is reached by `pmail-imap` (IMAP and SMTP with XOAUTH2, on this crate's tokens), as Thunderbird
+//! reaches it, and the contacts by `pmail-carddav`.
 
 mod account;
 pub mod auth;
 pub mod calendar;
-pub mod gmail;
 mod http;
-pub mod mime;
 pub mod oauth;
-pub mod send;
-pub mod store;
 
-pub use account::{Google, SignIn};
+pub use account::SignIn;
 
 /// Why a call failed. Its text reaches the window as it is, so it never carries a token.
 #[derive(Debug, thiserror::Error)]
@@ -36,16 +31,10 @@ pub enum Error {
     Revoked,
     #[error("rede: {0}")]
     Http(String),
-    #[error("Gmail: {0}")]
-    Imap(String),
-    #[error("envio pelo Gmail: {0}")]
-    Smtp(String),
     #[error("Google Agenda: {0}")]
     Calendar(String),
-    #[error("chaveiro do sistema: {0}")]
-    Keyring(String),
     #[error("conta Google: {0}")]
     Config(String),
-    #[error("a mensagem não está mais no Gmail")]
+    #[error("o evento não está mais na Google Agenda")]
     NotFound,
 }

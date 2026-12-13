@@ -8,7 +8,6 @@ mod list;
 mod reader;
 mod sidebar;
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -26,11 +25,12 @@ use smallvec::smallvec;
 use crate::body;
 use crate::calendar::CalendarView;
 use crate::compose::{Compose, ComposeEvent};
+use crate::contacts::{ContactsEvent, ContactsView};
 use crate::inbox::Inbox;
 use crate::look;
 use crate::prefs::Prefs;
 use crate::settings::{Pane, SettingsEvent, SettingsView};
-use crate::source::{Accounts, Act, Draft, Folder, Mailbox, Place, Respond};
+use crate::source::{Accounts, Act, AddressBooks, Draft, Folder, Identity, Mailbox, Place, Respond};
 
 actions!(
     pmail,
@@ -55,26 +55,25 @@ actions!(
     ]
 );
 
-/// What the window opens with: where mail comes from, the account file behind the settings, and the settings.
+/// What the window opens with: where mail comes from, and the profile's accounts, settings and address books.
 pub struct Setup {
     pub source: Arc<dyn Mailbox>,
     pub accounts: Arc<dyn Accounts>,
-    pub prefs: Prefs,
-    /// Where changed settings are written; none keeps them for this run only.
-    pub prefs_path: Option<std::path::PathBuf>,
+    pub books: Arc<dyn AddressBooks>,
     /// Where an attachment is written for the system to open it.
     pub files: std::path::PathBuf,
     pub today: chrono::NaiveDate,
 }
 
+const RAIL: f32 = 64.;
 const SIDEBAR: f32 = 232.;
-/// The sample's account that stands for the person's own: the settings' identity names it.
-const SAMPLE_OWN: &str = "Trabalho";
 const LIST: f32 = 420.;
 /// The reader's side padding: the body is laid out in what is left.
 const READER_PAD: f32 = 46.;
 /// How many of a folder's newest messages the list asks for.
 const LIMIT: u32 = 50;
+/// How often the window looks whether the background sync changed what it shows.
+const WATCH: Duration = Duration::from_secs(2);
 /// How long a toast stays: news, and what went wrong.
 const TOAST: Duration = Duration::from_secs(4);
 const TOAST_PROBLEM: Duration = Duration::from_secs(8);
@@ -115,10 +114,16 @@ pub fn bind_keys(cx: &mut App) {
 pub struct MailWindow {
     source: Arc<dyn Mailbox>,
     accounts_file: Arc<dyn Accounts>,
+    books: Arc<dyn AddressBooks>,
     prefs: Prefs,
-    prefs_path: Option<std::path::PathBuf>,
     files: std::path::PathBuf,
     settings: Option<Entity<SettingsView>>,
+    /// The address books, made when Contatos first opens.
+    contacts: Option<Entity<ContactsView>>,
+    /// The first account's identity, for the rail's avatar.
+    me: Option<Identity>,
+    /// Accounts whose last sync failed, by name, with why.
+    problems: Vec<(String, String)>,
     /// The send question is open over the compose sheet.
     asking: bool,
     confirm_focus: FocusHandle,
@@ -139,8 +144,10 @@ pub struct MailWindow {
     /// The inbox's messages as last seen, for the sidebar's counts while another place is open.
     home: Vec<Message>,
     folders: Vec<Folder>,
-    /// Folders whose subfolders show.
+    /// Folders and accounts whose subfolders show.
     open_folders: Vec<String>,
+    /// Accounts already shown once: a new one starts open, as in Thunderbird, and stays as the user leaves it.
+    seen_accounts: Vec<String>,
     selected: Option<String>,
     loading: bool,
     /// The last thing the app has to say (sent, archived, an error), shown at the bottom.
@@ -153,12 +160,15 @@ pub struct MailWindow {
     awaiting: Option<u64>,
     /// A newer folder listing makes an older answer stale.
     folders_generation: u64,
+    /// A newer reading of the accounts makes an older answer stale.
+    accounts_generation: u64,
     search: Entity<InputState>,
     compose: Option<Entity<Compose>>,
     calendar: Entity<CalendarView>,
     focus: FocusHandle,
-    /// Bodies fetched, by message id, so a resize repaints without asking the server again.
-    pages: HashMap<String, String>,
+    /// The open message's body, by its id, so a resize repaints without reading it again; another message's
+    /// replaces it, since bodies are kept in the store.
+    page: Option<(String, String)>,
     body: Option<PaintedBody>,
     painting: Option<BodyKey>,
     /// The body that would not load or paint: not asked for again until the message, width or scale changes.
@@ -168,8 +178,10 @@ pub struct MailWindow {
     /// A newer list request makes an older answer stale.
     generation: u64,
     subscriptions: Vec<Subscription>,
-    /// Lists the open place again every [`POLL`], while the window lives.
-    poll: Option<Task<()>>,
+    /// Reads the open place and the folders again when the store changed, while the window lives.
+    watch: Option<Task<()>>,
+    /// The store's change count the window last read.
+    seen: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -198,11 +210,11 @@ impl MailWindow {
         let Setup {
             source,
             accounts: accounts_file,
-            prefs,
-            prefs_path,
+            books,
             files,
             today,
         } = setup;
+        let prefs = accounts_file.prefs();
         let folder_name = cx.new(|cx| InputState::new(window, cx).placeholder("Nome da pasta"));
         let naming = cx.subscribe(&folder_name, |this: &mut Self, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
@@ -219,13 +231,16 @@ impl MailWindow {
         let calendar = cx.new(|cx| CalendarView::new(source.clone(), today, window, cx));
         let live = source.live();
         let mut this = Self {
-            accounts: source.accounts(),
+            accounts: Vec::new(),
             source,
             accounts_file,
+            books,
             prefs,
-            prefs_path,
             files,
             settings: None,
+            contacts: None,
+            me: None,
+            problems: Vec::new(),
             asking: false,
             confirm_focus: cx.focus_handle(),
             read_timer: None,
@@ -239,6 +254,7 @@ impl MailWindow {
             home: Vec::new(),
             folders: Vec::new(),
             open_folders: Vec::new(),
+            seen_accounts: Vec::new(),
             selected: None,
             loading: true,
             toast: None,
@@ -246,58 +262,99 @@ impl MailWindow {
             awaiting: None,
             toast_seq: 0,
             folders_generation: 0,
+            accounts_generation: 0,
             search,
             compose: None,
             calendar,
             focus: cx.focus_handle(),
-            pages: HashMap::new(),
+            page: None,
             body: None,
             painting: None,
             failed: None,
             sending: false,
             generation: 0,
             subscriptions: vec![searching, naming],
-            poll: None,
+            watch: None,
+            seen: 0,
         };
+        this.seen = this.source.version();
+        this.load_accounts(true, window, cx);
         this.reload(cx);
         this.load_folders(cx);
-        this.schedule_poll(cx);
+        this.watch(cx);
         this
     }
 
-    /// Thunderbird's "check for new messages every N minutes", for a real account; a new interval takes at once.
-    fn schedule_poll(&mut self, cx: &mut Context<Self>) {
-        self.poll = None;
-        if !self.source.live() || !self.prefs.check_on {
+    /// Reads the accounts and the identities off the UI thread, then shows them: the sidebar's accounts and the
+    /// identity by the avatar. On the `first` reading, a profile with no account opens Account Setup, as
+    /// Thunderbird's first run does.
+    fn load_accounts(&mut self, first: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.accounts_generation += 1;
+        let mark = self.accounts_generation;
+        let source = self.source.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let (accounts, identities) = cx
+                .background_spawn(async move { (source.accounts(), source.identities()) })
+                .await;
+            this.update_in(cx, |this, window, cx| {
+                if this.accounts_generation != mark {
+                    return;
+                }
+                this.accounts = accounts;
+                this.me = identities.into_iter().next();
+                if let Place::Account(name) = &this.inbox.place
+                    && !this.accounts.contains(name)
+                {
+                    this.go(Place::Inbox, cx);
+                }
+                if first && this.source.live() && this.accounts.is_empty() {
+                    this.open_settings(Pane::AddAccount, window, cx);
+                }
+                cx.notify();
+            })
+        })
+        .detach();
+    }
+
+    /// Follows the background sync: when the store changed since the window last read it, the open place, the
+    /// folders and the accounts are read again. The checking itself is the engine's, at each account's interval.
+    /// The store is read off the UI thread; only the answers are applied on it.
+    fn watch(&mut self, cx: &mut Context<Self>) {
+        if !self.source.live() {
             return;
         }
-        let every = Duration::from_secs(u64::from(self.prefs.minutes.max(1)) * 60);
-        self.poll = Some(cx.spawn(async move |this, cx| {
+        self.watch = Some(cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(every).await;
-                if this.update(cx, Self::reload).is_err() {
+                cx.background_executor().timer(WATCH).await;
+                let Ok((source, seen)) = this.read_with(cx, |this, _| (this.source.clone(), this.seen)) else {
+                    break;
+                };
+                let (now, accounts, problems) = cx
+                    .background_spawn(async move {
+                        let now = source.version();
+                        let accounts = (now != seen).then(|| source.accounts());
+                        (now, accounts, source.problems())
+                    })
+                    .await;
+                let changed = this.update(cx, |this, cx| {
+                    if let Some(accounts) = accounts
+                        && now != this.seen
+                    {
+                        this.seen = now;
+                        this.accounts = accounts;
+                        this.reload(cx);
+                        this.load_folders(cx);
+                    }
+                    if problems != this.problems {
+                        this.problems = problems;
+                        cx.notify();
+                    }
+                });
+                if changed.is_err() {
                     break;
                 }
             }
         }));
-    }
-
-    /// The account's name as Thunderbird gives it: the one set, else its address, else the server's user. The name
-    /// set in the settings is the first account's, the one its pages edit.
-    pub(crate) fn account_label(&self, name: &str) -> String {
-        let own = if self.source.live() {
-            self.accounts.first().map_or("", String::as_str)
-        } else {
-            SAMPLE_OWN
-        };
-        let mine = name == own;
-        let set = [self.prefs.name.trim(), self.prefs.email.trim()]
-            .into_iter()
-            .find(|s| !s.is_empty());
-        match set {
-            Some(label) if mine => label.to_owned(),
-            _ => name.to_owned(),
-        }
     }
 
     /// The settings as they stand.
@@ -308,24 +365,14 @@ impl MailWindow {
 
     /// Opens the settings on `pane`.
     pub(crate) fn open_settings(&mut self, pane: Pane, window: &mut Window, cx: &mut Context<Self>) {
-        // The sample's own account is Trabalho; a real one has the account it signed in to.
-        let own = if self.source.live() {
-            self.accounts.first().map_or("", String::as_str)
-        } else {
-            SAMPLE_OWN
-        };
-        let account = self.account_label(own);
-        let (prefs, file) = (self.prefs.clone(), self.accounts_file.clone());
-        let view = cx.new(|cx| SettingsView::new(pane, prefs, account, file, window, cx));
+        let accounts = self.accounts_file.clone();
+        let view = cx.new(|cx| SettingsView::new(pane, accounts, window, cx));
         let events = cx.subscribe_in(
             &view,
             window,
             |this, _, event: &SettingsEvent, window, cx| match event {
                 SettingsEvent::Changed(prefs) => this.apply(prefs.clone(), cx),
-                SettingsEvent::Saved(mailbox) => {
-                    this.switch(mailbox.clone(), cx);
-                    this.say("Conta salva", cx);
-                }
+                SettingsEvent::Accounts => this.accounts_changed(window, cx),
                 SettingsEvent::Close => {
                     this.settings = None;
                     this.focus.focus(window, cx);
@@ -340,49 +387,46 @@ impl MailWindow {
         cx.notify();
     }
 
-    /// Takes changed settings: keeps them, and restarts what depends on them.
+    /// Takes changed settings and keeps them in the profile.
     fn apply(&mut self, prefs: Prefs, cx: &mut Context<Self>) {
-        let polling = (prefs.check_on, prefs.minutes) != (self.prefs.check_on, self.prefs.minutes);
         self.prefs = prefs;
-        if let Some(path) = &self.prefs_path
-            && let Err(error) = self.prefs.save(path)
-        {
+        if let Err(error) = self.accounts_file.save_prefs(&self.prefs) {
             self.say(format!("Não consegui guardar as configurações: {error}"), cx);
-        }
-        if polling {
-            self.schedule_poll(cx);
         }
         cx.notify();
     }
 
-    /// Reads mail from another account: the one the server settings just saved.
-    fn switch(&mut self, source: Arc<dyn Mailbox>, cx: &mut Context<Self>) {
-        self.accounts = source.accounts();
-        self.inbox = Inbox::new(if source.live() {
-            Vec::new()
-        } else {
-            crate::sample::groups()
-        });
-        self.source = source;
-        self.calendar
-            .update(cx, |calendar, cx| calendar.set_source(self.source.clone(), cx));
-        self.home.clear();
-        self.folders.clear();
-        self.open_folders.clear();
-        self.folder_menu = None;
-        self.folder_asking = false;
-        self.folder_edit = None;
-        self.moving = false;
-        self.read_timer = None;
-        self.undo = None;
-        self.selected = None;
-        self.body = None;
-        self.pages.clear();
-        self.loading = true;
+    /// An account was added, changed or removed: the sidebar and the list read the accounts again.
+    fn accounts_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.load_accounts(false, window, cx);
         self.reload(cx);
         self.load_folders(cx);
-        self.schedule_poll(cx);
+        self.calendar.update(cx, CalendarView::reload);
         cx.notify();
+    }
+
+    /// Shows the address books, made on first use.
+    pub(crate) fn open_contacts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.contacts.is_none() {
+            let books = self.books.clone();
+            let view = cx.new(|cx| ContactsView::new(books, window, cx));
+            let events = cx.subscribe_in(
+                &view,
+                window,
+                |this, _, event: &ContactsEvent, window, cx| match event {
+                    ContactsEvent::Write(line) => {
+                        let draft = Draft {
+                            to: line.clone(),
+                            ..Draft::default()
+                        };
+                        this.compose_draft(draft, None, window, cx);
+                    }
+                },
+            );
+            self.subscriptions.push(events);
+            self.contacts = Some(view);
+        }
+        self.go(Place::Contacts, cx);
     }
 
     /// Shows `text` in the toast for a while: a few seconds for news, longer for what went wrong.
@@ -443,7 +487,7 @@ impl MailWindow {
 
     /// Asks the source for the place's messages again.
     fn reload(&mut self, cx: &mut Context<Self>) {
-        if self.inbox.place == Place::Calendar {
+        if matches!(self.inbox.place, Place::Calendar | Place::Contacts) {
             return;
         }
         self.generation += 1;
@@ -489,6 +533,12 @@ impl MailWindow {
                 if let Ok(folders) = folders {
                     // A folder that went away (deleted, or under a deleted one) sends the list back to the inbox.
                     let gone = matches!(&this.inbox.place, Place::Folder(id) if !folders.iter().any(|f| &f.id == id));
+                    for account in folders.iter().filter(|f| f.account) {
+                        if !this.seen_accounts.contains(&account.id) {
+                            this.seen_accounts.push(account.id.clone());
+                            this.open_folders.push(account.id.clone());
+                        }
+                    }
                     this.folders = folders;
                     if gone {
                         this.go(Place::Inbox, cx);
@@ -504,6 +554,7 @@ impl MailWindow {
         if self.inbox.place == place {
             return;
         }
+        self.moving = false;
         self.inbox.place = place;
         self.inbox.messages.clear();
         self.selected = None;
@@ -660,6 +711,8 @@ impl MailWindow {
                             && this.toast_seq == seq
                             && this.toast.is_some()
                             && !now.is_empty()
+                            // An empty id is a message deleted for good: an account set to delete at once.
+                            && now.iter().all(|id| !id.is_empty())
                         {
                             this.undo = Some((back, now));
                             this.hide_toast_in(TOAST, cx);
@@ -702,9 +755,10 @@ impl MailWindow {
         );
     }
 
-    /// Deletes the open message: to the Trash, or at once when the settings say "Remover imediatamente".
+    /// Deletes the open message: to the Trash, or at once in the Trash. An account set to "Remover imediatamente"
+    /// deletes at once from anywhere: the mailbox turns its Trash into a Delete.
     fn trash(&mut self, cx: &mut Context<Self>) {
-        let now = self.prefs.delete_now || self.inbox.place == Place::Trash;
+        let now = self.inbox.place == Place::Trash;
         self.act_on_open(|_, _| if now { Act::Delete } else { Act::Trash }, cx);
     }
 
@@ -744,23 +798,72 @@ impl MailWindow {
 
     /// Opens the compose sheet, blank or answering the open message.
     fn compose(&mut self, respond: Option<Respond>, window: &mut Window, cx: &mut Context<Self>) {
+        self.compose_typed(respond, None, window, cx);
+    }
+
+    /// Opens the compose sheet answering the open message with a quick reply's words already typed.
+    pub(crate) fn quick_reply(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.compose_typed(Some(Respond::Reply), Some(text), window, cx);
+    }
+
+    fn compose_typed(
+        &mut self,
+        respond: Option<Respond>,
+        typed: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let live = self.source.live();
-        let mut draft = match (respond, self.open_message()) {
-            (Some(respond), Some(m)) => answer(m, respond, live),
-            _ => Draft::default(),
-        };
-        // The signature goes under what the person writes, above a forwarded message, as Thunderbird puts it.
-        let signed = match respond {
-            None => true,
-            Some(Respond::Reply | Respond::ReplyAll) => self.prefs.sign_replies,
-            Some(Respond::Forward) => self.prefs.sign_forwards,
-        };
-        if signed {
-            draft.body.insert_str(0, &self.prefs.signature_block());
-        }
-        let from = from_line(&self.prefs);
+        let answered = respond.and_then(|r| self.open_message().map(|m| (r, m)));
+        let draft = answered.map_or_else(Draft::default, |(respond, m)| answer(m, respond, live));
+        let account = answered.map(|(_, m)| m.account.clone());
+        self.open_compose(draft, account, typed, window, cx);
+    }
+
+    /// Opens the compose sheet on `draft`; a reply goes from the account the message came to (`account`), anything
+    /// else from the first.
+    fn compose_draft(&mut self, draft: Draft, account: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_compose(draft, account, None, window, cx);
+    }
+
+    /// Opens the compose sheet on `draft`, with `typed` as its text when given, once the identities are read off the
+    /// UI thread.
+    fn open_compose(
+        &mut self,
+        draft: Draft,
+        account: Option<String>,
+        typed: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let source = self.source.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let identities = cx.background_spawn(async move { source.identities() }).await;
+            this.update_in(cx, |this, window, cx| {
+                this.show_compose(draft, account, identities, window, cx);
+                if let (Some(text), Some(sheet)) = (typed, this.compose.clone()) {
+                    sheet.update(cx, |sheet, cx| sheet.set_body(&text, window, cx));
+                }
+            })
+        })
+        .detach();
+    }
+
+    fn show_compose(
+        &mut self,
+        draft: Draft,
+        account: Option<String>,
+        identities: Vec<Identity>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let respond = draft.answers.as_ref().map(|(_, how)| *how);
+        let chosen = account
+            .and_then(|account| identities.iter().position(|i| i.account == account))
+            .unwrap_or(0);
         let confirm = self.prefs.confirm_send;
-        let sheet = cx.new(|cx| Compose::new(draft, from, confirm, window, cx));
+        let source = self.source.clone();
+        let sheet = cx.new(|cx| Compose::new(draft, respond, identities, chosen, source, confirm, window, cx));
         let events = cx.subscribe_in(
             &sheet,
             window,
@@ -967,7 +1070,7 @@ impl MailWindow {
     )]
     fn paint_body(&mut self, window: &Window, cx: &mut Context<Self>) {
         let Some(message) = self.open_message() else { return };
-        let width = (f32::from(window.viewport_size().width) - SIDEBAR - 20. - LIST - 2. * READER_PAD).max(240.);
+        let width = (f32::from(window.viewport_size().width) - RAIL - SIDEBAR - 10. - LIST - 2. * READER_PAD).max(240.);
         let key = BodyKey {
             id: message.id.clone(),
             width: width as u32,
@@ -980,7 +1083,12 @@ impl MailWindow {
             return;
         }
         self.painting = Some(key.clone());
-        let (source, page) = (self.source.clone(), self.pages.get(&key.id).cloned());
+        let page = self
+            .page
+            .as_ref()
+            .filter(|(id, _)| *id == key.id)
+            .map(|(_, html)| html.clone());
+        let source = self.source.clone();
         cx.spawn(async move |this, cx| {
             let job = key.clone();
             #[expect(clippy::cast_precision_loss, reason = "a pane's width fits an f32")]
@@ -1001,7 +1109,7 @@ impl MailWindow {
                 this.painting = None;
                 match painted {
                     Ok((html, painted)) => {
-                        this.pages.insert(key.id.clone(), html);
+                        this.page = Some((key.id.clone(), html));
                         this.body = PaintedBody::new(key.clone(), painted);
                         if this.body.is_none() {
                             this.failed = Some(key);
@@ -1047,16 +1155,6 @@ fn file_name(name: &str) -> String {
         "anexo".to_owned()
     } else {
         name.to_owned()
-    }
-}
-
-/// Who a message goes out as: "Name <address>", the address alone, or nothing when the identity is empty.
-fn from_line(prefs: &Prefs) -> String {
-    let (name, email) = (prefs.full_name.trim(), prefs.email.trim());
-    match (name.is_empty(), email.is_empty()) {
-        (_, true) => String::new(),
-        (true, false) => email.to_owned(),
-        (false, false) => format!("{name} <{email}>"),
     }
 }
 
@@ -1106,7 +1204,9 @@ impl Focusable for MailWindow {
 impl Render for MailWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let calendar = self.inbox.place == Place::Calendar;
-        if !calendar {
+        let contacts = self.inbox.place == Place::Contacts;
+        let mail = !calendar && !contacts;
+        if mail {
             self.paint_body(window, cx);
         }
         div()
@@ -1145,9 +1245,14 @@ impl Render for MailWindow {
                 linear_color_stop(rgb(0xd5e3fd), 0.),
                 linear_color_stop(rgb(0xeaf1fb), 0.55),
             ))
-            .child(self.sidebar(cx))
+            .child(self.rail(cx))
             .when(calendar, |root| root.child(self.calendar.clone()))
-            .when(!calendar, |root| root.child(self.list(cx)).child(self.reader(cx)))
+            .when(contacts, |root| {
+                root.when_some(self.contacts.clone(), gpui_kit::ParentElement::child)
+            })
+            .when(mail, |root| {
+                root.child(self.sidebar(cx)).child(self.list(cx)).child(self.reader(cx))
+            })
             .when_some(self.compose.clone(), |root, sheet| {
                 root.child(div().absolute().right(px(24.)).bottom(px(24.)).child(sheet))
             })

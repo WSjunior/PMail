@@ -1,7 +1,6 @@
-//! The TLS every connection of the account shares: rustls with *ring* over the web's roots, for IMAP, the token
-//! endpoint and the Calendar API alike.
+//! The HTTPS client the token endpoint and the Calendar API share: rustls with *ring* over the web's roots.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use ureq::Agent;
@@ -14,23 +13,6 @@ use crate::Error;
 #[expect(deprecated, reason = "the only provider that builds without a C toolchain")]
 fn ring() -> rustls::crypto::CryptoProvider {
     rustls::crypto::ring::default_provider()
-}
-
-/// The client side of a TLS connection to a Google server, built once.
-pub(crate) fn tls() -> Result<Arc<rustls::ClientConfig>, Error> {
-    static CONFIG: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
-    if let Some(config) = CONFIG.get() {
-        return Ok(config.clone());
-    }
-    let roots = rustls::RootCertStore {
-        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
-    };
-    let config = rustls::ClientConfig::builder_with_provider(Arc::new(ring()))
-        .with_safe_default_protocol_versions()
-        .map_err(|e| Error::Http(e.to_string()))?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    Ok(CONFIG.get_or_init(|| Arc::new(config)).clone())
 }
 
 /// An HTTPS client that hands every status back, so Google's error bodies are read rather than lost.

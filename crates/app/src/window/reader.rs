@@ -374,11 +374,7 @@ impl MailWindow {
                                 .cursor_pointer()
                                 .hover(|b| b.border_color(rgba(0x2f6bff73)))
                                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                    this.compose(Some(Respond::Reply), window, cx);
-                                    if let Some(sheet) = &this.compose {
-                                        let text = text.clone();
-                                        sheet.update(cx, |sheet, cx| sheet.set_body(&text, window, cx));
-                                    }
+                                    this.quick_reply(text.clone(), window, cx);
                                 }))
                                 .child(reply.clone())
                         })),

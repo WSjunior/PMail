@@ -1,15 +1,18 @@
-//! What PMail's EWS helper does, as a library its tests reach: the account file, the SOAP it sends and reads, the
-//! NTLM-authenticated transport, and the [`client::Client`] the app reaches a mailbox through.
+//! Exchange over EWS: the account file older versions kept, the SOAP sent and read, the NTLM-authenticated
+//! transport, and the [`client::Client`] the app reaches a mailbox through.
 
 pub mod client;
 pub mod config;
+pub mod contacts;
 pub mod folders;
 pub use pmail_core::html;
 pub mod mail;
+pub mod open;
 pub mod soap;
+pub mod sync;
 pub mod transport;
 
-/// Why a command failed. Its text reaches the app, so it never carries a credential.
+/// Why a call failed. Its text reaches the app, so it never carries a credential.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// No account file: the app shows its sample inbox.
@@ -25,10 +28,13 @@ pub enum Error {
     Server(String),
     #[error("resposta inesperada do Exchange: {0}")]
     Xml(String),
+    /// The sync state a folder resumed from is no longer valid: sync it again from the start.
+    #[error("o Exchange não aceitou o ponto de sincronização; a pasta será lida de novo")]
+    SyncState,
 }
 
 impl Error {
-    /// The `kind` the JSON reply carries, so the app tells a missing account from a failing one.
+    /// A short name for the kind of failure, for logs, so a missing account is told from a failing one.
     #[must_use]
     pub const fn kind(&self) -> &'static str {
         match self {
@@ -38,6 +44,7 @@ impl Error {
             Self::Auth => "auth",
             Self::Server(_) => "server",
             Self::Xml(_) => "reply",
+            Self::SyncState => "sync-state",
         }
     }
 }

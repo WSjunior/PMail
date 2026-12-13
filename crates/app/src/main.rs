@@ -5,24 +5,38 @@ use std::sync::Arc;
 
 use gpui_kit::component::Theme;
 use gpui_kit::{AppContext as _, Bounds, Focusable as _, WindowBounds, WindowOptions, px, size};
-use pmail_app::accounts::{self, LocalAccounts};
-use pmail_app::prefs::{self, Prefs};
+use pmail_app::accounts::Profile;
 use pmail_app::source::{Mailbox, Sample};
 use pmail_app::{MailWindow, Setup, bind_keys, icons, look};
 
 fn main() {
     let today = chrono::Local::now().date_naive();
-    // The accounts kept (Exchange and Google), else the sample inbox: none is the normal first run. `--sample` opens
-    // the sample even with accounts, to try the app without touching the mailboxes.
+    // The profile in its folder; one that does not open runs on an empty one in memory, and says why.
     let sample = std::env::args().any(|arg| arg == "--sample");
+    let profile = if sample {
+        None
+    } else {
+        Profile::open()
+            .map_err(|error| eprintln!("pmail: o perfil não abriu ({error}); nada será guardado"))
+            .ok()
+    };
+    // `--sample` opens the sample mailbox over an empty profile, to try the app without touching the accounts.
+    let profile = match profile {
+        Some(profile) => profile,
+        None => match pmail_store::Store::in_memory() {
+            Ok(store) => Profile::over(Arc::new(store)),
+            Err(error) => {
+                eprintln!("pmail: nem um perfil em memória abriu ({error})");
+                return;
+            }
+        },
+    };
+    let profile = Arc::new(profile);
     let source: Arc<dyn Mailbox> = if sample {
         Arc::new(Sample::new(today))
     } else {
-        accounts::open(today)
+        profile.mailbox()
     };
-    // The settings file is Thunderbird's prefs for this app; a missing or broken one opens with the defaults.
-    let prefs_path = prefs::path();
-    let prefs = prefs_path.as_deref().map_or_else(Prefs::default, Prefs::load);
     gpui_kit::application().with_assets(icons::Assets).run(move |cx| {
         gpui_kit::init(cx);
         bind_keys(cx);
@@ -51,9 +65,8 @@ fn main() {
         let opening = gpui_kit::open_window(options, cx, move |window, cx| {
             let setup = Setup {
                 source,
-                accounts: Arc::new(LocalAccounts { today }),
-                prefs,
-                prefs_path,
+                accounts: profile.clone(),
+                books: profile,
                 files: files_folder(),
                 today,
             };

@@ -1,27 +1,33 @@
 //! An Exchange mailbox as the app reaches it: each call posts its EWS requests through one signed-in
-//! [`Session`] and answers typed values. The `pmail-ews` command prints the same values as JSON.
+//! [`Session`] and answers typed values.
 
-use std::str::FromStr;
+use std::collections::HashMap;
+use std::sync::{Mutex, PoisonError};
 
 use chrono::{DateTime, Utc};
-use serde::Serialize;
+use pmail_core::sync::{Batch, RemoteFolder, Role};
+use pmail_core::{ContactBatch, ContactChange};
 
-use crate::mail::{Mail, addresses};
+use crate::mail::addresses;
+pub use crate::open::Opened;
 use crate::soap::{self, Change, Event, NewEvent, Outgoing, Place, Reference, Respond};
-use crate::transport::Session;
-use crate::{Error, config, folders, html};
+use crate::transport::{Session, Transport};
+use crate::{Error, config, contacts, folders, html, open, sync};
 
 /// The folder Outlook archives to, a top folder beside the inbox rather than one Exchange names.
 const ARCHIVE: &str = "Archive";
 
-/// A folder's newest messages, and whether older ones are left.
-#[derive(Debug, Clone, Default, Serialize)]
-pub struct Listing {
-    pub messages: Vec<Mail>,
-    pub more: bool,
-}
+/// The folders Exchange names that a sync looks for, with their roles; the Outbox, with none, is left out.
+const KNOWN: [(&str, Option<Role>); 6] = [
+    ("inbox", Some(Role::Inbox)),
+    ("sentitems", Some(Role::Sent)),
+    ("drafts", Some(Role::Drafts)),
+    ("deleteditems", Some(Role::Trash)),
+    ("junkemail", Some(Role::Junk)),
+    ("outbox", None),
+];
 
-/// What can be done to messages: the verbs `pmail-ews act` takes.
+/// What [`Client::act`] does to messages.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     Read,
@@ -42,29 +48,6 @@ pub enum Action {
     Move(String),
 }
 
-impl FromStr for Action {
-    type Err = Error;
-
-    /// `read`, `unread`, `flag`, `unflag`, `delete`, `archive`, `trash`, `inbox`, `sent` or `move:` and a folder id.
-    fn from_str(verb: &str) -> Result<Self, Error> {
-        Ok(match verb {
-            "read" => Self::Read,
-            "unread" => Self::Unread,
-            "flag" => Self::Flag,
-            "unflag" => Self::Unflag,
-            "delete" => Self::Delete,
-            "archive" => Self::Archive,
-            "trash" => Self::Trash,
-            "inbox" => Self::Inbox,
-            "sent" => Self::Sent,
-            _ => match verb.strip_prefix("move:") {
-                Some(id) if !id.is_empty() => Self::Move(id.to_owned()),
-                _ => return Err(Error::Config(format!("ação desconhecida: {verb}"))),
-            },
-        })
-    }
-}
-
 /// A message to send, as the compose window holds it.
 #[derive(Debug, Clone, Default)]
 pub struct Draft {
@@ -74,6 +57,8 @@ pub struct Draft {
     pub subject: String,
     /// The body as the compose editor writes it.
     pub html: String,
+    /// The identity's "Responder para" line, as `to`; empty for none.
+    pub reply_to: String,
     /// The message this one replies to or forwards, by id.
     pub reply: Option<(String, Respond)>,
 }
@@ -91,25 +76,36 @@ impl Draft {
     }
 }
 
+/// The folders a mailbox names, which do not change between syncs: the ids of the ones with a role, and of the ones
+/// a sync leaves out (the Outbox).
+#[derive(Debug, Clone)]
+struct Named {
+    roles: Vec<(String, Role)>,
+    hidden: Vec<String>,
+    /// The Archive Exchange names, when the server has one.
+    archive: Option<String>,
+}
+
 /// An Exchange account, signed in afresh on each request.
 pub struct Client {
-    session: Session,
+    transport: Box<dyn Transport>,
+    /// What [`Client::remote_folders`] asked for the named folders the first time it got an answer.
+    named: Mutex<Option<Named>>,
 }
 
 impl Client {
     #[must_use]
     pub fn new(account: config::Account) -> Self {
-        Self {
-            session: Session::new(account),
-        }
+        Self::with_transport(Session::new(account))
     }
 
-    /// The account in the account file.
-    ///
-    /// # Errors
-    /// [`Error::Unconfigured`] with no account file, [`Error::Config`] for one that lacks a key.
-    pub fn load() -> Result<Self, Error> {
-        Ok(Self::new(config::load()?))
+    /// A client whose requests go through `transport`: a closure stands in for the server in tests.
+    #[must_use]
+    pub fn with_transport(transport: impl Transport + 'static) -> Self {
+        Self {
+            transport: Box::new(transport),
+            named: Mutex::new(None),
+        }
     }
 
     /// Signs in: reads the inbox's newest message, the cheapest call that needs the user, the password and the
@@ -121,70 +117,32 @@ impl Client {
         soap::parse_find(&self.post(&soap::find(&Place::Known("inbox"), 1))?).map(|_| ())
     }
 
-    /// A folder's newest `limit` messages: `inbox`, `sentitems`, `drafts`, `deleteditems`, `junkemail`, `archive`,
-    /// or `id:` and a folder id from [`Client::folders`]. The Sent folder lists each message by whom it went to.
+    /// Every mail folder of the mailbox, as a sync keeps them: each with its parent (none for a top folder), counts
+    /// and the role of the folders Exchange names. The Outbox and what lies in Deleted Items are left out. A mailbox without a distinguished Archive gets the top folder named Archive as its
+    /// archive, the one [`Client::act`] archives to. The named folders are asked for once and kept.
     ///
     /// # Errors
-    /// [`Error::Config`] for an unknown folder, else what the server answered.
-    pub fn list(&self, folder: &str, limit: u32) -> Result<Listing, Error> {
-        let archive;
-        let place = match folder {
-            "inbox" | "sentitems" | "drafts" | "deleteditems" | "junkemail" => Place::Known(folder),
-            "archive" => match self.archive_id()? {
-                Some(id) => {
-                    archive = id;
-                    Place::Id(&archive)
-                }
-                // A mailbox nobody archived from yet has no Archive: an empty folder, not an error.
-                None => return Ok(Listing::default()),
-            },
-            _ => match folder.strip_prefix("id:") {
-                Some(id) if !id.is_empty() => Place::Id(id),
-                _ => return Err(Error::Config(format!("pasta desconhecida: {folder}"))),
-            },
-        };
-        let page = soap::parse_find(&self.post(&soap::find(&place, limit))?)?;
-        let items = if page.ids.is_empty() {
-            Vec::new()
-        } else {
-            soap::parse_items(&self.post(&soap::get_items(&page.ids))?)?
-        };
-        let now = chrono::Local::now();
-        let messages = items
-            .into_iter()
-            .map(|mut item| {
-                if folder == "sentitems" {
-                    item.from_name = std::mem::take(&mut item.to_name);
-                    item.from_address = std::mem::take(&mut item.to_address);
-                }
-                Mail::new(item, &now)
-            })
-            .collect();
-        Ok(Listing {
-            messages,
-            more: page.more,
-        })
-    }
-
-    /// The mailbox's own mail folders in the sidebar's order, without the ones the sidebar has a row for (Inbox,
-    /// Sent, Archive…) and without what lies in Deleted Items.
-    ///
-    /// # Errors
-    /// What the server answered.
-    pub fn folders(&self) -> Result<Vec<folders::Entry>, Error> {
-        // Deleted Items comes first: every mailbox has it, so it is the first id answered.
-        let mut hidden = soap::parse_known(&self.post(&soap::known_folders(&[
-            "deleteditems",
-            "inbox",
-            "sentitems",
-            "drafts",
-            "junkemail",
-            "outbox",
-        ]))?)?;
-        hidden.extend(self.archive_id()?);
+    /// What the server answered; a refused Archive is no error.
+    pub fn remote_folders(&self) -> Result<Vec<RemoteFolder>, Error> {
+        let Named {
+            mut roles,
+            hidden,
+            archive,
+        } = self.named()?;
         let all = soap::parse_folders(&self.post(&soap::folders())?)?;
-        let gone: Vec<String> = hidden.first().cloned().into_iter().collect();
-        Ok(folders::tree(all, &hidden, &gone))
+        let ids: Vec<String> = all.iter().map(|f| f.id.clone()).collect();
+        let archive = archive.or_else(|| {
+            all.iter()
+                .find(|f| !ids.contains(&f.parent) && f.name.eq_ignore_ascii_case(ARCHIVE))
+                .map(|f| f.id.clone())
+        });
+        roles.extend(archive.map(|id| (id, Role::Archive)));
+        let gone: Vec<String> = roles
+            .iter()
+            .filter(|(_, role)| *role == Role::Trash)
+            .map(|(id, _)| id.clone())
+            .collect();
+        Ok(folders::remote(all, &roles, &hidden, &gone))
     }
 
     /// The message's HTML as the page the reading pane shows: cleaned of scripts and redirects, its inline
@@ -194,12 +152,28 @@ impl Client {
     /// What the server answered.
     pub fn body(&self, id: &str) -> Result<String, Error> {
         let body = soap::parse_body(&self.post(&soap::get_body(id))?)?;
-        let pictures = if body.inline.is_empty() {
+        self.page(&body.html, &body.inline)
+    }
+
+    /// The message as the reader shows it: the page [`Client::body`] gives, with the recipients and the files it
+    /// carries, in one `GetItem` (and one `GetAttachment` for its inline pictures).
+    ///
+    /// # Errors
+    /// What the server answered.
+    pub fn open(&self, id: &str) -> Result<Opened, Error> {
+        let (mut opened, inline) = open::parse_message(&self.post(&open::get_message(id))?)?;
+        opened.html = self.page(&opened.html, &inline)?;
+        Ok(opened)
+    }
+
+    /// The HTML as the reading pane's page, the pictures with ids `inline` drawn from the attachments.
+    fn page(&self, html: &str, inline: &[String]) -> Result<String, Error> {
+        let pictures = if inline.is_empty() {
             Vec::new()
         } else {
-            soap::parse_attachments(&self.post(&soap::get_attachments(&body.inline))?)?
+            soap::parse_attachments(&self.post(&soap::get_attachments(inline))?)?
         };
-        Ok(html::page(&body.html, &pictures))
+        Ok(html::page(html, &pictures))
     }
 
     /// An attachment's file, by the id the message's listing gave it.
@@ -210,17 +184,16 @@ impl Client {
         soap::parse_file(&self.post(&soap::get_attachments(&[id.to_owned()]))?)
     }
 
-    /// Does `verb` (an [`Action`]) to the messages; the ids they have afterwards, in the same order: new ones when
-    /// they moved to another folder, none when they were deleted.
+    /// Does `action` to the messages; the ids they have afterwards, in the same order: new ones when they moved to
+    /// another folder, none when they were deleted.
     ///
     /// # Errors
-    /// [`Error::Config`] for an unknown verb or no ids, [`Error::Server`] when the mailbox has no Archive to
-    /// archive to, else what the server answered.
-    pub fn act(&self, verb: &str, ids: &[String]) -> Result<Vec<String>, Error> {
+    /// [`Error::Config`] for no ids, [`Error::Server`] when the mailbox has no Archive to archive to, else what the
+    /// server answered.
+    pub fn act(&self, action: &Action, ids: &[String]) -> Result<Vec<String>, Error> {
         if ids.is_empty() {
             return Err(Error::Config("nenhuma mensagem".into()));
         }
-        let action: Action = verb.parse()?;
         let change = match action {
             Action::Read => Some(Change::Read(true)),
             Action::Unread => Some(Change::Read(false)),
@@ -233,7 +206,7 @@ impl Client {
             return Ok(ids.to_vec());
         }
         let archive;
-        let to = match &action {
+        let to = match action {
             Action::Delete => {
                 soap::parse_done(&self.post(&soap::delete_items(ids))?, "DeleteItemResponseMessage")?;
                 return Ok(Vec::new());
@@ -305,6 +278,7 @@ impl Client {
             cc: addresses(&draft.cc),
             subject: draft.subject,
             html: draft.html,
+            reply_to: addresses(&draft.reply_to),
             reference,
         };
         soap::parse_created(&self.post(&soap::send(&message))?)
@@ -334,12 +308,84 @@ impl Client {
         soap::parse_done(&self.post(&soap::delete_event(id))?, "DeleteItemResponseMessage")
     }
 
+    /// One batch of the folder's changes since `state`, or of all its messages without one: at most
+    /// [`sync::MAX_CHANGES`], each new or changed message with its headers. Call again with the batch's state while
+    /// it says more wait.
+    ///
+    /// # Errors
+    /// [`Error::SyncState`] when the server no longer takes `state` (sync again from none), else what the server
+    /// answered.
+    pub fn sync_items(&self, folder_id: &str, state: Option<&str>) -> Result<Batch, Error> {
+        sync::parse_sync_items(&self.post(&sync::sync_items(&Place::Id(folder_id), state))?)
+    }
+
+    /// One batch of the Contacts folder's changes since `state`, or of all its contacts without one, each new or
+    /// changed contact with its fields; distribution lists are left out. Call again with the batch's state while it
+    /// says more wait.
+    ///
+    /// # Errors
+    /// [`Error::SyncState`] when the server no longer takes `state` (sync again from none), else what the server
+    /// answered.
+    pub fn contacts(&self, state: Option<&str>) -> Result<ContactBatch, Error> {
+        let (pending, state, more) = contacts::parse_sync_contacts(&self.post(&contacts::sync_contacts(state))?)?;
+        let mut wanted: Vec<String> = Vec::new();
+        for change in &pending {
+            if let contacts::Pending::Fetch(id) = change
+                && !wanted.contains(id)
+            {
+                wanted.push(id.clone());
+            }
+        }
+        let mut found = HashMap::new();
+        for ids in wanted.chunks(contacts::BATCH) {
+            found.extend(contacts::parse_contacts(&self.post(&contacts::get_contacts(ids))?)?);
+        }
+        let changes = pending
+            .into_iter()
+            .filter_map(|change| match change {
+                // A contact deleted between the sync and the fetch comes back as a removal next time.
+                contacts::Pending::Fetch(id) => found.get(&id).cloned().map(ContactChange::Upsert),
+                contacts::Pending::Remove(id) => Some(ContactChange::Remove(id)),
+            })
+            .collect();
+        Ok(ContactBatch { changes, state, more })
+    }
+
+    /// The named folders, asked for on the first call and kept once the server answered.
+    fn named(&self) -> Result<Named, Error> {
+        if let Some(named) = self.named.lock().unwrap_or_else(PoisonError::into_inner).clone() {
+            return Ok(named);
+        }
+        let ids = soap::parse_known_each(&self.post(&soap::known_folders(&KNOWN.map(|(name, _)| name)))?)?;
+        let mut roles: Vec<(String, Role)> = Vec::new();
+        let mut hidden = Vec::new();
+        for ((_, role), id) in KNOWN.iter().zip(ids) {
+            match (role, id) {
+                (Some(role), Some(id)) => roles.push((id, *role)),
+                (None, Some(id)) => hidden.push(id),
+                (_, None) => {}
+            }
+        }
+        // `archive` is newer than some servers' schema: one that refuses it has no Archive Exchange names.
+        let archive = match self
+            .post(&soap::known_folders(&["archive"]))
+            .and_then(|r| soap::parse_known(&r))
+        {
+            Ok(found) => found.into_iter().next(),
+            Err(Error::Server(_) | Error::Xml(_)) => None,
+            Err(e) => return Err(e),
+        };
+        let named = Named { roles, hidden, archive };
+        *self.named.lock().unwrap_or_else(PoisonError::into_inner) = Some(named.clone());
+        Ok(named)
+    }
+
     fn archive_id(&self) -> Result<Option<String>, Error> {
         soap::parse_folder(&self.post(&soap::find_folder(ARCHIVE))?)
     }
 
     fn post(&self, soap: &str) -> Result<String, Error> {
-        self.session.post(soap)
+        self.transport.post(soap)
     }
 }
 
