@@ -38,7 +38,7 @@ component AccountSheet
           background-image="linear-gradient(180deg, rgba(47,107,255,0.08), rgba(47,107,255,0))"
           text "Conta Exchange" font-size=14 font-weight=600 flex=1
           row class=Capsule
-            button appearance="none" class=CapsuleButton press=close aria-label="Fechar" testId="account-close"
+            button appearance="none" class=CapsuleButton press=close aria-label="Fechar" title="Fechar" testId="account-close"
               Icon(name="close", ink="#334155", size=12)
         column gap=14 padding="8px 22px 18px"
           column gap=6

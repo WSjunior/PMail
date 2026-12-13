@@ -115,23 +115,23 @@ component ComposeSheet
         text (subject.trim() != "" ? subject : "Nova mensagem") font-size=14 font-weight=600 flex=1 line-clamp=1
         row class=Capsule
           button appearance="none" class=CapsuleButton press=toggleFormatting retainFocus=true tabindex=-1
-            aria-label="Formatação" aria-pressed=formatting testId="compose-format"
+            aria-label="Formatação" title="Formatação" aria-pressed=formatting testId="compose-format"
             text "Aa" font-size=13 font-weight=600 color=(formatting ? "#1d4ed8" : "#334155")
-          button appearance="none" class=CapsuleButton press=close aria-label="Descartar" testId="compose-discard"
+          button appearance="none" class=CapsuleButton press=close aria-label="Descartar" title="Descartar" testId="compose-discard"
             Icon(name="trash", ink="#334155", size=14)
-          button appearance="none" class=CapsuleButton press=close aria-label="Fechar" testId="compose-close"
+          button appearance="none" class=CapsuleButton press=close aria-label="Fechar" title="Fechar" testId="compose-close"
             Icon(name="close", ink="#334155", size=12)
       if formatting
         row testId="compose-format-bar" align-items="center" gap=1 padding="5px 12px" retainFocus=true
           background-color="#f5f8ff" border-bottom="1px solid rgba(20,40,80,0.06)"
-          select value=editor.family change=pickFamily aria-label="Fonte" testId="format-family" font-size=12
+          select value=editor.family change=pickFamily aria-label="Fonte" title="Escolher uma fonte" testId="format-family" font-size=12
             width=112 height=26 padding="0 6px" border-radius=7 border-width=0 background-color="#ffffff" color="#141b2b"
             option "Padrão" value=""
             option "Arial" value="Arial"
             option "Georgia" value="Georgia"
             option "Times New Roman" value="Times New Roman"
             option "Courier New" value="Courier New"
-          select value=(editor.size == 0 ? "" : `${editor.size}`) change=pickSize aria-label="Tamanho" testId="format-size"
+          select value=(editor.size == 0 ? "" : `${editor.size}`) change=pickSize aria-label="Tamanho" title="Definir o tamanho da fonte" testId="format-size"
             font-size=12 width=86 height=26 margin-left=4 padding="0 6px" border-radius=7 border-width=0
             background-color="#ffffff" color="#141b2b"
             option "Pequeno" value="12"
@@ -140,41 +140,41 @@ component ComposeSheet
             option "Enorme" value="24"
           view width=1 height=16 margin="0 6px" background-color="rgba(20,40,80,0.12)"
           button appearance="none" class=(editor.bold ? FormatButtonOn : FormatButton) press=post("mark:bold") tabindex=-1
-            aria-label="Negrito" aria-pressed=editor.bold testId="format-bold"
+            aria-label="Negrito" title="Negrito" aria-pressed=editor.bold testId="format-bold"
             text "B" font-weight=700
           button appearance="none" class=(editor.italic ? FormatButtonOn : FormatButton) press=post("mark:italic")
-            tabindex=-1 aria-label="Itálico" aria-pressed=editor.italic testId="format-italic"
+            tabindex=-1 aria-label="Itálico" title="Itálico" aria-pressed=editor.italic testId="format-italic"
             text "I" font-style="italic"
           button appearance="none" class=(editor.underline ? FormatButtonOn : FormatButton) press=post("mark:underline")
-            tabindex=-1 aria-label="Sublinhado" aria-pressed=editor.underline testId="format-underline"
+            tabindex=-1 aria-label="Sublinhado" title="Sublinhado" aria-pressed=editor.underline testId="format-underline"
             text "U" text-decoration="underline"
           button appearance="none" class=(editor.strike ? FormatButtonOn : FormatButton) press=post("mark:strike")
-            tabindex=-1 aria-label="Tachado" aria-pressed=editor.strike testId="format-strike"
+            tabindex=-1 aria-label="Tachado" title="Tachado" aria-pressed=editor.strike testId="format-strike"
             text "S" text-decoration="line-through"
-          button appearance="none" class=FormatButton popovertarget="compose-colors" tabindex=-1 aria-label="Cor do texto"
+          button appearance="none" class=FormatButton popovertarget="compose-colors" tabindex=-1 aria-label="Cor do texto" title="Escolher a cor do texto"
             testId="format-color"
             column align-items="center" gap=1
               text "A" font-weight=600 font-size=12 line-height=1
               view width=12 height=3 border-radius=2 background-color=(editor.color != "" ? editor.color : "#141b2b")
-          button appearance="none" class=FormatButton popovertarget="compose-marks" tabindex=-1 aria-label="Realce"
+          button appearance="none" class=FormatButton popovertarget="compose-marks" tabindex=-1 aria-label="Realce" title="Escolher cor para o fundo"
             testId="format-highlight"
             text "ab" font-size=12 padding="0 3px" border-radius=3
               background-color=(editor.background != "" ? editor.background : "#fde68a")
           view width=1 height=16 margin="0 6px" background-color="rgba(20,40,80,0.12)"
           button appearance="none" class=(editor.block == "bullet" ? FormatButtonOn : FormatButton)
-            press=post("block:bullet") tabindex=-1 aria-label="Lista" testId="format-bullets"
+            press=post("block:bullet") tabindex=-1 aria-label="Lista" title="Aplicar ou remover a lista com marcadores" testId="format-bullets"
             Icon(name="bullets", ink="#334155", size=16)
           button appearance="none" class=(editor.block == "ordered" ? FormatButtonOn : FormatButton)
-            press=post("block:ordered") tabindex=-1 aria-label="Lista numerada" testId="format-numbers"
+            press=post("block:ordered") tabindex=-1 aria-label="Lista numerada" title="Aplicar ou remover a lista numerada" testId="format-numbers"
             Icon(name="numbers", ink="#334155", size=16)
           button appearance="none" class=(editor.block == "quote" ? FormatButtonOn : FormatButton)
-            press=post("block:quote") tabindex=-1 aria-label="Citação" testId="format-quote"
+            press=post("block:quote") tabindex=-1 aria-label="Citação" title="Citação" testId="format-quote"
             Icon(name="quote", ink="#334155", size=16)
-          button appearance="none" class=FormatButton popovertarget="compose-align" tabindex=-1 aria-label="Alinhamento"
+          button appearance="none" class=FormatButton popovertarget="compose-align" tabindex=-1 aria-label="Alinhamento" title="Escolher o alinhamento do texto"
             testId="format-align"
             Icon(name=(editor.align == "center" ? "aligncenter" : editor.align == "end" ? "alignend" : "alignstart"), ink="#334155", size=16)
           button appearance="none" class=(editor.link != "" ? FormatButtonOn : FormatButton) popovertarget="compose-link"
-            tabindex=-1 aria-label="Link" testId="format-link"
+            tabindex=-1 aria-label="Link" title="Inserir um novo link ou editar as propriedades do link selecionado" testId="format-link"
             Icon(name="link", ink="#334155", size=16)
       column id="compose-colors" popover="auto" role="menu" padding=8 border-radius=12 background-color="#ffffff"
         box-shadow="0 12px 30px -10px rgba(15,40,100,0.4), 0 0 0 0.5px rgba(20,40,80,0.12)"
@@ -191,7 +191,7 @@ component ComposeSheet
               popovertarget="compose-marks" popovertargetaction="hide" tabindex=-1 aria-label=`Realce ${ink}`
               testId=`mark-${ink}`
           button appearance="none" class=Swatch background-color="#ffffff" press=post("background:")
-            popovertarget="compose-marks" popovertargetaction="hide" tabindex=-1 aria-label="Sem realce"
+            popovertarget="compose-marks" popovertargetaction="hide" tabindex=-1 aria-label="Sem realce" title="Sem realce"
             testId="mark-none"
             Icon(name="close", ink="#7c8798", size=10)
       row id="compose-align" popover="auto" role="menu" padding=4 gap=2 border-radius=12 background-color="#ffffff"
@@ -200,6 +200,7 @@ component ComposeSheet
           button appearance="none" class=(editor.align == side ? FormatButtonOn : FormatButton) press=post(`align:${side}`)
             popovertarget="compose-align" popovertargetaction="hide" tabindex=-1 testId=`align-${side}`
             aria-label=(side == "start" ? "Alinhar à esquerda" : side == "center" ? "Centralizar" : "Alinhar à direita")
+            title=(side == "start" ? "Alinhar o texto à margem esquerda" : side == "center" ? "Centralizar o texto" : "Alinhar o texto à margem direita")
             Icon(name=`align${side}`, ink="#334155", size=16)
       row id="compose-link" popover="auto" padding=8 gap=6 border-radius=12 background-color="#ffffff" align-items="center"
         box-shadow="0 12px 30px -10px rgba(15,40,100,0.4), 0 0 0 0.5px rgba(20,40,80,0.12)"

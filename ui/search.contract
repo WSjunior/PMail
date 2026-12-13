@@ -44,7 +44,7 @@ component SearchBox
           placeholder=(open ? "Assunto, pessoa ou texto" : "Buscar") aria-label="Buscar mensagens" testId="search"
           flex=1 min-width=0 font-size=13 background-color="transparent" border-width=0 outline="none"
         if query != "" or filter != ""
-          button appearance="none" class=RoundButton press=clear retainFocus=true tabindex=-1 aria-label="Limpar busca"
+          button appearance="none" class=RoundButton press=clear retainFocus=true tabindex=-1 aria-label="Limpar busca" title="Limpar busca"
             testId="search-clear" animation=(still ? "none" : "pop 300ms cubic-bezier(0.34, 1.56, 0.64, 1) both")
             -exact-exit-animation=(still ? "none" : "popOut 140ms ease-in both")
             Icon(name="close", ink="#46536a", size=10)

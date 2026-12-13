@@ -38,14 +38,14 @@ component MessageHead
       row align-items="center" gap=10 margin="16px 0 18px"
         view flex=1 height=1 background-color="rgba(20,40,80,0.08)"
         row class=Capsule
-          button appearance="none" class=CapsuleButton press=trash aria-label="Apagar"
+          button appearance="none" class=CapsuleButton press=trash aria-label="Excluir" title="Excluir esta mensagem"
             Icon(name="trash", ink="#334155", size=14)
           view width=1 height=16 background-color="rgba(20,40,80,0.12)"
-          button appearance="none" class=CapsuleButton press=reply aria-label="Responder"
+          button appearance="none" class=CapsuleButton press=reply aria-label="Responder" title="Responder ao remetente desta mensagem"
             Icon(name="reply", ink="#334155", size=14)
-          button appearance="none" class=CapsuleButton press=replyAll aria-label="Responder a todos"
+          button appearance="none" class=CapsuleButton press=replyAll aria-label="Responder a todos" title="Responder ao remetente e a todos os destinatários"
             Icon(name="replyall", ink="#334155", size=14)
-          button appearance="none" class=CapsuleButton press=forward aria-label="Encaminhar"
+          button appearance="none" class=CapsuleButton press=forward aria-label="Encaminhar" title="Encaminhar mensagem"
             Icon(name="forward", ink="#334155", size=14)
         view flex=1 height=1 background-color="rgba(20,40,80,0.08)"
 

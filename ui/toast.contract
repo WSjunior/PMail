@@ -22,5 +22,5 @@ component Toast
       if canUndo
         button appearance="none" class=ToastButton press=undo testId="toast-undo"
           text "Desfazer"
-      button appearance="none" class=RoundButton press=dismiss aria-label="Fechar aviso" background-color="rgba(255,255,255,0.08)"
+      button appearance="none" class=RoundButton press=dismiss aria-label="Fechar aviso" title="Fechar aviso" background-color="rgba(255,255,255,0.08)"
         Icon(name="close", ink="#cbd5e1", size=10)

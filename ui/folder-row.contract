@@ -51,17 +51,17 @@ component FolderRow
         column role="menu" margin="2px 4px 6px" padding=4 border-radius=10 background-color="#ffffff" testId="folder-menu"
           box-shadow="0 10px 24px -12px rgba(15,40,100,0.45), 0 0 0 0.5px rgba(20,40,80,0.12)"
           if asking
-            text `Apagar “${f.name}” e o que estiver dentro? Tudo vai para a Lixeira.` font-size=12.5 color="#334155"
+            text `Tem certeza que quer excluir a pasta “${f.name}”?` font-size=12.5 color="#334155"
               padding="6px 8px"
             row gap=6 padding="2px 4px 4px"
               button appearance="none" class=MenuItem press=confirm(f.id) testId="folder-delete-confirm"
-                text "Apagar" font-size=12.5 font-weight=600 color="#dc2626"
+                text "Excluir" font-size=12.5 font-weight=600 color="#dc2626"
               button appearance="none" class=MenuItem press=cancel testId="folder-delete-cancel"
                 text "Cancelar" font-size=12.5
           else
             button appearance="none" class=MenuItem press=newSub(f.id) role="menuitem" testId="folder-new-sub"
-              text "Nova subpasta" font-size=12.5
+              text "Nova subpasta…" font-size=12.5
             button appearance="none" class=MenuItem press=rename(f.id, f.name) role="menuitem" testId="folder-rename"
               text "Renomear" font-size=12.5
             button appearance="none" class=MenuItem press=ask(f.id) role="menuitem" testId="folder-delete"
-              text "Apagar pasta" font-size=12.5 color="#dc2626"
+              text "Excluir pasta" font-size=12.5 color="#dc2626"

@@ -618,7 +618,7 @@ component PMail
             SideButton(box="trash", label="Lixeira", icon="trash", ink="#64748b", dot="", count=(mail.live ? 0 : deleted.length), indent=0, active=(box == "trash"), pick=pickBox)
             row align-items="center" padding="14px 4px 6px 10px"
               text "Contas" flex=1 font-size=11 font-weight=600 color="#7c8798"
-              button appearance="none" class=MenuItem press=openAccount aria-label="Configurar a conta" testId="account-edit"
+              button appearance="none" class=MenuItem press=openAccount aria-label="Configurações de contas" title="Configurações de contas" testId="account-edit"
                 padding=4
                 Icon(name="gear", ink="#7c8798", size=13)
             if not mail.live
@@ -629,7 +629,7 @@ component PMail
             if mail.live
               row align-items="center" padding="14px 4px 6px 10px"
                 text "Pastas" flex=1 font-size=11 font-weight=600 color="#7c8798"
-                button appearance="none" class=MenuItem press=newFolder("root") aria-label="Nova pasta" testId="folder-new"
+                button appearance="none" class=MenuItem press=newFolder("root") aria-label="Nova pasta" title="Nova pasta" testId="folder-new"
                   padding=4
                   Icon(name="plus", ink="#7c8798", size=13)
               if folderEdit == "new:root"
@@ -657,28 +657,28 @@ component PMail
             else
               text (unreadLive.length == 1 ? "1 não lida" : `${unreadLive.length} não lidas`) font-size=12 color="#7c8798"
           row class=Capsule
-            button appearance="none" class=CapsuleButton press=applyFilter("unread") aria-label="Só não lidas" testId="list-unread"
+            button appearance="none" class=CapsuleButton press=applyFilter("unread") aria-label="Não lidas" title="Exibir somente mensagens não lidas" testId="list-unread"
               Icon(name="filter", ink=(filter == "unread" ? "#2f6bff" : "#334155"), size=16)
-            button appearance="none" class=CapsuleButton press=markAllRead aria-label="Marcar todas como lidas" testId="list-read-all"
+            button appearance="none" class=CapsuleButton press=markAllRead aria-label="Marcar todas como lidas" title="Marcar todas como lidas" testId="list-read-all"
               Icon(name="check", ink="#334155", size=16)
         if box == "inbox" and not searching
           row gap=6 padding="4px 16px 12px 20px" -exact-layout-transition=(still ? "none" : "300ms ease")
-            button appearance="none" press=pickCategory("primary") class=(category == "primary" ? PillOn : Pill) testId="cat-primary" aria-label="Principal"
+            button appearance="none" press=pickCategory("primary") class=(category == "primary" ? PillOn : Pill) testId="cat-primary" aria-label="Principal" title="Principal"
               -exact-layout-transition=(still ? "none" : "300ms cubic-bezier(0.2, 0.8, 0.2, 1)")
               Icon(name="person", ink=(category == "primary" ? "#ffffff" : "#46536a"), size=15)
               if category == "primary"
                 text "Principal" animation=(still ? "none" : "fadeIn 220ms ease both")
-            button appearance="none" press=pickCategory("shopping") class=(category == "shopping" ? PillOn : Pill) testId="cat-shopping" aria-label="Compras"
+            button appearance="none" press=pickCategory("shopping") class=(category == "shopping" ? PillOn : Pill) testId="cat-shopping" aria-label="Compras" title="Compras"
               -exact-layout-transition=(still ? "none" : "300ms cubic-bezier(0.2, 0.8, 0.2, 1)")
               Icon(name="cart", ink=(category == "shopping" ? "#ffffff" : "#46536a"), size=15)
               if category == "shopping"
                 text "Compras" animation=(still ? "none" : "fadeIn 220ms ease both")
-            button appearance="none" press=pickCategory("transactions") class=(category == "transactions" ? PillOn : Pill) testId="cat-transactions" aria-label="Transações"
+            button appearance="none" press=pickCategory("transactions") class=(category == "transactions" ? PillOn : Pill) testId="cat-transactions" aria-label="Transações" title="Transações"
               -exact-layout-transition=(still ? "none" : "300ms cubic-bezier(0.2, 0.8, 0.2, 1)")
               Icon(name="receipt", ink=(category == "transactions" ? "#ffffff" : "#46536a"), size=15)
               if category == "transactions"
                 text "Transações" animation=(still ? "none" : "fadeIn 220ms ease both")
-            button appearance="none" press=pickCategory("updates") class=(category == "updates" ? PillOn : Pill) testId="cat-updates" aria-label="Novidades"
+            button appearance="none" press=pickCategory("updates") class=(category == "updates" ? PillOn : Pill) testId="cat-updates" aria-label="Novidades" title="Novidades"
               -exact-layout-transition=(still ? "none" : "300ms cubic-bezier(0.2, 0.8, 0.2, 1)")
               Icon(name="megaphone", ink=(category == "updates" ? "#ffffff" : "#46536a"), size=15)
               if category == "updates"
@@ -787,23 +787,24 @@ component PMail
         // The capsules float over the message.
         row position="absolute" top=14 left=22 right=22 gap=10 align-items="center" z-index=4
           row class=Capsule
-            button appearance="none" class=CapsuleButton press=compose aria-label="Escrever" testId="act-compose"
+            button appearance="none" class=CapsuleButton press=compose aria-label="Escrever" title="Nova mensagem" testId="act-compose"
               Icon(name="compose", ink="#334155", size=16)
           row class=Capsule
-            button appearance="none" class=CapsuleButton press=reply aria-label="Responder" testId="act-reply"
+            button appearance="none" class=CapsuleButton press=reply aria-label="Responder" title="Responder ao remetente desta mensagem" testId="act-reply"
               Icon(name="reply", ink="#334155", size=16)
-            button appearance="none" class=CapsuleButton press=replyAll aria-label="Responder a todos"
+            button appearance="none" class=CapsuleButton press=replyAll aria-label="Responder a todos" title="Responder ao remetente e a todos os destinatários"
               Icon(name="replyall", ink="#334155", size=16)
-            button appearance="none" class=CapsuleButton press=forward aria-label="Encaminhar" testId="act-forward"
+            button appearance="none" class=CapsuleButton press=forward aria-label="Encaminhar" title="Encaminhar mensagem" testId="act-forward"
               Icon(name="forward", ink="#334155", size=16)
           row class=Capsule
             button appearance="none" class=CapsuleButton press=archiveSelected testId="act-archive"
               aria-label=(box == "archive" or box == "trash" ? "Mover para a Entrada" : "Arquivar")
+              title=(box == "archive" or box == "trash" ? "Mover para a Entrada" : "Arquivar esta mensagem")
               Icon(name=(box == "archive" or box == "trash" ? "inbox" : "archive"), ink="#334155", size=16)
-            button appearance="none" class=CapsuleButton press=trashSelected aria-label="Apagar" testId="act-trash"
+            button appearance="none" class=CapsuleButton press=trashSelected aria-label="Excluir" title="Excluir esta mensagem" testId="act-trash"
               Icon(name="trash", ink="#334155", size=16)
             if mail.live and boxes.length > 0
-              button appearance="none" class=CapsuleButton popovertarget="move-menu" aria-label="Mover para uma pasta"
+              button appearance="none" class=CapsuleButton popovertarget="move-menu" aria-label="Mover" title="Mover mensagem selecionada"
                 testId="act-move"
                 Icon(name="move", ink="#334155", size=16)
           column id="move-menu" popover="auto" role="menu" padding=4 border-radius=12 background-color="#ffffff"
@@ -821,6 +822,7 @@ component PMail
           row class=Capsule
             button appearance="none" class=CapsuleButton press=toggleFlag testId="act-flag"
               aria-label=(selectedFlagged ? "Tirar a sinalização" : "Sinalizar")
+              title=(selectedFlagged ? "Tirar a sinalização" : "Sinalizar")
               Icon(name=(selectedFlagged ? "flagfill" : "flag"), ink="#f97316", size=16)
           view flex=1
           SearchBox(query=query, filter=filter, open=searchOpen, wide=(searchOpen or searching), hits=hits, recent=recent, still=still, edit=search, focusIn=openSearch, focusOut=closeSearch, keys=searchKey, clear=clearSearch, applyFilter=applyFilter, useRecent=useRecent, pickHit=pickHit)
