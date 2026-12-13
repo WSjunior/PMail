@@ -6,6 +6,8 @@
 //!   `id:` and a folder id from `folders`.
 //! - `pmail-ews folders`: the mailbox's own mail folders, `folders`, each with its depth and unread count, in the
 //!   sidebar's order; the ones the sidebar has a row for (Inbox, Sent, Archive…) are left out.
+//! - `pmail-ews body ID`: the message's HTML as the page the reading pane shows, `url`, a `data:` URL: cleaned of
+//!   scripts and redirects, its inline pictures drawn from its attachments.
 //! - `pmail-ews act VERB IDS`: `read`, `unread`, `flag`, `unflag`, or a move, `archive`, `trash` or `inbox`, on
 //!   the comma-separated message ids.
 //! - `pmail-ews send`: sends the JSON on stdin, `{"to", "cc", "subject", "html"}`, the addresses comma-separated;
@@ -17,7 +19,7 @@ use std::process::ExitCode;
 use pmail_ews::mail::{Mail, addresses};
 use pmail_ews::soap::{self, Change, Outgoing, Place, Reference, Respond};
 use pmail_ews::transport::Session;
-use pmail_ews::{Error, config, folders};
+use pmail_ews::{Error, config, folders, html};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -51,8 +53,9 @@ fn main() -> ExitCode {
         (Some("act"), Some(verb), Some(ids)) => act(verb, ids),
         (Some("send"), ..) => send(),
         (Some("folders"), ..) => folders(),
+        (Some("body"), Some(id), _) => body(id),
         _ => Err(Error::Config(
-            "uso: pmail-ews list PASTA [LIMITE] | pmail-ews folders | pmail-ews act AÇÃO IDS | pmail-ews send < rascunho.json".into(),
+            "uso: pmail-ews list PASTA [LIMITE] | pmail-ews folders | pmail-ews body ID | pmail-ews act AÇÃO IDS | pmail-ews send < rascunho.json".into(),
         )),
     };
     let (value, code) = match reply {
@@ -153,6 +156,17 @@ fn folders() -> Result<Value, Error> {
     hidden.extend(archive_id(&session)?);
     let all = soap::parse_folders(&session.post(&soap::folders())?)?;
     Ok(json!({ "folders": folders::tree(all, &hidden) }))
+}
+
+fn body(id: &str) -> Result<Value, Error> {
+    let session = Session::new(config::load()?);
+    let body = soap::parse_body(&session.post(&soap::get_body(id))?)?;
+    let pictures = if body.inline.is_empty() {
+        Vec::new()
+    } else {
+        soap::parse_attachments(&session.post(&soap::get_attachments(&body.inline))?)?
+    };
+    Ok(json!({ "url": html::data_url(&html::page(&body.html, &pictures)) }))
 }
 
 fn archive_id(session: &Session) -> Result<Option<String>, Error> {

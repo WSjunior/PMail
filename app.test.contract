@@ -275,3 +275,22 @@ test "the account's own folders are listed and each opens its messages"
   tap "box-id:F-2"
   expect state folder == "id:F-2"
   expect text "list-title" == "A fazer"
+
+test "a message from the account shows its HTML page"
+  pass source mail
+  answer source mail with {"live": true, "error": "", "folder": "inbox", "more": false, "messages": [{"id": "AAMk-1", "fromName": "Ana Souza", "fromAddress": "ana@example.com", "initials": "AS", "tintFrom": "#5ab0ff", "tintTo": "#2f6bff", "subject": "Relatório de dezembro", "preview": "Segue o relatório.", "time": "09:42", "date": "12/12/2026 · 09:42", "unread": true, "section": "today", "account": "Trabalho", "category": "primary", "group": "", "vip": false, "flagged": false, "body": "Segue o relatório.", "summary": "", "replies": [], "attachment": "", "attachmentSize": ""}, {"id": "AAMk-2", "fromName": "Bia Lima", "fromAddress": "bia@example.com", "initials": "BL", "tintFrom": "#5ab0ff", "tintTo": "#2f6bff", "subject": "Ata antiga", "preview": "A ata.", "time": "01/12", "date": "01/12/2026 · 10:00", "unread": false, "section": "earlier", "account": "Trabalho", "category": "primary", "group": "", "vip": false, "flagged": false, "body": "A ata.", "summary": "", "replies": [], "attachment": "", "attachmentSize": ""}]}
+  answer source page with "data:text/html;charset=utf-8;base64,PHA+T2zDoTwvcD4="
+  clock data
+  clock settle
+  expect text "detail-subject" == "Relatório de dezembro"
+  expect tree has "detail-page"
+  expect tree missing "detail-body"
+
+test "a message whose page fails shows its text"
+  pass source mail
+  answer source mail with {"live": true, "error": "", "folder": "inbox", "more": false, "messages": [{"id": "AAMk-1", "fromName": "Ana Souza", "fromAddress": "ana@example.com", "initials": "AS", "tintFrom": "#5ab0ff", "tintTo": "#2f6bff", "subject": "Relatório de dezembro", "preview": "Segue o relatório.", "time": "09:42", "date": "12/12/2026 · 09:42", "unread": true, "section": "today", "account": "Trabalho", "category": "primary", "group": "", "vip": false, "flagged": false, "body": "Segue o relatório.", "summary": "", "replies": [], "attachment": "", "attachmentSize": ""}, {"id": "AAMk-2", "fromName": "Bia Lima", "fromAddress": "bia@example.com", "initials": "BL", "tintFrom": "#5ab0ff", "tintTo": "#2f6bff", "subject": "Ata antiga", "preview": "A ata.", "time": "01/12", "date": "01/12/2026 · 10:00", "unread": false, "section": "earlier", "account": "Trabalho", "category": "primary", "group": "", "vip": false, "flagged": false, "body": "A ata.", "summary": "", "replies": [], "attachment": "", "attachmentSize": ""}]}
+  answer source page with ""
+  clock data
+  clock settle
+  expect tree has "detail-body"
+  expect tree missing "detail-page"

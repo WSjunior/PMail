@@ -9,7 +9,11 @@ The project has two goals:
 
 ## Status
 
-Prototype. On Linux it works with a Microsoft Exchange account (EWS with NTLM, by the `pmail-ews` helper): the Inbox, Sent, Archive and Deleted Items folders and the account's own folders, with paging; reading, flagging, archiving and deleting with undo, saved on the server; sending, replying and forwarding in the original's conversation. Without an account it shows sample data.
+Prototype. On Linux it works with a Microsoft Exchange account (EWS with NTLM, by the `pmail-ews` helper): the Inbox, Sent, Archive and Deleted Items folders and the account's own folders, with paging; messages shown as their HTML (formatting, pictures, links that open in the browser), cleaned of scripts and forms; reading, flagging, archiving and deleting with undo, saved on the server; writing with a format bar (font, size, bold, italic, underline, strike, colour, highlight, lists, quote, alignment, links); sending, replying and forwarding in the original's conversation. Without an account it shows sample data.
+
+## Running on Linux
+
+`bun exact.mjs linux` builds the app and prints its binary and `.desktop` file. Start it from the repository's root (its fonts are read from `assets/`) with `EXACT_GPU_RENDER=1`, which the compose window's editor needs on Linux: in the `.desktop` file, `Exec=env EXACT_GPU_RENDER=1 <binary>` and `Path=<repository>`. Showing a message's HTML needs WPE WebKit 2.54 or later.
 
 ## Connecting an Exchange account
 

@@ -44,6 +44,27 @@ pub struct Folder {
     pub unread: u32,
 }
 
+/// Starts the helper for the page the reading pane shows a message in.
+pub fn body(id: &str) -> Request {
+    let options = ExecFile {
+        // A newsletter's pictures ride inline in the page. The host takes a `maxBuffer` up to 16 MB but refuses an
+        // independent answer whose ceiling (twice the buffer in base64, doubled for growth) passes about 68 MB.
+        max_buffer: Some(12 << 20),
+        ..options(None)
+    };
+    process::exec_file(HELPER, &["body", id], &options)
+}
+
+/// The page's `data:` URL; empty when the helper failed, and the reading pane shows the text body instead.
+pub fn page(outcome: &Outcome) -> String {
+    match reply(outcome) {
+        Run::Replied(reply) if reply["ok"].as_bool() == Some(true) => {
+            reply["url"].as_str().unwrap_or_default().to_owned()
+        }
+        _ => String::new(),
+    }
+}
+
 /// Starts the helper for the mailbox's own folders.
 pub fn folders() -> Request {
     process::exec_file(HELPER, &["folders"], &options(None))
@@ -231,6 +252,24 @@ mod tests {
 
     fn args(request: &Request) -> Json {
         serde_json::from_slice::<Json>(&request.body).unwrap()["args"].clone()
+    }
+
+    #[test]
+    fn a_message_page_is_asked_by_its_id() {
+        assert_eq!(args(&body("AAMk-1")), json!(["body", "AAMk-1"]));
+    }
+
+    #[test]
+    fn the_page_is_the_url_the_helper_answered() {
+        assert_eq!(
+            page(&ran(r#"{"ok":true,"url":"data:text/html;base64,PHA+"}"#)),
+            "data:text/html;base64,PHA+"
+        );
+    }
+
+    #[test]
+    fn a_failed_page_is_empty_so_the_text_body_shows() {
+        assert_eq!(page(&ran(r#"{"ok":false,"kind":"server","error":"x"}"#)), "");
     }
 
     #[test]

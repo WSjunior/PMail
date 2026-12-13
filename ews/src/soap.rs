@@ -99,6 +99,22 @@ pub struct Item {
     pub attachment_size: String,
 }
 
+/// A message's HTML body and the attachments it shows inline by `cid:`.
+#[derive(Debug, Clone, Default)]
+pub struct Body {
+    pub html: String,
+    /// The inline pictures' attachment ids, for [`get_attachments`].
+    pub inline: Vec<String>,
+}
+
+/// An inline picture: what `cid:` names it by, its type and its bytes in base64, as `GetAttachment` answers.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Picture {
+    pub content_id: String,
+    pub content_type: String,
+    pub content: String,
+}
+
 /// The folder's newest `limit` item ids.
 #[must_use]
 pub fn find(folder: &Place, limit: u32) -> String {
@@ -197,6 +213,82 @@ fn item(node: &Node) -> Item {
         attachment: field(attachment, "Name"),
         attachment_size: field(attachment, "Size").parse().map_or_default(mail::size),
     }
+}
+
+/// The message's body as HTML, with its attachments' descriptions.
+#[must_use]
+pub fn get_body(id: &str) -> String {
+    envelope(&format!(
+        r#"<m:GetItem><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:BodyType>HTML</t:BodyType><t:AdditionalProperties><t:FieldURI FieldURI="item:Body"/><t:FieldURI FieldURI="item:Attachments"/></t:AdditionalProperties></m:ItemShape><m:ItemIds>{}</m:ItemIds></m:GetItem>"#,
+        item_ids(&[id.to_owned()])
+    ))
+}
+
+/// The body `GetItem` answered and which of its attachments are inline pictures.
+///
+/// # Errors
+/// [`Error::Server`] for a fault or a refused request, [`Error::Xml`] for a reply that is no EWS.
+pub fn parse_body(xml: &str) -> Result<Body, Error> {
+    let doc = parse(xml)?;
+    let message = single(&doc, "GetItemResponseMessage")?;
+    let item = message
+        .children()
+        .filter(|n| is(n, MESSAGES, "Items"))
+        .flat_map(|items| items.children())
+        .find(Node::is_element)
+        .ok_or_else(|| Error::Xml("sem item".into()))?;
+    // A picture the body shows by `cid:`; a file the person was sent is listed by the reading pane instead.
+    let inline = child(&item, "Attachments")
+        .into_iter()
+        .flat_map(|a| a.children())
+        .filter(|n| is(n, TYPES, "FileAttachment"))
+        .filter(|n| child(n, "ContentId").is_some_and(|c| !text(&c).is_empty()))
+        .filter(|n| child(n, "ContentType").is_some_and(|c| text(&c).starts_with("image/")))
+        .filter_map(|n| {
+            child(&n, "AttachmentId")
+                .and_then(|a| a.attribute("Id"))
+                .map(str::to_owned)
+        })
+        .collect();
+    Ok(Body {
+        html: child(&item, "Body").map_or_default(|n| text(&n)),
+        inline,
+    })
+}
+
+/// The attachments' contents.
+#[must_use]
+pub fn get_attachments(ids: &[String]) -> String {
+    let ids = ids.iter().fold(String::new(), |mut all, id| {
+        let _ = write!(all, r#"<t:AttachmentId Id="{}"/>"#, escape(id));
+        all
+    });
+    envelope(&format!(
+        r"<m:GetAttachment><m:AttachmentIds>{ids}</m:AttachmentIds></m:GetAttachment>"
+    ))
+}
+
+/// The pictures `GetAttachment` answered.
+///
+/// # Errors
+/// [`Error::Server`] for a fault or a refused request, [`Error::Xml`] for a reply that is no EWS.
+pub fn parse_attachments(xml: &str) -> Result<Vec<Picture>, Error> {
+    let doc = parse(xml)?;
+    fault(&doc)?;
+    Ok(doc
+        .descendants()
+        .filter(|n| is(n, MESSAGES, "GetAttachmentResponseMessage") && n.attribute("ResponseClass") == Some("Success"))
+        .flat_map(|m| m.descendants())
+        .filter(|n| is(n, TYPES, "FileAttachment"))
+        .map(|n| {
+            let field = |name| child(&n, name).map_or_default(|c| text(&c));
+            Picture {
+                content_id: field("ContentId"),
+                content_type: field("ContentType"),
+                content: field("Content"),
+            }
+        })
+        .collect())
 }
 
 /// Sends the message and keeps it in Sent Items.

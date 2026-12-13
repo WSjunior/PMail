@@ -106,7 +106,7 @@ component ComposeSheet
 
   view
     column testId="compose" position="absolute" right=24 bottom=24 width=600 z-index=20 border-radius=20 overflow="hidden"
-      background-color="rgba(255,255,255,0.97)"
+      background-color="#ffffff"
       box-shadow="inset 0 0 0 1px rgba(255,255,255,0.95), 0 30px 60px -20px rgba(15,40,100,0.5), 0 0 0 0.5px rgba(20,40,80,0.12)"
       animation=(still ? "none" : "sheetIn 440ms cubic-bezier(0.2, 0.9, 0.25, 1.05) both")
       -exact-exit-animation=(still ? "none" : "sheetOut 200ms cubic-bezier(0.4, 0, 1, 1) both")
@@ -123,9 +123,9 @@ component ComposeSheet
             Icon(name="close", ink="#334155", size=12)
       if formatting
         row testId="compose-format-bar" align-items="center" gap=1 padding="5px 12px" retainFocus=true
-          background-color="rgba(240,245,255,0.7)" border-bottom="1px solid rgba(20,40,80,0.06)"
+          background-color="#f5f8ff" border-bottom="1px solid rgba(20,40,80,0.06)"
           select value=editor.family change=pickFamily aria-label="Fonte" testId="format-family" font-size=12
-            width=112 height=26 padding="0 6px" border-radius=7 border-width=0 background-color="rgba(255,255,255,0.9)"
+            width=112 height=26 padding="0 6px" border-radius=7 border-width=0 background-color="#ffffff" color="#141b2b"
             option "Padrão" value=""
             option "Arial" value="Arial"
             option "Georgia" value="Georgia"
@@ -133,7 +133,7 @@ component ComposeSheet
             option "Courier New" value="Courier New"
           select value=(editor.size == 0 ? "" : `${editor.size}`) change=pickSize aria-label="Tamanho" testId="format-size"
             font-size=12 width=86 height=26 margin-left=4 padding="0 6px" border-radius=7 border-width=0
-            background-color="rgba(255,255,255,0.9)"
+            background-color="#ffffff" color="#141b2b"
             option "Pequeno" value="12"
             option "Normal" value=""
             option "Grande" value="18"

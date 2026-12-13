@@ -1,7 +1,7 @@
 //! PMail's data: what `app.contract`'s sources answer. `mail` reads a folder of the Exchange account through the
-//! `pmail-ews` helper, `folders` lists its own folders, `act` marks, flags and moves its messages and `deliver`
-//! sends; `inbox` and `groups` are the sample shown without an account. Guide:
-//! Exact's docs/reference.md, "Rust data sources".
+//! `pmail-ews` helper, `folders` lists its own folders, `page` is a message's HTML for the reading pane, `act`
+//! marks, flags and moves its messages and `deliver` sends; `inbox` and `groups` are the sample shown without an
+//! account. Guide: Exact's docs/reference.md, "Rust data sources".
 
 use exact_runner::{Answer, DataError, DataSource, Outcome, Store, Value};
 
@@ -33,7 +33,7 @@ impl DataSource for PMail {
     fn query(&mut self, source: &str, args: &[Value]) -> Result<Value, DataError> {
         // Storage and the helper are absent at build: these are read only at run time.
         match source {
-            "picture" | "deliver" | "act" => return Ok("".into()),
+            "picture" | "deliver" | "act" | "page" => return Ok("".into()),
             "folders" => return Ok(Vec::<MailFolder>::new().to_value()),
             "mail" => return Ok(account(Mailbox::Sample, mail_args(args)?.0)),
             _ => {}
@@ -63,6 +63,10 @@ impl DataSource for PMail {
                 Ok(Answer::Later(mail::list(folder, limit)))
             }
             "folders" => Ok(Answer::Later(mail::folders())),
+            "page" => {
+                let [id] = texts(args, "page")?;
+                Ok(Answer::Later(mail::body(id)))
+            }
             "act" => {
                 let [verb, ids] = texts(args, "act")?;
                 Ok(Answer::Later(mail::act(verb, ids)))
@@ -97,6 +101,7 @@ impl DataSource for PMail {
                 .collect::<Vec<_>>()
                 .to_value(),
             "deliver" => mail::sent(&outcome).into(),
+            "page" => mail::page(&outcome).into(),
             _ => return Err(DataError::UnknownSource(source.into())),
         };
         Ok(Answer::Now(value))

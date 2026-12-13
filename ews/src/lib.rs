@@ -3,6 +3,7 @@
 
 pub mod config;
 pub mod folders;
+pub mod html;
 pub mod mail;
 pub mod soap;
 pub mod transport;

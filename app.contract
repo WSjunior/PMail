@@ -12,15 +12,15 @@ font "Rubik"
 font "JetBrains Mono"
   100 800 = "assets/fonts/JetBrainsMono.ttf"
 
-use Message, Group, Media, ComposeState, matches, passes, isFlagged, isUnread, fileKind, Account, MailFolder from "./ui/model.contract"
-use Mono, Capsule, CapsuleButton, Pill, PillOn, Reply, AttachCard, reveal, fadeIn, pop from "./ui/theme.contract"
+use Message, Group, Media, ComposeState, matches, passes, isFlagged, isUnread, Account, MailFolder from "./ui/model.contract"
+use Mono, Capsule, CapsuleButton, Pill, PillOn, Reply, reveal, fadeIn from "./ui/theme.contract"
 use Icon from "./ui/icon.contract"
-use Avatar from "./ui/avatar.contract"
 use MessageRow from "./ui/message-row.contract"
 use GroupRow from "./ui/group-row.contract"
 use SideButton from "./ui/sidebar.contract"
 use SearchBox from "./ui/search.contract"
 use ComposeSheet from "./ui/compose.contract"
+use MessageHead, AttachmentCard from "./ui/message-head.contract"
 use Toast from "./ui/toast.contract"
 
 component PMail
@@ -32,6 +32,8 @@ component PMail
   resource groups = groups() as shape Group[] else empty()
   resource media = exactViewport() as shape Media
   resource editor = exactSurface("compose") as shape ComposeState else empty()
+  // The open message's HTML as the page the reading pane shows, a `data:` URL; empty when the helper failed.
+  resource page = page(openId) when mail.live and openId != "" as shape string else empty()
 
   // Where the list looks: "inbox", "vip", "flagged", "sent", "archive", "trash", one of the account's folders
   // ("id:" and its id) or an account's name.
@@ -103,10 +105,13 @@ component PMail
   // The rows j and k walk, top to bottom, skipping closed groups.
   derive navIds = priority.concat(openBundled.filter(m => firstIds.includes(m.group))).concat(today).concat(openBundled.filter(m => not firstIds.includes(m.group))).concat(yesterday).concat(earlier).map(m => m.id)
   derive open = inbox.filter(m => m.id == selected)
+  // The open message's id once it is one of the account's: never the sample's, which the helper cannot read.
+  derive openId = match open.at(0) { case some(m) => m.id, case none => "" }
   derive hits = live.filter(m => matches(m, query)).slice(0, 5)
   derive unreadLive = live.filter(m => isUnread(m, seen))
   derive selectedFlagged = open.filter(m => isFlagged(m, flagOn, flagOff)).length > 0
   derive title = (box == "inbox" ? "Entrada" : box == "vip" ? "VIPs" : box == "flagged" ? "Sinalizados" : box == "sent" ? "Enviados" : box == "archive" ? "Arquivo" : box == "trash" ? "Lixeira" : box.startsWith("id:") ? boxes.filter(f => `id:${f.id}` == box).map(f => f.name).join("") : box)
+  derive htmlView = mail.live and open.length > 0 and (pending(page) or page != "")
   derive toastKeys = [toastSeq].filter(s => toast != "")
   derive thumbHeight = max(28, listPort * listPort / max(1, listContent + 20))
   derive thumbTop = (listPort - thumbHeight) * min(1, listTop / max(1, listContent + 20 - listPort))
@@ -121,6 +126,11 @@ component PMail
   // New mail, and what another client changed.
   task poll when mail.live
     every(120000, poll)
+
+  // A link pressed in the message's page opens in the browser; the page never leaves the message.
+  action pageSaid(text: string)
+    if text.startsWith("open:")
+      openURL(text.slice(5))
 
   action listMeasured(width: number, height: number)
     listPort = height
@@ -513,61 +523,44 @@ component PMail
             Icon(name="inbox", ink="#c3cede", size=44)
             text "Nenhuma mensagem aberta" font-size=14 font-weight=500 color="#6f7b8f"
             text "Escolha uma na lista ou use j e k." font-size=12.5 color="#94a3b8"
-        scroll id="message-body" position="absolute" inset=0 padding="72px 46px 40px"
-          for m in open key=m.id
-            column gap=0 max-width=760 animation=(still ? "none" : "reveal 280ms cubic-bezier(0.2, 0.8, 0.2, 1) both")
-              text m.subject role="heading" aria-level=2 font-size=24 font-weight=650 margin="8px 0 16px" testId="detail-subject"
-              row gap=14 row-gap=8 align-items="center" flex-wrap="wrap"
-                column box-shadow="0 6px 14px -6px rgba(15,40,100,0.4)" border-radius=22
-                  Avatar(initials=m.initials, from=m.tintFrom, to=m.tintTo, size=44)
-                // One line each: a narrow pane cuts the name and the address short instead of wrapping them, and the
-                // date drops below them when the row has no room left for it.
-                column flex=1 min-width=110 gap=1
-                  text m.fromName font-weight=600 font-size=15 line-clamp=1 testId="detail-from"
-                  text m.fromAddress class=Mono font-size=12 color="#7c8798" line-clamp=1
-                  text `Para: você · ${m.account}` font-size=12 color="#7c8798" line-clamp=1
-                column align-items="flex-end" gap=6 flex-shrink=0 margin-left="auto"
-                  text m.date class=Mono font-size=12 color="#7c8798" white-space="nowrap"
-                  if isFlagged(m, flagOn, flagOff)
-                    row gap=5 align-items="center" padding="2px 8px" border-radius=999 background-color="#fff1e6" testId="detail-flag"
-                      animation=(still ? "none" : "pop 360ms cubic-bezier(0.34, 1.56, 0.64, 1) both")
-                      Icon(name="flagfill", ink="#f97316", size=11)
-                      text "Sinalizada" font-size=11.5 font-weight=500 color="#c2410c"
-              row align-items="center" gap=10 margin="16px 0 18px"
-                view flex=1 height=1 background-color="rgba(20,40,80,0.08)"
-                row class=Capsule
-                  button appearance="none" class=CapsuleButton press=trashSelected aria-label="Apagar"
-                    Icon(name="trash", ink="#334155", size=14)
-                  view width=1 height=16 background-color="rgba(20,40,80,0.12)"
-                  button appearance="none" class=CapsuleButton press=reply aria-label="Responder"
-                    Icon(name="reply", ink="#334155", size=14)
-                  button appearance="none" class=CapsuleButton press=replyAll aria-label="Responder a todos"
-                    Icon(name="replyall", ink="#334155", size=14)
-                  button appearance="none" class=CapsuleButton press=forward aria-label="Encaminhar"
-                    Icon(name="forward", ink="#334155", size=14)
-                view flex=1 height=1 background-color="rgba(20,40,80,0.08)"
-              if m.summary != ""
-                column border-radius=16 padding="14px 16px" margin-bottom=22 gap=6
-                  background-image="linear-gradient(135deg, rgba(47,107,255,0.09), rgba(56,189,248,0.07) 60%, rgba(47,107,255,0.04))"
-                  box-shadow="inset 0 0 0 1px rgba(47,107,255,0.18)"
-                  row gap=8 align-items="center"
-                    Icon(name="sparkle", ink="#2563eb", size=15)
-                    text "Resumo" font-size=12 font-weight=600 color="#2563eb"
-                  text m.summary font-size=13.5 line-height=1.55 color="#2f3a4d" testId="detail-summary"
-                  if m.replies.length > 0
-                    row gap=8 margin-top=6 flex-wrap="wrap"
-                      for r, i in m.replies key=r
-                        button appearance="none" class=Reply press=replyWith(r) testId=`quick-reply-${i}`
-                          text r
-              text m.body font-size=14.5 line-height=1.65 color="#253042" white-space="pre-wrap" overflow-wrap="anywhere" hyphens="none" testId="detail-body"
-              if m.attachment != ""
-                button appearance="none" class=AttachCard margin-top=20 align-self="flex-start" aria-label=`Anexo ${m.attachment}`
-                  column width=36 height=40 border-radius=8 align-items="center" justify-content="center"
-                    background-image=(fileKind(m.attachment) == "PDF" ? "linear-gradient(180deg, #ff6b6b, #e24848)" : "linear-gradient(180deg, #5ab0ff, #2f6bff)")
-                    text fileKind(m.attachment) color="#ffffff" font-size=9.5 font-weight=700
-                  column gap=2 align-items="flex-start"
-                    text m.attachment font-size=13 font-weight=500 color="#141b2b"
-                    text m.attachmentSize class=Mono font-size=11 color="#7c8798"
+        // A live message shows its HTML, cleaned by the helper, in a sandboxed frame under a head that stays put;
+        // the sample, or a message whose page failed, shows its text, which scrolls with its head.
+        if htmlView
+          column position="absolute" inset=0 padding-top=72
+            for m in open key=m.id
+              column padding="0 46px" animation=(still ? "none" : "reveal 280ms cubic-bezier(0.2, 0.8, 0.2, 1) both")
+                MessageHead(m=m, flagged=isFlagged(m, flagOn, flagOff), still=still, trash=trashSelected, reply=reply, replyAll=replyAll, forward=forward)
+                if m.attachment != ""
+                  row margin-bottom=12
+                    AttachmentCard(name=m.attachment, size=m.attachmentSize)
+            if page != ""
+              iframe id="message-page" src=page sandbox="allow-scripts" message=pageSaid flex=1 min-height=0 width="100%"
+                border-width=0 aria-label="Mensagem" testId="detail-page"
+            else
+              column flex=1 align-items="center" padding-top=40 testId="page-loading"
+                text "Carregando a mensagem…" font-size=13 color="#94a3b8"
+        else
+          scroll id="message-body" position="absolute" inset=0 padding="72px 46px 40px"
+            for m in open key=m.id
+              column gap=0 max-width=760 animation=(still ? "none" : "reveal 280ms cubic-bezier(0.2, 0.8, 0.2, 1) both")
+                MessageHead(m=m, flagged=isFlagged(m, flagOn, flagOff), still=still, trash=trashSelected, reply=reply, replyAll=replyAll, forward=forward)
+                if m.summary != ""
+                  column border-radius=16 padding="14px 16px" margin-bottom=22 gap=6
+                    background-image="linear-gradient(135deg, rgba(47,107,255,0.09), rgba(56,189,248,0.07) 60%, rgba(47,107,255,0.04))"
+                    box-shadow="inset 0 0 0 1px rgba(47,107,255,0.18)"
+                    row gap=8 align-items="center"
+                      Icon(name="sparkle", ink="#2563eb", size=15)
+                      text "Resumo" font-size=12 font-weight=600 color="#2563eb"
+                    text m.summary font-size=13.5 line-height=1.55 color="#2f3a4d" testId="detail-summary"
+                    if m.replies.length > 0
+                      row gap=8 margin-top=6 flex-wrap="wrap"
+                        for r, i in m.replies key=r
+                          button appearance="none" class=Reply press=replyWith(r) testId=`quick-reply-${i}`
+                            text r
+                text m.body font-size=14.5 line-height=1.65 color="#253042" white-space="pre-wrap" overflow-wrap="anywhere" hyphens="none" testId="detail-body"
+                if m.attachment != ""
+                  view margin-top=20
+                    AttachmentCard(name=m.attachment, size=m.attachmentSize)
         // The capsules float over the message.
         row position="absolute" top=14 left=22 right=22 gap=10 align-items="center" z-index=4
           row class=Capsule

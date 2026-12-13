@@ -23,7 +23,7 @@ component MessageRow
         Avatar(initials=m.initials, from=m.tintFrom, to=m.tintTo, size=34)
         column flex=1 min-width=0 gap=1
           row gap=5 align-items="center"
-            text m.fromName font-weight=(unread ? 650 : 600) font-size=13.5 line-clamp=1 flex-shrink=1
+            text m.fromName font-weight=(unread ? 650 : 450) font-size=13.5 line-clamp=1 flex-shrink=1
               color=(active ? "#ffffff" : "#141b2b") testId=`msg-from-${m.id}`
             if m.vip
               Icon(name="starfill", ink=(active ? "#ffffff" : "#e3a21a"), size=11)

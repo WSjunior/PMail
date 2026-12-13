@@ -47,14 +47,16 @@ Portuguese.
   builds its types.
 - `data/` (`pmail-data`): the Exact adapter. It answers the view's sources, maps the model onto the generated
   shapes (`view.rs`) and holds the sample. It depends on `core`, never the other way. Its `mail` source reads a
-  folder of the account, `folders` lists the account's own mail folders as a tree, `act` marks, flags and moves
-  messages and `deliver` sends, each by starting `pmail-ews`
+  folder of the account, `folders` lists the account's own mail folders as a tree, `page` gives the open message's
+  HTML as a `data:` URL for the reading pane's sandboxed frame, `act` marks, flags and moves messages and `deliver`
+  sends, each by starting `pmail-ews`
   with `@exact/child-process` (`data/src/mail.rs`).
 - `ews/` (`pmail-ews`): a helper program that talks to Exchange over EWS with NTLM and prints JSON. Exact's data
   code has only fetch, whose pooled connections cannot carry NTLM's connection-bound handshake, and no socket for
   IMAP or SMTP; the helper is found on the login shell's `PATH` (grant `process.spawn path:pmail-ews`), so Linux and
-  macOS only. Its account file and commands are in `ews/src/config.rs` and `ews/src/main.rs`. With no account
-  file, the app shows the sample inbox.
+  macOS only. Its account file and commands are in `ews/src/config.rs` and `ews/src/main.rs`; `body` cleans a
+  message's HTML with ammonia and inlines its `cid:` pictures (`ews/src/html.rs`). With no account file, the app
+  shows the sample inbox.
 - `tray/` (`pmail-tray`): the Linux tray companion, a separate program because an Exact app cannot own a tray icon
   and mail is watched with the window closed. It follows PDesk's tray: `tray-icon` on a tao loop, the left click
   through libayatana-appindicator's `activate` signal (`tray/src/indicator.rs`, the crate's only `unsafe`), no icon
@@ -107,10 +109,13 @@ cargo +1.100.1 test --manifest-path .exact/gpu/Cargo.toml -p pmail-editor -p pma
 `cargo build --release --manifest-path .exact/shells/Cargo.toml -p pmail-ews`, then copy `target/release/pmail-ews`
 onto the `PATH` (`~/.local/bin`). An agent drive starts it only when named: `--process path:pmail-ews=real` reads
 the real account, and without it the app falls back to the sample. `app.test.contract` fails the `mail` source
-for every test and scripts `mail`, `folders`, `act` and `deliver` with `answer source` where a test needs an account.
+for every test and scripts `mail`, `folders`, `page`, `act` and `deliver` with `answer source` where a test needs an
+account.
 
-On Linux only Wayland on Hyprland matters: no X11 and no Xvfb. A headless drive (`exact.mjs agent linux`) draws the
-compose canvas only under `EXACT_GPU_RENDER=1`; without it the screenshot shows the canvas flat. A drive reads
+On Linux only Wayland on Hyprland matters: no X11 and no Xvfb. The compose canvas draws only under
+`EXACT_GPU_RENDER=1`, in a drive (`exact.mjs agent linux`) and in a real launch alike; without it the canvas is flat
+and takes no clicks. A drive shows the reading pane's frame only after `clock +3000 real`, and its taps do not reach
+the frame: clicks inside a message are tested in a real window in a headless sway with a virtual pointer. A drive reads
 dropped files only with a scratch store (`--storage <name>`). To drive a formatted paste without touching the
 desktop's clipboard, run a headless sway (`WLR_BACKENDS=headless sway`), put the HTML on its clipboard with
 `wl-copy --type text/html` and give the drive its `WAYLAND_DISPLAY`.

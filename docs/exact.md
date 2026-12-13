@@ -62,10 +62,29 @@ when worth fixing, an issue or pull request upstream (in English).
   a blur could only ever blur the app's own background. This is a pull request candidate.
 - A visible window paints with the GPU (vello over Vulkan) and still presents through `softbuffer`: every frame is
   read back from the GPU and copied into the window's shared-memory buffer (about 3 ms at 2553x1376).
+- A `canvas surface=` (the compose editor) draws only when `EXACT_GPU_RENDER=1` is set
+  (`host/painted/src/surfaces.rs`); without it the canvas stays flat, takes no clicks and lets what is behind it
+  show. The Windows host sets it itself; the Linux host does not, so the `.desktop` file needs
+  `Exec=env EXACT_GPU_RENDER=1 <binary>`. This is a pull request candidate.
+- Fonts and other assets are read relative to the working directory: start the binary from the repository's root
+  (`Path=` in the `.desktop` file). From elsewhere every declared font fails (`[Fonts] font.registration.failed`)
+  and the app falls back to a system face.
+- A `select` draws its label in the system scheme's text colour: under a dark desktop theme it is white on PMail's
+  white control. Give every `select` an explicit `color`.
 - The `.desktop` file `bun exact.mjs linux` writes has no `Icon=` line, though `app.json` lists the icons: on
   Wayland the dock and the launcher take the icon only from that file, so the app shows a generic one. Install
   `assets/icon/` into `~/.local/share/icons/hicolor/<size>/apps/dev.wsjunior.pmail.png` and add
   `Icon=dev.wsjunior.pmail`. This is a pull request candidate.
+
+## Frames (iframe) on Linux
+
+- WPE WebKit paints the frame on its own time: a drive shows it only after `clock +3000 real`, and a screenshot
+  taken right after `clock settle` shows an empty box.
+- The drive's taps (`tap <id> at x y`, `tap app at x y`) do not reach the frame's guest. Test a click inside a
+  message in a real window: a headless sway (`WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 sway`) with a virtual
+  pointer that stays alive (`wlrctl` creates and drops one per call, and the seat loses its pointer in between).
+- A sandboxed guest's `parent.postMessage(text, '*')` reaches the frame's `message=` action, and `openURL` runs
+  `gio open` (else `xdg-open`) from the login shell's `PATH`.
 
 ## Clipboard and files
 
@@ -84,10 +103,15 @@ when worth fixing, an issue or pull request upstream (in English).
 - `@exact/child-process` is the way out of data code on desktop: a Rust source answers
   `Answer::Later(exact_data::process::exec_file(...))` and reads `exec_reply` in `parse`. Linux and macOS only;
   Windows, Android, iOS and the web refuse every name.
-- The request reserves about twice `maxBuffer` in base64 against the independent lane's budget (about 68 MiB here):
-  16 MiB was refused before the program ran (`fulfil … refused: This request needs …`), 4 MiB passes.
-- Under the agent a `path:` program runs only when the drive names it: `--process path:pmail-ews=real`, a file or a
+- `maxBuffer` takes 1 byte to 16 MiB, but the request's ceiling is twice `maxBuffer` in base64 plus 64 KiB
+  (`data/src/process.rs` in Exact), and the host reserves twice that against the independent lane's 68 MiB: above
+  about 13 MiB it is refused before the program runs (`fulfil … refused: This request needs …`). PMail asks 12 MiB
+  for a message's page and 4 MiB elsewhere. A limit the API accepts and the host refuses is a pull request candidate.
+- Under the agent a `path:` program runs only when the drive names it: `--process path:pmail-ews=real`, a file that
+  runs in its place (a read-only wrapper that drops `act` and `send` lets a drive read the real account) or a
   `script:` JSON. Unnamed, the request is refused and `parse` sees a failed outcome.
+- Outside the agent a `path:` program is found on the login shell's `PATH`, not the launching process's: a wrapper
+  put first on `PATH` for one launch is not used.
 - The agent sets `TZ` to its own time zone (UTC by default), and a child inherits it: times a child formats come out
   in UTC under a drive, in the system's zone in a real launch.
 - A write is a `mutation` (`send m = source(args)`): `queue` keeps the order of writes made one after the other,
