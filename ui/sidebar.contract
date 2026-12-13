@@ -11,15 +11,17 @@ component SideButton
     ink: string
     dot: string
     count: number
+    // How deep a mailbox folder sits under a top one.
+    indent: number
     active: bool
     pick: action
   view
     button appearance="none" class=(active ? SideItemOn : SideItem) press=pick(box) testId=`box-${box}`
-      aria-current=(active ? "page" : "false")
+      aria-current=(active ? "page" : "false") padding-left=(10 + indent * 16)
       if dot != ""
         view width=9 height=9 border-radius=3 background-color=dot margin="0 4px"
       else
         Icon(name=icon, ink=ink, size=17)
-      text label flex=1 font-size=13.5 font-weight=(active ? 550 : 400) text-align="start" color="#141b2b"
+      text label flex=1 min-width=0 line-clamp=1 font-size=13.5 font-weight=(active ? 550 : 400) text-align="start" color="#141b2b"
       if count > 0
         text count.toString() class=Mono font-size=11.5 color="#7c8798"

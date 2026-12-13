@@ -2,7 +2,10 @@
 //! `{"ok": false, "kind": "…", "error": "…"}`, which the app's data source reads.
 //!
 //! - `pmail-ews list FOLDER [LIMIT]`: a folder's newest messages, `messages` (default 50), and `more` when older
-//!   ones are left. FOLDER is `inbox`, `sentitems`, `drafts`, `deleteditems`, `junkemail` or `archive`.
+//!   ones are left. FOLDER is `inbox`, `sentitems`, `drafts`, `deleteditems`, `junkemail`, `archive`, or
+//!   `id:` and a folder id from `folders`.
+//! - `pmail-ews folders`: the mailbox's own mail folders, `folders`, each with its depth and unread count, in the
+//!   sidebar's order; the ones the sidebar has a row for (Inbox, Sent, Archive…) are left out.
 //! - `pmail-ews act VERB IDS`: `read`, `unread`, `flag`, `unflag`, or a move, `archive`, `trash` or `inbox`, on
 //!   the comma-separated message ids.
 //! - `pmail-ews send`: sends the JSON on stdin, `{"to", "cc", "subject", "html"}`, the addresses comma-separated;
@@ -14,7 +17,7 @@ use std::process::ExitCode;
 use pmail_ews::mail::{Mail, addresses};
 use pmail_ews::soap::{self, Change, Outgoing, Place, Reference, Respond};
 use pmail_ews::transport::Session;
-use pmail_ews::{Error, config};
+use pmail_ews::{Error, config, folders};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -47,8 +50,9 @@ fn main() -> ExitCode {
         (Some("list"), Some(folder), limit) => list(folder, limit.and_then(|n| n.parse().ok()).unwrap_or(50)),
         (Some("act"), Some(verb), Some(ids)) => act(verb, ids),
         (Some("send"), ..) => send(),
+        (Some("folders"), ..) => folders(),
         _ => Err(Error::Config(
-            "uso: pmail-ews list PASTA [LIMITE] | pmail-ews act AÇÃO IDS | pmail-ews send < rascunho.json".into(),
+            "uso: pmail-ews list PASTA [LIMITE] | pmail-ews folders | pmail-ews act AÇÃO IDS | pmail-ews send < rascunho.json".into(),
         )),
     };
     let (value, code) = match reply {
@@ -78,7 +82,10 @@ fn list(folder: &str, limit: u32) -> Result<Value, Error> {
             // A mailbox nobody archived from yet has no Archive: an empty folder, not an error.
             None => return Ok(json!({ "messages": [], "more": false })),
         },
-        _ => return Err(Error::Config(format!("pasta desconhecida: {folder}"))),
+        _ => match folder.strip_prefix("id:") {
+            Some(id) if !id.is_empty() => Place::Id(id),
+            _ => return Err(Error::Config(format!("pasta desconhecida: {folder}"))),
+        },
     };
     let page = soap::parse_find(&session.post(&soap::find(&place, limit))?)?;
     let items = if page.ids.is_empty() {
@@ -131,6 +138,21 @@ fn act(verb: &str, ids: &str) -> Result<Value, Error> {
     };
     soap::parse_done(&session.post(&soap::move_items(&ids, &to))?, "MoveItemResponseMessage")?;
     Ok(json!({}))
+}
+
+fn folders() -> Result<Value, Error> {
+    let session = Session::new(config::load()?);
+    let mut hidden = soap::parse_known(&session.post(&soap::known_folders(&[
+        "inbox",
+        "sentitems",
+        "deleteditems",
+        "drafts",
+        "junkemail",
+        "outbox",
+    ]))?)?;
+    hidden.extend(archive_id(&session)?);
+    let all = soap::parse_folders(&session.post(&soap::folders())?)?;
+    Ok(json!({ "folders": folders::tree(all, &hidden) }))
 }
 
 fn archive_id(session: &Session) -> Result<Option<String>, Error> {

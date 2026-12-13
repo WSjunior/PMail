@@ -59,6 +59,17 @@ pub enum Change {
     Flag(bool),
 }
 
+/// A folder as `FindFolder` answered it.
+#[derive(Debug, Clone, Default)]
+pub struct Folder {
+    pub id: String,
+    pub parent: String,
+    pub name: String,
+    /// `IPF.Note` for mail; a calendar or contacts folder has its own.
+    pub class: String,
+    pub unread: u32,
+}
+
 /// One page of a folder's ids, and whether older ones are left.
 #[derive(Debug, Clone, Default)]
 pub struct Page {
@@ -266,6 +277,70 @@ pub fn parse_change_key(xml: &str) -> Result<String, Error> {
         .and_then(|n| n.attribute("ChangeKey"))
         .map(str::to_owned)
         .ok_or_else(|| Error::Xml("sem ChangeKey".into()))
+}
+
+/// Every folder under the mailbox's top one, with its parent, class and unread count.
+#[must_use]
+pub fn folders() -> String {
+    envelope(
+        r#"<m:FindFolder Traversal="Deep"><m:FolderShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties><t:FieldURI FieldURI="folder:DisplayName"/><t:FieldURI FieldURI="folder:ParentFolderId"/><t:FieldURI FieldURI="folder:FolderClass"/><t:FieldURI FieldURI="folder:UnreadCount"/></t:AdditionalProperties></m:FolderShape><m:ParentFolderIds><t:DistinguishedFolderId Id="msgfolderroot"/></m:ParentFolderIds></m:FindFolder>"#,
+    )
+}
+
+/// The folders `FindFolder` answered, whatever their kind.
+///
+/// # Errors
+/// [`Error::Server`] for a fault or a refused request, [`Error::Xml`] for a reply that is no EWS.
+pub fn parse_folders(xml: &str) -> Result<Vec<Folder>, Error> {
+    let doc = parse(xml)?;
+    let message = single(&doc, "FindFolderResponseMessage")?;
+    let id = |node: &Node, name| {
+        child(node, name)
+            .and_then(|n| n.attribute("Id"))
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let field = |node: &Node, name| child(node, name).map_or_default(|n| text(&n));
+    Ok(message
+        .descendants()
+        .filter(|n| is(n, TYPES, "Folders"))
+        .flat_map(|folders| folders.children().filter(Node::is_element))
+        .map(|f| Folder {
+            id: id(&f, "FolderId"),
+            parent: id(&f, "ParentFolderId"),
+            name: field(&f, "DisplayName"),
+            class: field(&f, "FolderClass"),
+            unread: field(&f, "UnreadCount").parse().unwrap_or(0),
+        })
+        .collect())
+}
+
+/// The ids of the folders Exchange names (`inbox`, `sentitems`…), which the sidebar has its own rows for.
+#[must_use]
+pub fn known_folders(names: &[&str]) -> String {
+    let ids = names.iter().fold(String::new(), |mut all, name| {
+        let _ = write!(all, "{}", folder_id(&Place::Known(name)));
+        all
+    });
+    envelope(&format!(
+        r"<m:GetFolder><m:FolderShape><t:BaseShape>IdOnly</t:BaseShape></m:FolderShape><m:FolderIds>{ids}</m:FolderIds></m:GetFolder>"
+    ))
+}
+
+/// The ids `GetFolder` found; a folder the mailbox lacks is left out.
+///
+/// # Errors
+/// [`Error::Server`] for a fault, [`Error::Xml`] for a reply that is no EWS.
+pub fn parse_known(xml: &str) -> Result<Vec<String>, Error> {
+    let doc = parse(xml)?;
+    fault(&doc)?;
+    Ok(doc
+        .descendants()
+        .filter(|n| is(n, MESSAGES, "GetFolderResponseMessage") && n.attribute("ResponseClass") == Some("Success"))
+        .flat_map(|m| m.descendants().filter(|n| is(n, TYPES, "FolderId")))
+        .filter_map(|n| n.attribute("Id"))
+        .map(str::to_owned)
+        .collect())
 }
 
 /// The top folder named `name`, such as the Archive Outlook keeps beside the inbox.

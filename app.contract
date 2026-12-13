@@ -12,7 +12,7 @@ font "Rubik"
 font "JetBrains Mono"
   100 800 = "assets/fonts/JetBrainsMono.ttf"
 
-use Message, Group, Media, ComposeState, matches, passes, isFlagged, isUnread, fileKind, Account from "./ui/model.contract"
+use Message, Group, Media, ComposeState, matches, passes, isFlagged, isUnread, fileKind, Account, MailFolder from "./ui/model.contract"
 use Mono, Capsule, CapsuleButton, Pill, PillOn, Reply, AttachCard, reveal, fadeIn, pop from "./ui/theme.contract"
 use Icon from "./ui/icon.contract"
 use Avatar from "./ui/avatar.contract"
@@ -26,12 +26,15 @@ use Toast from "./ui/toast.contract"
 component PMail
   // The configured Exchange account's folder, read by the pmail-ews helper; without one, the sample inbox.
   resource mail = mail(folder, limit) as shape Account else empty()
+  // The account's own folders, which the sidebar lists under Pastas; a box `id:<folder id>` reads one.
+  resource boxes = folders() as shape MailFolder[] else empty()
   resource sample = inbox() as shape Message[] else empty()
   resource groups = groups() as shape Group[] else empty()
   resource media = exactViewport() as shape Media
   resource editor = exactSurface("compose") as shape ComposeState else empty()
 
-  // Where the list looks: "inbox", "vip", "flagged", "sent", "archive", "trash" or an account's name.
+  // Where the list looks: "inbox", "vip", "flagged", "sent", "archive", "trash", one of the account's folders
+  // ("id:" and its id) or an account's name.
   state box = "inbox"
   // How many of the folder's newest messages the list asks for; "Carregar mais" asks for more.
   state limit = 50
@@ -63,6 +66,10 @@ component PMail
   // attaches the original.
   state replyMode = ""
   state replyRef = ""
+  // The list's own scroll thumb: the port's height, its content's and how far it has scrolled.
+  state listPort = 0
+  state listContent = 0
+  state listTop = 0
 
   // Each answers "" once the server did it, else why not.
   mutation delivery as shape string refreshes mail then settleSend
@@ -71,14 +78,14 @@ component PMail
 
   derive still = media.prefersReducedMotion
   // The server folder the box reads; VIPs, Sinalizados and the accounts filter the inbox.
-  derive folder = (box == "sent" ? "sentitems" : box == "archive" ? "archive" : box == "trash" ? "deleteditems" : "inbox")
+  derive folder = (box.startsWith("id:") ? box : box == "sent" ? "sentitems" : box == "archive" ? "archive" : box == "trash" ? "deleteditems" : "inbox")
   // An answer for another folder is not this box's list: it waits for its own.
   derive shownFolder = mail.live and mail.folder == folder
   derive loading = pending(mail) and not shownFolder
   derive inbox = (mail.live ? (shownFolder ? mail.messages : []) : pending(mail) ? [] : sample)
   // Archived, deleted or moved back by the person: out of the list before the server has it.
   derive live = inbox.filter(m => not archived.includes(m.id) and not deleted.includes(m.id))
-  derive inBox = (mail.live and (box == "sent" or box == "archive" or box == "trash") ? live : box == "sent" ? [] : box == "archive" ? inbox.filter(m => archived.includes(m.id)) : box == "trash" ? inbox.filter(m => deleted.includes(m.id)) : box == "vip" ? live.filter(m => m.vip) : box == "flagged" ? live.filter(m => isFlagged(m, flagOn, flagOff)) : box == "inbox" ? live : live.filter(m => m.account == box))
+  derive inBox = (mail.live and (box == "sent" or box == "archive" or box == "trash" or box.startsWith("id:")) ? live : box == "sent" ? [] : box == "archive" ? inbox.filter(m => archived.includes(m.id)) : box == "trash" ? inbox.filter(m => deleted.includes(m.id)) : box == "vip" ? live.filter(m => m.vip) : box == "flagged" ? live.filter(m => isFlagged(m, flagOn, flagOff)) : box == "inbox" ? live : live.filter(m => m.account == box))
   derive searching = query.trim() != "" or filter != ""
   // Groups fold only the primary tab of the unified inbox; a search or another tab lists every message.
   derive grouping = box == "inbox" and category == "primary" and not searching
@@ -99,8 +106,10 @@ component PMail
   derive hits = live.filter(m => matches(m, query)).slice(0, 5)
   derive unreadLive = live.filter(m => isUnread(m, seen))
   derive selectedFlagged = open.filter(m => isFlagged(m, flagOn, flagOff)).length > 0
-  derive title = (box == "inbox" ? "Entrada" : box == "vip" ? "VIPs" : box == "flagged" ? "Sinalizados" : box == "sent" ? "Enviados" : box == "archive" ? "Arquivo" : box == "trash" ? "Lixeira" : box)
+  derive title = (box == "inbox" ? "Entrada" : box == "vip" ? "VIPs" : box == "flagged" ? "Sinalizados" : box == "sent" ? "Enviados" : box == "archive" ? "Arquivo" : box == "trash" ? "Lixeira" : box.startsWith("id:") ? boxes.filter(f => `id:${f.id}` == box).map(f => f.name).join("") : box)
   derive toastKeys = [toastSeq].filter(s => toast != "")
+  derive thumbHeight = max(28, listPort * listPort / max(1, listContent + 20))
+  derive thumbTop = (listPort - thumbHeight) * min(1, listTop / max(1, listContent + 20 - listPort))
 
   task hideToast when toast != "" key=toastSeq
     after(4500, dismissToast)
@@ -112,6 +121,15 @@ component PMail
   // New mail, and what another client changed.
   task poll when mail.live
     every(120000, poll)
+
+  action listMeasured(width: number, height: number)
+    listPort = height
+
+  action listContentMeasured(width: number, height: number)
+    listContent = height
+
+  action listScrolled(x: number, y: number)
+    listTop = y
 
   action pick(id: string)
     selected = id
@@ -175,7 +193,11 @@ component PMail
     else
       archived = archived.concat([id])
       say("De volta à Entrada", "inbox", id, kind)
-    selected = (below != "" ? below : above)
+    let next = (below != "" ? below : above)
+    if next != ""
+      pick(next)
+    else
+      selected = ""
   action archiveSelected
     if selected != ""
       if mail.live and (box == "archive" or box == "trash")
@@ -321,11 +343,11 @@ component PMail
       say(`Não foi enviada: ${reply}`, "send", "", "")
   action sayMailError
     say(`Não consegui ler a conta: ${mail.error}`, "send", "", "")
-  // Opened for the person, not by them: it stays unread.
+  // A message shown in the reading pane is read, whether the person picked it or it opened by itself.
   action pickNewest
     match navIds.at(0)
       case some(id)
-        selected = id
+        pick(id)
       case none
         selected = selected
   action closeCompose
@@ -368,23 +390,30 @@ component PMail
       background-image="radial-gradient(70% 60% at 0% 0%, rgba(125,175,255,0.55), transparent 70%), radial-gradient(60% 60% at 100% 0%, rgba(90,205,255,0.35), transparent 70%), radial-gradient(80% 70% at 40% 100%, rgba(160,195,255,0.45), transparent 70%), radial-gradient(50% 50% at 100% 100%, rgba(40,100,230,0.20), transparent 70%)"
 
       // Sidebar: a glass panel standing off the window's edge.
-      column width=232 flex-shrink=0 margin=10 padding="14px 10px" border-radius=18 gap=2
+      column width=232 flex-shrink=0 min-height=0 margin=10 border-radius=18
         background-color="rgba(255,255,255,0.58)"
         box-shadow="inset 0 0 0 1px rgba(255,255,255,0.8), 0 8px 24px -10px rgba(30,60,130,0.28)"
-        text "Favoritos" font-size=11 font-weight=600 color="#7c8798" padding="10px 10px 6px"
-        SideButton(box="inbox", label="Entrada unificada", icon="inbox", ink="#2f6bff", dot="", count=unreadLive.length, active=(box == "inbox"), pick=pickBox)
-        SideButton(box="vip", label="VIPs", icon="star", ink="#e3a21a", dot="", count=live.filter(m => m.vip).length, active=(box == "vip"), pick=pickBox)
-        SideButton(box="flagged", label="Sinalizados", icon="flag", ink="#f97316", dot="", count=live.filter(m => isFlagged(m, flagOn, flagOff)).length, active=(box == "flagged"), pick=pickBox)
-        if mail.live
-          SideButton(box="sent", label="Enviados", icon="send", ink="#64748b", dot="", count=0, active=(box == "sent"), pick=pickBox)
-        SideButton(box="archive", label="Arquivo", icon="archive", ink="#64748b", dot="", count=(mail.live ? 0 : archived.length), active=(box == "archive"), pick=pickBox)
-        SideButton(box="trash", label="Lixeira", icon="trash", ink="#64748b", dot="", count=(mail.live ? 0 : deleted.length), active=(box == "trash"), pick=pickBox)
-        text "Contas" font-size=11 font-weight=600 color="#7c8798" padding="14px 10px 6px"
-        if not mail.live
-          SideButton(box="Pessoal", label="Pessoal", icon="", ink="", dot="#ea4335", count=unreadLive.filter(m => m.account == "Pessoal").length, active=(box == "Pessoal"), pick=pickBox)
-        SideButton(box="Trabalho", label="Trabalho", icon="", ink="", dot="#2f6bff", count=unreadLive.filter(m => m.account == "Trabalho").length, active=(box == "Trabalho"), pick=pickBox)
-        if not mail.live
-          SideButton(box="Projetos", label="Projetos", icon="", ink="", dot="#14b8a6", count=unreadLive.filter(m => m.account == "Projetos").length, active=(box == "Projetos"), pick=pickBox)
+        // The account's folders can be many: the sidebar scrolls.
+        scroll id="sidebar" flex=1 min-height=0
+          column gap=2 padding="14px 10px"
+            text "Favoritos" font-size=11 font-weight=600 color="#7c8798" padding="10px 10px 6px"
+            SideButton(box="inbox", label="Entrada unificada", icon="inbox", ink="#2f6bff", dot="", count=unreadLive.length, indent=0, active=(box == "inbox"), pick=pickBox)
+            SideButton(box="vip", label="VIPs", icon="star", ink="#e3a21a", dot="", count=live.filter(m => m.vip).length, indent=0, active=(box == "vip"), pick=pickBox)
+            SideButton(box="flagged", label="Sinalizados", icon="flag", ink="#f97316", dot="", count=live.filter(m => isFlagged(m, flagOn, flagOff)).length, indent=0, active=(box == "flagged"), pick=pickBox)
+            if mail.live
+              SideButton(box="sent", label="Enviados", icon="send", ink="#64748b", dot="", count=0, indent=0, active=(box == "sent"), pick=pickBox)
+            SideButton(box="archive", label="Arquivo", icon="archive", ink="#64748b", dot="", count=(mail.live ? 0 : archived.length), indent=0, active=(box == "archive"), pick=pickBox)
+            SideButton(box="trash", label="Lixeira", icon="trash", ink="#64748b", dot="", count=(mail.live ? 0 : deleted.length), indent=0, active=(box == "trash"), pick=pickBox)
+            text "Contas" font-size=11 font-weight=600 color="#7c8798" padding="14px 10px 6px"
+            if not mail.live
+              SideButton(box="Pessoal", label="Pessoal", icon="", ink="", dot="#ea4335", count=unreadLive.filter(m => m.account == "Pessoal").length, indent=0, active=(box == "Pessoal"), pick=pickBox)
+            SideButton(box="Trabalho", label="Trabalho", icon="", ink="", dot="#2f6bff", count=unreadLive.filter(m => m.account == "Trabalho").length, indent=0, active=(box == "Trabalho"), pick=pickBox)
+            if not mail.live
+              SideButton(box="Projetos", label="Projetos", icon="", ink="", dot="#14b8a6", count=unreadLive.filter(m => m.account == "Projetos").length, indent=0, active=(box == "Projetos"), pick=pickBox)
+            if mail.live and boxes.length > 0
+              text "Pastas" font-size=11 font-weight=600 color="#7c8798" padding="14px 10px 6px"
+              for f in boxes key=f.id
+                SideButton(box=`id:${f.id}`, label=f.name, icon="folder", ink="#64748b", dot="", count=f.unread, indent=f.depth, active=(box == `id:${f.id}`), pick=pickBox)
 
       // List: category pills, the Priority block, then Today and Yesterday.
       column width=420 flex-shrink=0 min-height=0 border-right-width=1 border-right-style="solid" border-right-color="rgba(20,40,80,0.06)"
@@ -437,37 +466,43 @@ component PMail
               text "Tudo em dia" font-size=15 font-weight=600
               text "Nenhuma mensagem aqui." font-size=12.5 color="#7c8798"
         else
-          scroll id="inbox-list" flex=1 min-height=0 padding="0 12px 20px 14px"
-            if priority.length > 0
-              column border-radius=16 padding="6px 4px 4px" margin-bottom=4
-                background-image="linear-gradient(180deg, #f3f8ff, #e8f1ff)"
-                box-shadow="inset 0 1px 0 rgba(255,255,255,0.9), 0 10px 26px -14px rgba(30,80,200,0.40), 0 0 0 1px rgba(47,107,255,0.14)"
-                -exact-layout-transition=(still ? "none" : "320ms cubic-bezier(0.2, 0.8, 0.2, 1)")
-                row justify-content="space-between" padding="6px 8px 6px"
-                  text "Prioridade" font-size=12 font-weight=600 color="#1d4ed8"
-                  text priority.length.toString() class=Mono font-size=12 color="#1d4ed8"
-                for m, i in priority key=m.id
-                  MessageRow(m=m, active=(m.id == selected), unread=isUnread(m, seen), flagged=isFlagged(m, flagOn, flagOff), delay=(i * 40), still=still, pick=pick)
-            if today.length > 0 or firstGroups.length > 0 or laterGroups.length > 0
-              text "Hoje" font-size=12 font-weight=600 color="#6f7b8f" padding="12px 8px 6px"
-            for g, i in firstGroups key=g.id
-              GroupRow(g=g, items=bundled.filter(m => m.group == g.id), open=expanded.includes(g.id), selected=selected, seen=seen, flagOn=flagOn, flagOff=flagOff, delay=((i + 3) * 40), still=still, toggle=toggleGroup, pick=pick)
-            for m, i in today key=m.id
-              MessageRow(m=m, active=(m.id == selected), unread=isUnread(m, seen), flagged=isFlagged(m, flagOn, flagOff), delay=((i + 4) * 40), still=still, pick=pick)
-            for g, i in laterGroups key=g.id
-              GroupRow(g=g, items=bundled.filter(m => m.group == g.id), open=expanded.includes(g.id), selected=selected, seen=seen, flagOn=flagOn, flagOff=flagOff, delay=((i + 7) * 40), still=still, toggle=toggleGroup, pick=pick)
-            if yesterday.length > 0
-              text "Ontem" font-size=12 font-weight=600 color="#6f7b8f" padding="12px 8px 6px"
-            for m, i in yesterday key=m.id
-              MessageRow(m=m, active=(m.id == selected), unread=isUnread(m, seen), flagged=isFlagged(m, flagOn, flagOff), delay=((i + 8) * 40), still=still, pick=pick)
-            if earlier.length > 0
-              text "Anteriores" font-size=12 font-weight=600 color="#6f7b8f" padding="12px 8px 6px"
-            for m, i in earlier key=m.id
-              MessageRow(m=m, active=(m.id == selected), unread=isUnread(m, seen), flagged=isFlagged(m, flagOn, flagOff), delay=((min(i, 6) + 9) * 40), still=still, pick=pick)
-            if shownFolder and mail.more and not searching
-              button appearance="none" press=loadMore disabled=pending(mail) testId="load-more" margin="14px 0 4px" padding="9px 14px"
-                border-radius=12 background-color="rgba(47,107,255,0.08)" align-self="center"
-                text (pending(mail) ? "Carregando…" : "Carregar mais") font-size=13 font-weight=500 color="#2f6bff"
+          // Linux draws no scrollbar (Exact enables desktop thumbs only on Windows), so the list draws its own.
+          view flex=1 min-height=0 position="relative"
+            scroll id="inbox-list" position="absolute" inset=0 padding="0 12px 20px 14px" scroll=listScrolled resize=listMeasured
+              column resize=listContentMeasured
+                if priority.length > 0
+                  column border-radius=16 padding="6px 4px 4px" margin-bottom=4
+                    background-image="linear-gradient(180deg, #f3f8ff, #e8f1ff)"
+                    box-shadow="inset 0 1px 0 rgba(255,255,255,0.9), 0 10px 26px -14px rgba(30,80,200,0.40), 0 0 0 1px rgba(47,107,255,0.14)"
+                    -exact-layout-transition=(still ? "none" : "320ms cubic-bezier(0.2, 0.8, 0.2, 1)")
+                    row justify-content="space-between" padding="6px 8px 6px"
+                      text "Prioridade" font-size=12 font-weight=600 color="#1d4ed8"
+                      text priority.length.toString() class=Mono font-size=12 color="#1d4ed8"
+                    for m, i in priority key=m.id
+                      MessageRow(m=m, active=(m.id == selected), unread=isUnread(m, seen), flagged=isFlagged(m, flagOn, flagOff), delay=(i * 40), still=still, pick=pick)
+                if today.length > 0 or firstGroups.length > 0 or laterGroups.length > 0
+                  text "Hoje" font-size=12 font-weight=600 color="#6f7b8f" padding="12px 8px 6px"
+                for g, i in firstGroups key=g.id
+                  GroupRow(g=g, items=bundled.filter(m => m.group == g.id), open=expanded.includes(g.id), selected=selected, seen=seen, flagOn=flagOn, flagOff=flagOff, delay=((i + 3) * 40), still=still, toggle=toggleGroup, pick=pick)
+                for m, i in today key=m.id
+                  MessageRow(m=m, active=(m.id == selected), unread=isUnread(m, seen), flagged=isFlagged(m, flagOn, flagOff), delay=((i + 4) * 40), still=still, pick=pick)
+                for g, i in laterGroups key=g.id
+                  GroupRow(g=g, items=bundled.filter(m => m.group == g.id), open=expanded.includes(g.id), selected=selected, seen=seen, flagOn=flagOn, flagOff=flagOff, delay=((i + 7) * 40), still=still, toggle=toggleGroup, pick=pick)
+                if yesterday.length > 0
+                  text "Ontem" font-size=12 font-weight=600 color="#6f7b8f" padding="12px 8px 6px"
+                for m, i in yesterday key=m.id
+                  MessageRow(m=m, active=(m.id == selected), unread=isUnread(m, seen), flagged=isFlagged(m, flagOn, flagOff), delay=((i + 8) * 40), still=still, pick=pick)
+                if earlier.length > 0
+                  text "Anteriores" font-size=12 font-weight=600 color="#6f7b8f" padding="12px 8px 6px"
+                for m, i in earlier key=m.id
+                  MessageRow(m=m, active=(m.id == selected), unread=isUnread(m, seen), flagged=isFlagged(m, flagOn, flagOff), delay=((min(i, 6) + 9) * 40), still=still, pick=pick)
+                if shownFolder and mail.more and not searching
+                  button appearance="none" press=loadMore disabled=pending(mail) testId="load-more" margin="14px 0 4px" padding="9px 14px"
+                    border-radius=12 background-color="rgba(47,107,255,0.08)" align-self="center"
+                    text (pending(mail) ? "Carregando…" : "Carregar mais") font-size=13 font-weight=500 color="#2f6bff"
+            if listContent + 20 > listPort + 1
+              view testId="list-thumb" position="absolute" right=3 width=5 border-radius=3 pointer-events="none"
+                background-color="rgba(20,40,80,0.22)" height=thumbHeight top=thumbTop
 
       // Reading pane: the message scrolls under the action capsules.
       column flex=1 min-width=0 position="relative" background-color="#ffffff"
@@ -482,15 +517,17 @@ component PMail
           for m in open key=m.id
             column gap=0 max-width=760 animation=(still ? "none" : "reveal 280ms cubic-bezier(0.2, 0.8, 0.2, 1) both")
               text m.subject role="heading" aria-level=2 font-size=24 font-weight=650 margin="8px 0 16px" testId="detail-subject"
-              row gap=14 align-items="center"
+              row gap=14 row-gap=8 align-items="center" flex-wrap="wrap"
                 column box-shadow="0 6px 14px -6px rgba(15,40,100,0.4)" border-radius=22
                   Avatar(initials=m.initials, from=m.tintFrom, to=m.tintTo, size=44)
-                column flex=1 min-width=0 gap=1
-                  text m.fromName font-weight=600 font-size=15 testId="detail-from"
-                  text m.fromAddress class=Mono font-size=12 color="#7c8798"
-                  text `Para: você · ${m.account}` font-size=12 color="#7c8798"
-                column align-items="flex-end" gap=6
-                  text m.date class=Mono font-size=12 color="#7c8798"
+                // One line each: a narrow pane cuts the name and the address short instead of wrapping them, and the
+                // date drops below them when the row has no room left for it.
+                column flex=1 min-width=110 gap=1
+                  text m.fromName font-weight=600 font-size=15 line-clamp=1 testId="detail-from"
+                  text m.fromAddress class=Mono font-size=12 color="#7c8798" line-clamp=1
+                  text `Para: você · ${m.account}` font-size=12 color="#7c8798" line-clamp=1
+                column align-items="flex-end" gap=6 flex-shrink=0 margin-left="auto"
+                  text m.date class=Mono font-size=12 color="#7c8798" white-space="nowrap"
                   if isFlagged(m, flagOn, flagOff)
                     row gap=5 align-items="center" padding="2px 8px" border-radius=999 background-color="#fff1e6" testId="detail-flag"
                       animation=(still ? "none" : "pop 360ms cubic-bezier(0.34, 1.56, 0.64, 1) both")
@@ -522,7 +559,7 @@ component PMail
                       for r, i in m.replies key=r
                         button appearance="none" class=Reply press=replyWith(r) testId=`quick-reply-${i}`
                           text r
-              text m.body font-size=14.5 line-height=1.65 color="#253042" white-space="pre-wrap" testId="detail-body"
+              text m.body font-size=14.5 line-height=1.65 color="#253042" white-space="pre-wrap" overflow-wrap="anywhere" hyphens="none" testId="detail-body"
               if m.attachment != ""
                 button appearance="none" class=AttachCard margin-top=20 align-self="flex-start" aria-label=`Anexo ${m.attachment}`
                   column width=36 height=40 border-radius=8 align-items="center" justify-content="center"

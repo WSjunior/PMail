@@ -35,6 +35,39 @@ pub fn list(folder: &str, limit: u32) -> Request {
     process::exec_file(HELPER, &["list", folder, &limit.to_string()], &options(None))
 }
 
+/// One of the mailbox's own folders, in the sidebar's order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Folder {
+    pub id: String,
+    pub name: String,
+    pub depth: u32,
+    pub unread: u32,
+}
+
+/// Starts the helper for the mailbox's own folders.
+pub fn folders() -> Request {
+    process::exec_file(HELPER, &["folders"], &options(None))
+}
+
+/// The folders the helper answered; none when it failed, so the sidebar shows only the folders every mailbox has.
+pub fn folder_list(outcome: &Outcome) -> Vec<Folder> {
+    let Run::Replied(reply) = reply(outcome) else {
+        return Vec::new();
+    };
+    let number = |f: &Json, key: &str| u32::try_from(f[key].as_u64().unwrap_or(0)).unwrap_or(u32::MAX);
+    reply["folders"]
+        .as_array()
+        .map_or_default(Vec::as_slice)
+        .iter()
+        .map(|f| Folder {
+            id: f["id"].as_str().unwrap_or_default().to_owned(),
+            name: f["name"].as_str().unwrap_or_default().to_owned(),
+            depth: number(f, "depth"),
+            unread: number(f, "unread"),
+        })
+        .collect()
+}
+
 /// Starts the helper to mark, flag or move the comma-separated messages.
 pub fn act(verb: &str, ids: &str) -> Request {
     process::exec_file(HELPER, &["act", verb, ids], &options(None))
@@ -213,6 +246,40 @@ mod tests {
     #[test]
     fn a_read_message_keeps_its_flag() {
         assert!(live(&ran(ONE))[0].flagged);
+    }
+
+    #[test]
+    fn the_folder_list_asks_the_helper_for_folders() {
+        assert_eq!(args(&folders()), json!(["folders"]));
+    }
+
+    #[test]
+    fn the_folder_list_keeps_each_folder_depth_and_unread_count() {
+        let reply = ran(
+            r#"{"ok":true,"folders":[{"id":"F-1","name":"Ações","depth":0,"unread":2},{"id":"F-2","name":"A fazer","depth":1,"unread":0}]}"#,
+        );
+        assert_eq!(
+            folder_list(&reply),
+            [
+                Folder {
+                    id: "F-1".into(),
+                    name: "Ações".into(),
+                    depth: 0,
+                    unread: 2
+                },
+                Folder {
+                    id: "F-2".into(),
+                    name: "A fazer".into(),
+                    depth: 1,
+                    unread: 0
+                }
+            ]
+        );
+    }
+
+    #[test]
+    fn a_folder_list_that_failed_is_empty() {
+        assert_eq!(folder_list(&ran(r#"{"ok":false,"kind":"auth","error":"x"}"#)), []);
     }
 
     #[test]

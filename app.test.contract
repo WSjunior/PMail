@@ -162,7 +162,7 @@ test "archiving on an account moves it on the server once the undo has passed"
   tap "act-archive"
   clock +600
   expect tree missing "msg-AAMk-1"
-  expect sent act times == 0
+  expect sent act times == 1
   clock +5000
   expect sent act.0 == "archive"
   expect sent act.1 == "AAMk-1"
@@ -178,18 +178,18 @@ test "undoing an archive on an account leaves the server alone"
   tap "toast-undo"
   clock +5000
   expect tree has "msg-AAMk-1"
-  expect sent act times == 0
+  expect sent act times == 1
 
 test "opening an unread message marks it read on the server"
   pass source mail
-  answer source mail with {"live": true, "error": "", "folder": "inbox", "more": false, "messages": [{"id": "AAMk-1", "fromName": "Ana Souza", "fromAddress": "ana@example.com", "initials": "AS", "tintFrom": "#5ab0ff", "tintTo": "#2f6bff", "subject": "Relatório de dezembro", "preview": "Segue o relatório.", "time": "09:42", "date": "12/12/2026 · 09:42", "unread": true, "section": "today", "account": "Trabalho", "category": "primary", "group": "", "vip": false, "flagged": false, "body": "Segue o relatório.", "summary": "", "replies": [], "attachment": "", "attachmentSize": ""}, {"id": "AAMk-2", "fromName": "Bia Lima", "fromAddress": "bia@example.com", "initials": "BL", "tintFrom": "#5ab0ff", "tintTo": "#2f6bff", "subject": "Ata antiga", "preview": "A ata.", "time": "01/12", "date": "01/12/2026 · 10:00", "unread": false, "section": "earlier", "account": "Trabalho", "category": "primary", "group": "", "vip": false, "flagged": false, "body": "A ata.", "summary": "", "replies": [], "attachment": "", "attachmentSize": ""}]}
+  answer source mail with {"live": true, "error": "", "folder": "inbox", "more": false, "messages": [{"id": "AAMk-1", "fromName": "Ana Souza", "fromAddress": "ana@example.com", "initials": "AS", "tintFrom": "#5ab0ff", "tintTo": "#2f6bff", "subject": "Relatório de dezembro", "preview": "Segue o relatório.", "time": "09:42", "date": "12/12/2026 · 09:42", "unread": true, "section": "today", "account": "Trabalho", "category": "primary", "group": "", "vip": false, "flagged": false, "body": "Segue o relatório.", "summary": "", "replies": [], "attachment": "", "attachmentSize": ""}, {"id": "AAMk-2", "fromName": "Bia Lima", "fromAddress": "bia@example.com", "initials": "BL", "tintFrom": "#5ab0ff", "tintTo": "#2f6bff", "subject": "Ata antiga", "preview": "A ata.", "time": "01/12", "date": "01/12/2026 · 10:00", "unread": true, "section": "earlier", "account": "Trabalho", "category": "primary", "group": "", "vip": false, "flagged": false, "body": "A ata.", "summary": "", "replies": [], "attachment": "", "attachmentSize": ""}]}
   answer source act with ""
   clock data
   clock settle
-  tap "msg-AAMk-1"
+  tap "msg-AAMk-2"
   clock settle
   expect sent act.0 == "read"
-  expect sent act.1 == "AAMk-1"
+  expect sent act.1 == "AAMk-2"
 
 test "flagging on an account flags it on the server"
   pass source mail
@@ -244,3 +244,34 @@ test "a reply goes out as an answer to the open message"
   expect sent deliver.3 == "reply"
   expect sent deliver.4 == "AAMk-1"
   expect text "toast-text" == "Mensagem enviada"
+
+test "the message opened at launch is marked read on the server"
+  pass source mail
+  answer source mail with {"live": true, "error": "", "folder": "inbox", "more": false, "messages": [{"id": "AAMk-1", "fromName": "Ana Souza", "fromAddress": "ana@example.com", "initials": "AS", "tintFrom": "#5ab0ff", "tintTo": "#2f6bff", "subject": "Relatório de dezembro", "preview": "Segue o relatório.", "time": "09:42", "date": "12/12/2026 · 09:42", "unread": true, "section": "today", "account": "Trabalho", "category": "primary", "group": "", "vip": false, "flagged": false, "body": "Segue o relatório.", "summary": "", "replies": [], "attachment": "", "attachmentSize": ""}, {"id": "AAMk-2", "fromName": "Bia Lima", "fromAddress": "bia@example.com", "initials": "BL", "tintFrom": "#5ab0ff", "tintTo": "#2f6bff", "subject": "Ata antiga", "preview": "A ata.", "time": "01/12", "date": "01/12/2026 · 10:00", "unread": false, "section": "earlier", "account": "Trabalho", "category": "primary", "group": "", "vip": false, "flagged": false, "body": "A ata.", "summary": "", "replies": [], "attachment": "", "attachmentSize": ""}]}
+  answer source act with ""
+  clock data
+  clock settle
+  expect sent act.0 == "read"
+  expect sent act.1 == "AAMk-1"
+
+test "the message opened after an archive is marked read on the server"
+  pass source mail
+  answer source mail with {"live": true, "error": "", "folder": "inbox", "more": false, "messages": [{"id": "AAMk-1", "fromName": "Ana Souza", "fromAddress": "ana@example.com", "initials": "AS", "tintFrom": "#5ab0ff", "tintTo": "#2f6bff", "subject": "Relatório de dezembro", "preview": "Segue o relatório.", "time": "09:42", "date": "12/12/2026 · 09:42", "unread": true, "section": "today", "account": "Trabalho", "category": "primary", "group": "", "vip": false, "flagged": false, "body": "Segue o relatório.", "summary": "", "replies": [], "attachment": "", "attachmentSize": ""}, {"id": "AAMk-2", "fromName": "Bia Lima", "fromAddress": "bia@example.com", "initials": "BL", "tintFrom": "#5ab0ff", "tintTo": "#2f6bff", "subject": "Ata antiga", "preview": "A ata.", "time": "01/12", "date": "01/12/2026 · 10:00", "unread": true, "section": "earlier", "account": "Trabalho", "category": "primary", "group": "", "vip": false, "flagged": false, "body": "A ata.", "summary": "", "replies": [], "attachment": "", "attachmentSize": ""}]}
+  answer source act with ""
+  clock data
+  clock settle
+  tap "act-archive"
+  clock +600
+  expect text "detail-subject" == "Ata antiga"
+  expect sent act.0 == "read"
+  expect sent act.1 == "AAMk-2"
+
+test "the account's own folders are listed and each opens its messages"
+  pass source mail
+  answer source folders with [{"id": "F-1", "name": "Ações", "depth": 0, "unread": 2}, {"id": "F-2", "name": "A fazer", "depth": 1, "unread": 0}]
+  answer source mail with {"live": true, "error": "", "folder": "inbox", "more": false, "messages": []}
+  clock data
+  clock settle
+  tap "box-id:F-2"
+  expect state folder == "id:F-2"
+  expect text "list-title" == "A fazer"

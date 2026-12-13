@@ -2,6 +2,7 @@
 //! the NTLM-authenticated transport.
 
 pub mod config;
+pub mod folders;
 pub mod mail;
 pub mod soap;
 pub mod transport;

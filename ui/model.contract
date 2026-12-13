@@ -34,6 +34,13 @@ shape Account
   more: bool
   messages: Message[]
 
+// One of the mailbox's own folders, in the sidebar's order (data/src/mail.rs, `folder_list`).
+shape MailFolder
+  id: string
+  name: string
+  depth: number
+  unread: number
+
 shape Group
   id: string
   title: string

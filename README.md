@@ -9,7 +9,7 @@ The project has two goals:
 
 ## Status
 
-Prototype. On Linux it works with a Microsoft Exchange account (EWS with NTLM, by the `pmail-ews` helper): the Inbox, Sent, Archive and Deleted Items folders with paging; reading, flagging, archiving and deleting with undo, saved on the server; sending, replying and forwarding in the original's conversation. Without an account it shows sample data.
+Prototype. On Linux it works with a Microsoft Exchange account (EWS with NTLM, by the `pmail-ews` helper): the Inbox, Sent, Archive and Deleted Items folders and the account's own folders, with paging; reading, flagging, archiving and deleting with undo, saved on the server; sending, replying and forwarding in the original's conversation. Without an account it shows sample data.
 
 ## Connecting an Exchange account
 

@@ -1,6 +1,6 @@
 //! PMail's data: what `app.contract`'s sources answer. `mail` reads a folder of the Exchange account through the
-//! `pmail-ews` helper, `act` marks, flags and moves its messages and `deliver` sends; `inbox` and `groups` are the
-//! sample shown without an account. Guide:
+//! `pmail-ews` helper, `folders` lists its own folders, `act` marks, flags and moves its messages and `deliver`
+//! sends; `inbox` and `groups` are the sample shown without an account. Guide:
 //! Exact's docs/reference.md, "Rust data sources".
 
 use exact_runner::{Answer, DataError, DataSource, Outcome, Store, Value};
@@ -17,7 +17,7 @@ mod sample;
 mod view;
 
 use mail::Mailbox;
-use shapes::{Account, ContractValue};
+use shapes::{Account, ContractValue, MailFolder};
 
 /// The app's data source.
 #[derive(Default)]
@@ -34,6 +34,7 @@ impl DataSource for PMail {
         // Storage and the helper are absent at build: these are read only at run time.
         match source {
             "picture" | "deliver" | "act" => return Ok("".into()),
+            "folders" => return Ok(Vec::<MailFolder>::new().to_value()),
             "mail" => return Ok(account(Mailbox::Sample, mail_args(args)?.0)),
             _ => {}
         }
@@ -61,6 +62,7 @@ impl DataSource for PMail {
                 let (folder, limit) = mail_args(args)?;
                 Ok(Answer::Later(mail::list(folder, limit)))
             }
+            "folders" => Ok(Answer::Later(mail::folders())),
             "act" => {
                 let [verb, ids] = texts(args, "act")?;
                 Ok(Answer::Later(mail::act(verb, ids)))
@@ -84,6 +86,16 @@ impl DataSource for PMail {
             "picture" => picture::data_url(picture_args(args)?.1, outcome).into(),
             "mail" => account(mail::read(&outcome), mail_args(args)?.0),
             "act" => mail::done(&outcome).into(),
+            "folders" => mail::folder_list(&outcome)
+                .into_iter()
+                .map(|f| MailFolder {
+                    id: f.id,
+                    name: f.name,
+                    depth: f.depth.into(),
+                    unread: f.unread.into(),
+                })
+                .collect::<Vec<_>>()
+                .to_value(),
             "deliver" => mail::sent(&outcome).into(),
             _ => return Err(DataError::UnknownSource(source.into())),
         };
