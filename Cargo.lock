@@ -6617,6 +6617,11 @@ dependencies = [
 [[package]]
 name = "pmail-core"
 version = "0.1.0"
+dependencies = [
+ "ammonia",
+ "base64 0.23.1",
+ "chrono",
+]
 
 [[package]]
 name = "pmail-editor"
@@ -6626,10 +6631,10 @@ version = "0.1.0"
 name = "pmail-ews"
 version = "0.1.0"
 dependencies = [
- "ammonia",
  "base64 0.23.1",
  "chrono",
  "ntlmclient",
+ "pmail-core",
  "roxmltree 0.20.0",
  "rustls",
  "serde",

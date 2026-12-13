@@ -12,6 +12,7 @@ name = "pmail-ews"
 path = "src/main.rs"
 
 [dependencies]
+pmail-core.workspace = true
 base64 = "0.23"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 ntlmclient = "0.2"
@@ -22,7 +23,6 @@ thiserror = "2"
 # ring rather than ureq's default aws-lc-rs: it builds without cmake.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 ureq = { version = "3.6", default-features = false, features = ["gzip", "rustls-no-provider", "rustls-webpki-roots"] }
-ammonia = "4.2.6"
 
 [lints]
 workspace = true

@@ -11,7 +11,13 @@ use std::sync::LazyLock;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 
-use crate::soap::Picture;
+/// An inline picture: what `cid:` names it by, its type and its bytes in base64.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Picture {
+    pub content_id: String,
+    pub content_type: String,
+    pub content: String,
+}
 
 /// The nonce the page's own script carries; the cleaned message has no script to carry it.
 const NONCE: &str = "pmail-reader";

@@ -1,6 +1,6 @@
 //! The recipients line as the person types or pastes it.
 
-use pmail_ews::mail::addresses;
+use pmail_core::mail::addresses;
 
 #[test]
 fn commas_and_semicolons_separate_addresses() {

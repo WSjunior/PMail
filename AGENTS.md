@@ -23,7 +23,8 @@ A virtual workspace, one crate per folder in `crates/`:
   avatars and capsules, `icons.rs` serves `assets/icons`. `main.rs` only picks the mailbox and opens the window, so
   the UI tests drive the same view.
 - `core/` (`pmail-core`): the mail model, with no I/O. A mail source (the sample, an Exchange account) builds its
-  types; the app depends on it, never the other way.
+  types; the app depends on it, never the other way. What every source writes the same way lives here too: the
+  cleaned page a message's HTML is shown in (`html.rs`) and the list's dates, sizes and addresses (`mail.rs`).
 - `ews/` (`pmail-ews`): Exchange over EWS with NTLM, as a library and as a command that prints JSON. Its account
   file and commands are in `ews/src/config.rs` and `ews/src/main.rs`; `body` cleans a message's HTML with ammonia
   and inlines its `cid:` pictures (`ews/src/html.rs`).

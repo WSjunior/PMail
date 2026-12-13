@@ -4,7 +4,7 @@
 pub mod client;
 pub mod config;
 pub mod folders;
-pub mod html;
+pub use pmail_core::html;
 pub mod mail;
 pub mod soap;
 pub mod transport;

@@ -114,13 +114,8 @@ pub struct Body {
     pub inline: Vec<String>,
 }
 
-/// An inline picture: what `cid:` names it by, its type and its bytes in base64, as `GetAttachment` answers.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Picture {
-    pub content_id: String,
-    pub content_type: String,
-    pub content: String,
-}
+/// An inline picture, as `GetAttachment` answers it.
+pub use pmail_core::html::Picture;
 
 /// One calendar event as `FindItem` over a calendar view answered it. A recurring meeting is one event per
 /// occurrence in the range, each with its own id.

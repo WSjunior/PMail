@@ -1,7 +1,7 @@
 //! When a message arrived, as the list and the open message write it, in the person's time zone.
 
 use chrono::{DateTime, FixedOffset, TimeZone};
-use pmail_ews::mail::{Stamp, stamp};
+use pmail_core::mail::{Stamp, stamp};
 
 /// Brasília, three hours behind UTC.
 fn brt() -> FixedOffset {
