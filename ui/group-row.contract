@@ -13,6 +13,7 @@ component GroupRow
     open: bool
     selected: string
     seen: string[]
+    unseen: string[]
     flagOn: string[]
     flagOff: string[]
     delay: number
@@ -33,7 +34,7 @@ component GroupRow
           row gap=6 align-items="center"
             text g.title font-weight=600 font-size=13.5
             text items.length.toString() class=Mono font-size=12 color="#7c8798"
-            if items.filter(m => isUnread(m, seen)).length > 0
+            if items.filter(m => isUnread(m, seen, unseen)).length > 0
               view width=7 height=7 border-radius=4 background-color="#2f6bff"
           row gap=5
             for c in g.chips.slice(0, 3) key=c
@@ -48,4 +49,4 @@ component GroupRow
         opacity=(open ? 1 : 0) transition=(still ? "none" : "opacity 260ms ease")
         -exact-layout-transition=(still ? "none" : "360ms cubic-bezier(0.2, 0.8, 0.2, 1)")
         for m in items key=m.id
-          MessageRow(m=m, active=(m.id == selected), unread=isUnread(m, seen), flagged=isFlagged(m, flagOn, flagOff), delay=0, still=still, pick=pick, drag=drag, dragEnd=dragEnd)
+          MessageRow(m=m, active=(m.id == selected), unread=isUnread(m, seen, unseen), flagged=isFlagged(m, flagOn, flagOff), delay=0, still=still, pick=pick, drag=drag, dragEnd=dragEnd)

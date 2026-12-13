@@ -47,6 +47,8 @@ component PMail
   state category = "primary"
   state selected = "1"
   state seen: string[] = ["1"]
+  // Messages marked unread again (m) while the app runs.
+  state unseen: string[] = []
   // Messages the person flagged or unflagged while the app runs.
   state flagOn: string[] = []
   state flagOff: string[] = []
@@ -120,7 +122,7 @@ component PMail
   derive searching = query.trim() != "" or filter != ""
   // Groups fold only the primary tab of the unified inbox; a search or another tab lists every message.
   derive grouping = box == "inbox" and category == "primary" and not searching
-  derive shown = (searching ? inBox.filter(m => matches(m, query) and passes(m, filter, flagOn, flagOff, seen)) : box == "inbox" ? inBox.filter(m => (category == "primary" and m.group != "") or m.category == category) : inBox)
+  derive shown = (searching ? inBox.filter(m => matches(m, query) and passes(m, filter, flagOn, flagOff, seen, unseen)) : box == "inbox" ? inBox.filter(m => (category == "primary" and m.group != "") or m.category == category) : inBox)
   derive loose = shown.filter(m => not grouping or m.group == "")
   derive priority = loose.filter(m => m.section == "priority")
   derive today = loose.filter(m => m.section == "today")
@@ -137,7 +139,8 @@ component PMail
   // The open message's id once it is one of the account's: never the sample's, which the helper cannot read.
   derive openId = match open.at(0) { case some(m) => m.id, case none => "" }
   derive hits = live.filter(m => matches(m, query)).slice(0, 5)
-  derive unreadLive = live.filter(m => isUnread(m, seen))
+  derive unreadLive = live.filter(m => isUnread(m, seen, unseen))
+  derive unreadIds = unreadLive.map(m => m.id)
   derive selectedFlagged = open.filter(m => isFlagged(m, flagOn, flagOff)).length > 0
   derive title = (box == "inbox" ? "Entrada" : box == "vip" ? "VIPs" : box == "flagged" ? "Sinalizados" : box == "sent" ? "Enviados" : box == "archive" ? "Arquivo" : box == "trash" ? "Lixeira" : box.startsWith("id:") ? boxes.filter(f => `id:${f.id}` == box).map(f => f.name).join("") : box)
   derive htmlView = mail.live and open.length > 0 and (pending(page) or page != "")
@@ -172,10 +175,26 @@ component PMail
 
   action pick(id: string)
     selected = id
-    if not seen.includes(id)
-      seen = seen.concat([id])
-      if mail.live and inbox.filter(m => m.id == id and m.unread).length > 0
+    if not seen.includes(id) or unseen.includes(id)
+      let again = unseen.includes(id)
+      seen = (seen.includes(id) ? seen : seen.concat([id]))
+      unseen = unseen.filter(x => x != id)
+      if mail.live and inbox.filter(m => m.id == id and (m.unread or again)).length > 0
         send marked = act("read", id)
+  // Thunderbird's M: the open message read or unread again.
+  action toggleRead
+    if selected != ""
+      let id = selected
+      if unreadIds.includes(id)
+        seen = seen.concat([id])
+        unseen = unseen.filter(x => x != id)
+        if mail.live
+          send marked = act("read", id)
+      else
+        unseen = unseen.concat([id])
+        seen = seen.filter(x => x != id)
+        if mail.live
+          send marked = act("unread", id)
   action pickBox(b: string)
     box = b
     limit = 50
@@ -190,12 +209,22 @@ component PMail
   action markAllRead
     let ids = unreadLive.map(m => m.id)
     seen = seen.concat(ids)
+    unseen = []
     if mail.live and ids.length > 0
       send marked = act("read", ids.join(","))
   action step(by: number)
     let i = navIds.indexOf(selected)
     let n = (i < 0 ? 0 : min(max(i + by, 0), navIds.length - 1))
     let id = (match navIds.at(n) { case some(x) => x, case none => "" })
+    if id != ""
+      pick(id)
+      scrollIntoView(`row-${id}`, block="nearest")
+  // Thunderbird's N and P: the next or previous unread message in the list.
+  action stepUnread(by: number)
+    let i = navIds.indexOf(selected)
+    let after = navIds.slice(i + 1).filter(x => unreadIds.includes(x))
+    let before = navIds.slice(0, max(i, 0)).filter(x => unreadIds.includes(x))
+    let id = (by > 0 ? (match after.at(0) { case some(x) => x, case none => "" }) : (match before.at(before.length - 1) { case some(x) => x, case none => "" }))
     if id != ""
       pick(id)
       scrollIntoView(`row-${id}`, block="nearest")
@@ -516,38 +545,56 @@ component PMail
   action closeCompose
     composing = false
 
-  // Window shortcuts. Single letters act only while no field has the focus.
+  // Window shortcuts, Thunderbird's: single letters act only while no field has the focus; Control (Command on a
+  // Mac) with R, Shift+R, L, N or M answers or writes from anywhere but an open sheet.
   action keys(k: string, e: KeyboardEvent)
-    if (e.ctrlKey or e.metaKey) and k == "k"
+    let key = k.toLowerCase()
+    let accel = e.ctrlKey or e.metaKey
+    let free = not composing and not accountOpen and folderEdit == ""
+    if accel and key == "k"
       preventDefault()
       focus("search")
-    else if (e.ctrlKey or e.metaKey) and k == "Enter" and composing
+    else if accel and k == "Enter" and composing
       preventDefault()
       send()
     else if k == "Escape" and composing
       composing = false
     else if k == "Escape" and accountOpen
       closeAccount()
-    else if not searchOpen and not composing and not accountOpen and folderEdit == "" and not e.ctrlKey and not e.metaKey and not e.altKey
-      if k == "j" or k == "ArrowDown"
+    else if free and accel and not e.altKey and (key == "n" or key == "m")
+      preventDefault()
+      compose()
+    else if free and accel and not e.altKey and key == "r"
+      preventDefault()
+      if e.shiftKey
+        replyAll()
+      else
+        reply()
+    else if free and accel and not e.altKey and key == "l"
+      preventDefault()
+      forward()
+    else if free and k == "F5"
+      preventDefault()
+      poll()
+    else if free and not searchOpen and not accel and not e.altKey
+      if key == "f" or k == "ArrowDown"
         preventDefault()
         step(1)
-      else if k == "k" or k == "ArrowUp"
+      else if key == "b" or k == "ArrowUp"
         preventDefault()
         step(-1)
-      else if k == "e"
+      else if key == "n"
+        stepUnread(1)
+      else if key == "p"
+        stepUnread(-1)
+      else if key == "a"
         archiveSelected()
-      else if k == "#" or k == "Delete"
+      else if k == "Delete" or k == "Backspace"
         trashSelected()
-      else if k == "s"
+      else if key == "s"
         toggleFlag()
-      else if k == "r"
-        reply()
-      else if k == "c"
-        compose()
-      else if k == "/"
-        preventDefault()
-        focus("search")
+      else if key == "m"
+        toggleRead()
 
   view
     row testId="app" width="100%" height="100%" position="relative" font-family="Rubik" color="#141b2b" font-size=13
@@ -664,23 +711,23 @@ component PMail
                       text "Prioridade" font-size=12 font-weight=600 color="#1d4ed8"
                       text priority.length.toString() class=Mono font-size=12 color="#1d4ed8"
                     for m, i in priority key=m.id
-                      MessageRow(m=m, active=(m.id == selected), unread=isUnread(m, seen), flagged=isFlagged(m, flagOn, flagOff), delay=(i * 40), still=still, pick=pick, drag=startDrag, dragEnd=endDrag)
+                      MessageRow(m=m, active=(m.id == selected), unread=isUnread(m, seen, unseen), flagged=isFlagged(m, flagOn, flagOff), delay=(i * 40), still=still, pick=pick, drag=startDrag, dragEnd=endDrag)
                 if today.length > 0 or firstGroups.length > 0 or laterGroups.length > 0
                   text "Hoje" font-size=12 font-weight=600 color="#6f7b8f" padding="12px 8px 6px"
                 for g, i in firstGroups key=g.id
-                  GroupRow(g=g, items=bundled.filter(m => m.group == g.id), open=expanded.includes(g.id), selected=selected, seen=seen, flagOn=flagOn, flagOff=flagOff, delay=((i + 3) * 40), still=still, toggle=toggleGroup, pick=pick, drag=startDrag, dragEnd=endDrag)
+                  GroupRow(g=g, items=bundled.filter(m => m.group == g.id), open=expanded.includes(g.id), selected=selected, seen=seen, unseen=unseen, flagOn=flagOn, flagOff=flagOff, delay=((i + 3) * 40), still=still, toggle=toggleGroup, pick=pick, drag=startDrag, dragEnd=endDrag)
                 for m, i in today key=m.id
-                  MessageRow(m=m, active=(m.id == selected), unread=isUnread(m, seen), flagged=isFlagged(m, flagOn, flagOff), delay=((i + 4) * 40), still=still, pick=pick, drag=startDrag, dragEnd=endDrag)
+                  MessageRow(m=m, active=(m.id == selected), unread=isUnread(m, seen, unseen), flagged=isFlagged(m, flagOn, flagOff), delay=((i + 4) * 40), still=still, pick=pick, drag=startDrag, dragEnd=endDrag)
                 for g, i in laterGroups key=g.id
-                  GroupRow(g=g, items=bundled.filter(m => m.group == g.id), open=expanded.includes(g.id), selected=selected, seen=seen, flagOn=flagOn, flagOff=flagOff, delay=((i + 7) * 40), still=still, toggle=toggleGroup, pick=pick, drag=startDrag, dragEnd=endDrag)
+                  GroupRow(g=g, items=bundled.filter(m => m.group == g.id), open=expanded.includes(g.id), selected=selected, seen=seen, unseen=unseen, flagOn=flagOn, flagOff=flagOff, delay=((i + 7) * 40), still=still, toggle=toggleGroup, pick=pick, drag=startDrag, dragEnd=endDrag)
                 if yesterday.length > 0
                   text "Ontem" font-size=12 font-weight=600 color="#6f7b8f" padding="12px 8px 6px"
                 for m, i in yesterday key=m.id
-                  MessageRow(m=m, active=(m.id == selected), unread=isUnread(m, seen), flagged=isFlagged(m, flagOn, flagOff), delay=((i + 8) * 40), still=still, pick=pick, drag=startDrag, dragEnd=endDrag)
+                  MessageRow(m=m, active=(m.id == selected), unread=isUnread(m, seen, unseen), flagged=isFlagged(m, flagOn, flagOff), delay=((i + 8) * 40), still=still, pick=pick, drag=startDrag, dragEnd=endDrag)
                 if earlier.length > 0
                   text "Anteriores" font-size=12 font-weight=600 color="#6f7b8f" padding="12px 8px 6px"
                 for m, i in earlier key=m.id
-                  MessageRow(m=m, active=(m.id == selected), unread=isUnread(m, seen), flagged=isFlagged(m, flagOn, flagOff), delay=((min(i, 6) + 9) * 40), still=still, pick=pick, drag=startDrag, dragEnd=endDrag)
+                  MessageRow(m=m, active=(m.id == selected), unread=isUnread(m, seen, unseen), flagged=isFlagged(m, flagOn, flagOff), delay=((min(i, 6) + 9) * 40), still=still, pick=pick, drag=startDrag, dragEnd=endDrag)
                 if shownFolder and mail.more and not searching
                   button appearance="none" press=loadMore disabled=pending(mail) testId="load-more" margin="14px 0 4px" padding="9px 14px"
                     border-radius=12 background-color="rgba(47,107,255,0.08)" align-self="center"
@@ -697,7 +744,7 @@ component PMail
             animation=(still ? "none" : "fadeIn 300ms ease both")
             Icon(name="inbox", ink="#c3cede", size=44)
             text "Nenhuma mensagem aberta" font-size=14 font-weight=500 color="#6f7b8f"
-            text "Escolha uma na lista ou use j e k." font-size=12.5 color="#94a3b8"
+            text "Escolha uma na lista ou use as setas." font-size=12.5 color="#94a3b8"
         // A live message shows its HTML, cleaned by the helper, in a sandboxed frame under a head that stays put;
         // the sample, or a message whose page failed, shows its text, which scrolls with its head.
         if htmlView

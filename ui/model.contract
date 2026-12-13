@@ -70,9 +70,9 @@ fn matches(m: Message, q: string): bool = fold(m.subject).includes(fold(q)) or f
 // server's answer, once it has the change, agrees with them.
 fn isFlagged(m: Message, on: string[], off: string[]): bool = on.includes(m.id) or (m.flagged and not off.includes(m.id))
 
-fn isUnread(m: Message, seen: string[]): bool = m.unread and not seen.includes(m.id)
+fn isUnread(m: Message, seen: string[], unseen: string[]): bool = unseen.includes(m.id) or (m.unread and not seen.includes(m.id))
 
-fn passes(m: Message, f: string, on: string[], off: string[], seen: string[]): bool = f == "" or (f == "unread" and isUnread(m, seen)) or (f == "attachment" and m.attachment != "") or (f == "flagged" and isFlagged(m, on, off)) or (f == "vip" and m.vip)
+fn passes(m: Message, f: string, on: string[], off: string[], seen: string[], unseen: string[]): bool = f == "" or (f == "unread" and isUnread(m, seen, unseen)) or (f == "attachment" and m.attachment != "") or (f == "flagged" and isFlagged(m, on, off)) or (f == "vip" and m.vip)
 
 fn filterLabel(f: string): string = f == "unread" ? "Não lidas" : f == "attachment" ? "Com anexo" : f == "flagged" ? "Sinalizadas" : f == "vip" ? "VIPs" : ""
 
