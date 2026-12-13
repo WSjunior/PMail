@@ -93,8 +93,8 @@ fn act(verb: &str, ids: &str) -> Result<Value, Error> {
         return Err(Error::Config("nenhuma mensagem".into()));
     }
     verb.parse::<Action>()?;
-    Client::load()?.act(verb, &ids)?;
-    Ok(json!({}))
+    let ids = Client::load()?.act(verb, &ids)?;
+    Ok(json!({ "ids": ids }))
 }
 
 fn folders() -> Result<Value, Error> {

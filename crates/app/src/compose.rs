@@ -2,6 +2,7 @@
 
 use gpui_kit::component::input::Textarea;
 use gpui_kit::component::input::{Input, InputState, TextareaState};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
     InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render, StatefulInteractiveElement as _,
@@ -25,6 +26,8 @@ pub fn bind_keys(cx: &mut App) {
 #[derive(Debug, Clone)]
 pub enum ComposeEvent {
     Send(Draft),
+    /// A keyboard shortcut asked to send while Thunderbird's confirmation is on: the window asks first.
+    Ask,
     Close,
 }
 
@@ -37,13 +40,17 @@ pub struct Compose {
     answers: Option<(String, crate::source::Respond)>,
     /// Why the last send was refused before it left (no recipient).
     problem: Option<&'static str>,
+    /// Who it goes out as, from the account's identity; empty shows no line.
+    from: String,
+    /// Ask before a keyboard shortcut sends.
+    confirm: bool,
     focus: FocusHandle,
 }
 
 impl EventEmitter<ComposeEvent> for Compose {}
 
 impl Compose {
-    pub fn new(draft: Draft, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(draft: Draft, from: String, confirm: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let field = |placeholder: &'static str, value: String, window: &mut Window, cx: &mut Context<Self>| {
             cx.new(|cx| {
                 InputState::new(window, cx)
@@ -62,6 +69,8 @@ impl Compose {
             body,
             answers: draft.answers,
             problem: None,
+            from,
+            confirm,
             focus: cx.focus_handle(),
         }
     }
@@ -81,7 +90,17 @@ impl Compose {
         self.body.update(cx, |field, cx| field.set_value(text, window, cx));
     }
 
-    fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Ctrl+Enter: Thunderbird asks first when the setting says so.
+    fn shortcut(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.confirm {
+            cx.emit(ComposeEvent::Ask);
+        } else {
+            self.send(window, cx);
+        }
+    }
+
+    /// Hands the draft to the window, or says why it cannot go.
+    pub fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let draft = Draft {
             to: self.to.read(cx).value().trim().to_owned(),
             cc: self.cc.read(cx).value().trim().to_owned(),
@@ -135,7 +154,7 @@ impl Render for Compose {
             .id("compose")
             .key_context("Compose")
             .track_focus(&self.focus)
-            .on_action(cx.listener(|this, _: &SendDraft, window, cx| this.send(window, cx)))
+            .on_action(cx.listener(|this, _: &SendDraft, window, cx| this.shortcut(window, cx)))
             .on_action(cx.listener(|_, _: &CloseDraft, _, cx| cx.emit(ComposeEvent::Close)))
             .flex()
             .flex_col()
@@ -177,6 +196,32 @@ impl Render for Compose {
                     .flex()
                     .flex_col()
                     .px(px(18.))
+                    .when(!self.from.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.))
+                                .py(px(8.))
+                                .border_b_1()
+                                .border_color(rgba(0x14285014))
+                                .child(
+                                    div()
+                                        .w(px(56.))
+                                        .text_size(px(12.5))
+                                        .text_color(rgb(look::MUTED))
+                                        .child("De"),
+                                )
+                                .child(
+                                    div()
+                                        .id("compose-from")
+                                        .test_support()
+                                        .aria_label(self.from.clone())
+                                        .text_size(px(13.))
+                                        .child(self.from.clone()),
+                                ),
+                        )
+                    })
                     .child(row("Para", &self.to, "compose-to"))
                     .child(row("Cc", &self.cc, "compose-cc"))
                     .child(row("Assunto", &self.subject, "compose-subject")),

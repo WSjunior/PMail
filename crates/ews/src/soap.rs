@@ -684,6 +684,38 @@ pub fn parse_done(xml: &str, name: &str) -> Result<(), Error> {
         .map_or(Ok(()), |m| Err(refusal(&m)))
 }
 
+/// The ids the moved messages have now, in the order they were asked: Exchange gives a moved item a new id, and
+/// an old server that leaves it out keeps the one asked.
+///
+/// # Errors
+/// [`Error::Server`] with the reason when the server refused any of them, [`Error::Xml`] for an answer that is not
+/// a `MoveItem` response.
+pub fn parse_moved(xml: &str, asked: &[String]) -> Result<Vec<String>, Error> {
+    let doc = parse(xml)?;
+    fault(&doc)?;
+    let answers: Vec<Node> = doc
+        .descendants()
+        .filter(|n| is(n, MESSAGES, "MoveItemResponseMessage"))
+        .collect();
+    if answers.is_empty() {
+        return Err(Error::Xml("sem MoveItemResponseMessage".into()));
+    }
+    if let Some(refused) = answers.iter().find(|m| m.attribute("ResponseClass") != Some("Success")) {
+        return Err(refusal(refused));
+    }
+    Ok(asked
+        .iter()
+        .enumerate()
+        .map(|(i, old)| {
+            answers
+                .get(i)
+                .and_then(|m| m.descendants().find(|n| is(n, TYPES, "ItemId")))
+                .and_then(|n| n.attribute("Id"))
+                .map_or_else(|| old.clone(), str::to_owned)
+        })
+        .collect())
+}
+
 fn folder_id(folder: &Place) -> String {
     match folder {
         Place::Known(name) => format!(r#"<t:DistinguishedFolderId Id="{}"/>"#, escape(name)),

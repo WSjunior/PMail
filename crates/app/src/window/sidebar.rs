@@ -1,17 +1,21 @@
 //! The sidebar: a glass panel off the window's edge with Favoritos, Contas and the account's own Pastas.
 
+use gpui_kit::component::input::Input;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, ClickEvent, Context, Div, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, px, rgb,
+    AnyElement, ClickEvent, Context, Div, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, anchored,
+    deferred, div, px, rgb,
 };
 
-use super::{MailWindow, SIDEBAR};
+use super::{FolderEdit, MailWindow, SIDEBAR};
 use crate::icons::icon;
 use crate::look;
+use crate::settings::Pane;
 use crate::source::{Folder, Place};
 
 impl MailWindow {
+    #[expect(clippy::too_many_lines, reason = "the sidebar reads top to bottom as it is drawn")]
     pub(super) fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let home = &self.home;
         let unread = |account: Option<&str>| {
@@ -63,7 +67,7 @@ impl MailWindow {
                 self.item(
                     &format!("account-{name}"),
                     &place,
-                    name,
+                    &self.account_label(name),
                     Mark::Dot(look::account_dot(name)),
                     unread(Some(name)),
                     cx,
@@ -97,11 +101,124 @@ impl MailWindow {
                 0,
                 cx,
             ))
-            .child(section("Contas"))
+            .child(section_with(
+                "Contas",
+                header_button("account-edit", "gear", "Configurações de contas").on_click(
+                    cx.listener(|this, _: &ClickEvent, window, cx| this.open_settings(Pane::Account, window, cx)),
+                ),
+            ))
             .children(accounts)
-            .when(!self.folders.is_empty(), |side| {
-                side.child(section("Pastas")).children(self.folder_rows(cx))
+            .child(section_with(
+                "Pastas",
+                header_button("folder-new", "plus", "Nova pasta").on_click(
+                    cx.listener(|this, _: &ClickEvent, window, cx| this.edit_folder(FolderEdit::New(None), window, cx)),
+                ),
+            ))
+            .children(self.folder_rows(cx))
+            .when(self.folder_edit == Some(FolderEdit::New(None)), |side| {
+                side.child(self.name_row(0))
             })
+    }
+
+    /// The field where a folder's name is typed: Enter saves, Esc gives up.
+    fn name_row(&self, depth: u32) -> AnyElement {
+        #[expect(clippy::cast_precision_loss, reason = "folder depth is small")]
+        let indent = depth as f32 * 16. + 34.;
+        div()
+            .key_context("FolderName")
+            .flex()
+            .items_center()
+            .pl(px(indent))
+            .pr(px(8.))
+            .py(px(3.))
+            .child(
+                div()
+                    .flex_1()
+                    .px(px(8.))
+                    .rounded(px(8.))
+                    .bg(rgb(0xffffff))
+                    .border_1()
+                    .border_color(rgb(look::BLUE))
+                    .child(Input::new(&self.folder_name).id("folder-name").appearance(false)),
+            )
+            .into_any_element()
+    }
+
+    /// A folder's menu, as Thunderbird's folder pane offers it, and the question before deleting.
+    fn folder_menu_view(&self, folder: &Folder, cx: &mut Context<Self>) -> AnyElement {
+        let (new_id, rename_id, delete_id, gone) = (
+            folder.id.clone(),
+            folder.id.clone(),
+            folder.id.clone(),
+            folder.id.clone(),
+        );
+        let menu = if self.folder_asking {
+            look::menu("folder-menu")
+                .w(px(240.))
+                .p(px(12.))
+                .gap(px(10.))
+                .child(div().text_size(px(13.)).child(format!(
+                    "Tem certeza que quer excluir a pasta \u{201c}{}\u{201d}?",
+                    folder.name
+                )))
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(6.))
+                        .child(
+                            look::plain_button("folder-delete-cancel", "Cancelar").on_click(cx.listener(
+                                |this, _: &ClickEvent, _, cx| {
+                                    this.folder_asking = false;
+                                    this.folder_menu = None;
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(look::accent_button("folder-delete-confirm", "Excluir").on_click(
+                            cx.listener(move |this, _: &ClickEvent, _, cx| this.delete_folder(gone.clone(), cx)),
+                        )),
+                )
+        } else {
+            look::menu("folder-menu")
+                .child(
+                    look::menu_item("folder-new-sub", "Nova subpasta…").on_click(cx.listener(
+                        move |this, _: &ClickEvent, window, cx| {
+                            this.edit_folder(FolderEdit::New(Some(new_id.clone())), window, cx);
+                        },
+                    )),
+                )
+                .child(look::menu_item("folder-rename", "Renomear").on_click(cx.listener(
+                    move |this, _: &ClickEvent, window, cx| {
+                        this.edit_folder(FolderEdit::Rename(rename_id.clone()), window, cx);
+                    },
+                )))
+                .child(look::menu_item("folder-delete", "Excluir pasta").on_click(cx.listener(
+                    move |this, _: &ClickEvent, _, cx| {
+                        let _ = &delete_id;
+                        this.folder_asking = true;
+                        cx.notify();
+                    },
+                )))
+        };
+        let menu = menu.on_mouse_down_out(cx.listener(|this, _, _, cx| {
+            this.folder_menu = None;
+            this.folder_asking = false;
+            cx.notify();
+        }));
+        // The anchor is a line of no height right under the folder's row, so the menu opens below it.
+        div()
+            .relative()
+            .h_0()
+            .child(
+                deferred(
+                    anchored()
+                        .snap_to_window_with_margin(px(8.))
+                        .child(div().pl(px(40.)).child(menu)),
+                )
+                .with_priority(1),
+            )
+            .into_any_element()
     }
 
     fn item(
@@ -135,6 +252,14 @@ impl MailWindow {
     fn folder_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut rows = Vec::new();
         let mut path: Vec<&Folder> = Vec::new();
+        let new_under = match &self.folder_edit {
+            Some(FolderEdit::New(Some(parent))) => self.folders.iter().position(|f| &f.id == parent).map(|at| {
+                let depth = self.folders[at].depth;
+                let end = at + self.folders[at + 1..].iter().take_while(|f| f.depth > depth).count();
+                (end, depth)
+            }),
+            _ => None,
+        };
         for (i, folder) in self.folders.iter().enumerate() {
             path.truncate(folder.depth as usize);
             let shown = path.iter().all(|f| self.open_folders.contains(&f.id));
@@ -149,7 +274,20 @@ impl MailWindow {
                         .map(|f| f.unread)
                         .sum::<u32>();
                 }
-                rows.push(self.folder_row(folder, holds, count, cx));
+                if self.folder_edit == Some(FolderEdit::Rename(folder.id.clone())) {
+                    rows.push(self.name_row(folder.depth));
+                } else {
+                    rows.push(self.folder_row(folder, holds, count, cx));
+                }
+                if self.folder_menu.as_deref() == Some(folder.id.as_str()) {
+                    rows.push(self.folder_menu_view(folder, cx));
+                }
+            }
+            // A new subfolder's name is typed where it will stand: after the parent's last subfolder.
+            if let Some((end, depth)) = new_under
+                && end == i
+            {
+                rows.push(self.name_row(depth + 1));
             }
             path.push(folder);
         }
@@ -185,14 +323,39 @@ impl MailWindow {
             });
         #[expect(clippy::cast_precision_loss, reason = "folder depth is small")]
         let indent = folder.depth as f32 * 16.;
+        let (menu_id, more_id) = (folder.id.clone(), folder.id.clone());
         side_row(SharedString::from(format!("folder-{}", folder.id)), active)
+            .group("folder-row")
             .pl(px(indent))
             .gap(px(6.))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.go(place.clone(), cx)))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _, _, cx| this.toggle_folder_menu(menu_id.clone(), cx)),
+            )
             .child(toggle)
             .child(icon("folder", 0x64748b, 17.))
             .child(label_text(&folder.name, active))
             .when(unread > 0, |row| row.child(count_text(unread as usize)))
+            .child(
+                div()
+                    .id(SharedString::from(format!("folder-more-{}", folder.id)))
+                    .test_support()
+                    .aria_label("Ações da pasta")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(20.))
+                    .rounded(px(6.))
+                    .opacity(0.)
+                    .group_hover("folder-row", |b| b.opacity(1.))
+                    .hover(|b| b.bg(look::white(0.9)))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.toggle_folder_menu(more_id.clone(), cx);
+                    }))
+                    .child(icon("more", look::MUTED, 14.)),
+            )
             .into_any_element()
     }
 }
@@ -207,6 +370,37 @@ enum Mark {
 
 fn section(title: &'static str) -> Div {
     look::heading(title).px(px(10.)).pt(px(14.)).pb(px(6.))
+}
+
+/// A section's heading with a small button at its end: the gear of Contas, the "+" of Pastas.
+fn section_with(title: &'static str, button: impl IntoElement) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .pr(px(4.))
+        .child(section(title).flex_1())
+        .child(button)
+}
+
+fn header_button(
+    id: &'static str,
+    name: &'static str,
+    tip: &'static str,
+) -> gpui_kit::base::ObservedElement<gpui_kit::Stateful<Div>> {
+    div()
+        .id(id)
+        .test_support()
+        .aria_label(tip)
+        .flex()
+        .items_center()
+        .justify_center()
+        .mt(px(8.))
+        .size(px(22.))
+        .rounded(px(6.))
+        .cursor_pointer()
+        .hover(|b| b.bg(look::white(0.8)))
+        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx))
+        .child(icon(name, look::MUTED, 14.))
 }
 
 fn side_row(id: SharedString, active: bool) -> gpui_kit::base::ObservedElement<gpui_kit::Stateful<Div>> {

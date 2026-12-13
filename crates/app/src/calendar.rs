@@ -87,6 +87,12 @@ impl CalendarView {
         self.week
     }
 
+    /// Reads events from another account, the one the server settings just saved.
+    pub fn set_source(&mut self, source: Arc<dyn Mailbox>, cx: &mut Context<Self>) {
+        self.source = source;
+        self.reload(cx);
+    }
+
     /// Asks the source for the shown week's events.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         let (source, week) = (self.source.clone(), self.week);

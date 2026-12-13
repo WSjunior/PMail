@@ -3,7 +3,7 @@
 //! Two answer it: [`Sample`], an in-memory mailbox the app shows with no account (and the UI tests drive), and the
 //! Exchange account (`crate::exchange`). Every call blocks; the window runs it on the background executor.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use chrono::{Duration, NaiveDate, NaiveDateTime, NaiveTime};
 use pmail_core::{Message, Section, Sender};
@@ -53,6 +53,8 @@ pub enum Act {
     Archive,
     /// To Deleted Items.
     Trash,
+    /// Gone at once, without Deleted Items: Thunderbird's "Remover imediatamente".
+    Delete,
     /// Back to the inbox, from the archive or the trash.
     ToInbox,
     /// Into one of the account's folders.
@@ -117,13 +119,53 @@ pub trait Mailbox: Send + Sync + 'static {
     fn list(&self, place: &Place, limit: u32) -> Result<Listing, Failure>;
     /// The message's body as HTML.
     fn body(&self, id: &str) -> Result<String, Failure>;
-    fn act(&self, act: &Act, ids: &[String]) -> Result<(), Failure>;
+    /// Does `act` to the messages; the ids they have afterwards, in the same order (a server may give a moved
+    /// message a new one), none for deleted ones.
+    fn act(&self, act: &Act, ids: &[String]) -> Result<Vec<String>, Failure>;
     fn send(&self, draft: &Draft) -> Result<(), Failure>;
     /// The events that overlap `[from, to)`.
     fn events(&self, from: NaiveDateTime, to: NaiveDateTime) -> Result<Vec<Event>, Failure>;
     /// The new event's id.
     fn create_event(&self, event: &NewEvent) -> Result<String, Failure>;
     fn delete_event(&self, id: &str) -> Result<(), Failure>;
+    /// A new folder under `parent` (none: a top folder); its id.
+    fn folder_new(&self, parent: Option<&str>, name: &str) -> Result<String, Failure>;
+    fn folder_rename(&self, id: &str, name: &str) -> Result<(), Failure>;
+    /// Deletes the folder with what it holds.
+    fn folder_delete(&self, id: &str) -> Result<(), Failure>;
+}
+
+/// The server settings' form, as typed: an empty password keeps the saved one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ServerForm {
+    pub url: String,
+    pub user: String,
+    pub password: String,
+}
+
+/// What the server settings show of the saved account: never the password.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Server {
+    pub url: String,
+    pub user: String,
+    pub has_password: bool,
+}
+
+/// The account file behind the server settings: Thunderbird tests a server's address, user and password by signing
+/// in before it keeps them.
+pub trait Accounts: Send + Sync + 'static {
+    /// The saved account, or an empty form when there is none.
+    fn shown(&self) -> Server;
+    /// Signs in with the form.
+    ///
+    /// # Errors
+    /// Why the server or the form refused.
+    fn check(&self, form: &ServerForm) -> Result<(), Failure>;
+    /// Signs in with the form, then writes it as the account; the mailbox it opens.
+    ///
+    /// # Errors
+    /// Why the server or the form refused, or the file would not write.
+    fn save(&self, form: &ServerForm) -> Result<Arc<dyn Mailbox>, Failure>;
 }
 
 /// The sample mailbox: the fixed inbox, mail moved and sent while the app runs, and a week of events around `today`.
@@ -136,6 +178,9 @@ struct SampleState {
     sent: Vec<Message>,
     archive: Vec<Message>,
     trash: Vec<Message>,
+    /// Folders made while the app runs, and what was moved into each.
+    folders: Vec<Folder>,
+    filed: Vec<(String, Message)>,
     events: Vec<Event>,
     next_id: u32,
 }
@@ -149,6 +194,8 @@ impl Sample {
                 sent: Vec::new(),
                 archive: Vec::new(),
                 trash: Vec::new(),
+                folders: Vec::new(),
+                filed: Vec::new(),
                 events: sample_events(today),
                 next_id: 1,
             }),
@@ -171,7 +218,7 @@ impl Mailbox for Sample {
     }
 
     fn folders(&self) -> Result<Vec<Folder>, Failure> {
-        Ok(Vec::new())
+        Ok(self.state().folders.clone())
     }
 
     fn list(&self, place: &Place, _limit: u32) -> Result<Listing, Failure> {
@@ -185,7 +232,13 @@ impl Mailbox for Sample {
             Place::Sent => state.sent.clone(),
             Place::Archive => state.archive.clone(),
             Place::Trash => state.trash.clone(),
-            Place::Folder(_) | Place::Calendar => Vec::new(),
+            Place::Folder(id) => state
+                .filed
+                .iter()
+                .filter(|(f, _)| f == id)
+                .map(|(_, m)| m.clone())
+                .collect(),
+            Place::Calendar => Vec::new(),
         };
         Ok(Listing { messages, more: false })
     }
@@ -195,12 +248,13 @@ impl Mailbox for Sample {
         [&state.inbox, &state.sent, &state.archive, &state.trash]
             .into_iter()
             .flatten()
+            .chain(state.filed.iter().map(|(_, m)| m))
             .find(|m| m.id == id)
             .map(|m| crate::body::from_text(&m.body))
             .ok_or_else(|| "Mensagem não encontrada".to_owned())
     }
 
-    fn act(&self, act: &Act, ids: &[String]) -> Result<(), Failure> {
+    fn act(&self, act: &Act, ids: &[String]) -> Result<Vec<String>, Failure> {
         let mut state = self.state();
         let state = &mut *state;
         match act {
@@ -208,6 +262,7 @@ impl Mailbox for Sample {
                 for m in [&mut state.inbox, &mut state.sent, &mut state.archive, &mut state.trash]
                     .into_iter()
                     .flatten()
+                    .chain(state.filed.iter_mut().map(|(_, m)| m))
                     .filter(|m| ids.contains(&m.id))
                 {
                     match act {
@@ -217,24 +272,29 @@ impl Mailbox for Sample {
                         _ => m.flagged = false,
                     }
                 }
-                Ok(())
+                Ok(ids.to_vec())
             }
-            Act::Archive | Act::Trash | Act::ToInbox => {
-                let mut moving = Vec::new();
-                for list in [&mut state.inbox, &mut state.sent, &mut state.archive, &mut state.trash] {
-                    let (gone, kept) = std::mem::take(list).into_iter().partition(|m| ids.contains(&m.id));
-                    *list = kept;
-                    moving.extend::<Vec<Message>>(gone);
+            Act::Archive | Act::Trash | Act::ToInbox | Act::Delete | Act::Move(_) => {
+                if let Act::Move(folder) = act
+                    && !state.folders.iter().any(|f| &f.id == folder)
+                {
+                    return Err("Pasta não encontrada".into());
                 }
+                let moving = state.take(ids);
                 let to = match act {
                     Act::Archive => &mut state.archive,
                     Act::Trash => &mut state.trash,
-                    _ => &mut state.inbox,
+                    Act::ToInbox => &mut state.inbox,
+                    Act::Move(folder) => {
+                        state.filed.extend(moving.into_iter().map(|m| (folder.clone(), m)));
+                        return Ok(ids.to_vec());
+                    }
+                    // Deleted at once: nowhere.
+                    _ => return Ok(Vec::new()),
                 };
                 to.splice(0..0, moving);
-                Ok(())
+                Ok(ids.to_vec())
             }
-            Act::Move(_) => Err("A amostra não tem pastas".into()),
         }
     }
 
@@ -322,6 +382,87 @@ impl Mailbox for Sample {
         } else {
             Ok(())
         }
+    }
+
+    fn folder_new(&self, parent: Option<&str>, name: &str) -> Result<String, Failure> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("A pasta precisa de um nome".into());
+        }
+        let mut state = self.state();
+        let id = format!("folder-{}", state.next_id);
+        state.next_id += 1;
+        // A subfolder goes after its parent's last descendant, so the list keeps the tree's order.
+        let (at, depth) = match parent {
+            Some(parent) => {
+                let i = state
+                    .folders
+                    .iter()
+                    .position(|f| f.id == parent)
+                    .ok_or("Pasta não encontrada")?;
+                let depth = state.folders[i].depth;
+                let end = state.folders[i + 1..].iter().take_while(|f| f.depth > depth).count();
+                (i + 1 + end, depth + 1)
+            }
+            None => (state.folders.len(), 0),
+        };
+        state.folders.insert(
+            at,
+            Folder {
+                id: id.clone(),
+                name: name.to_owned(),
+                depth,
+                unread: 0,
+            },
+        );
+        Ok(id)
+    }
+
+    fn folder_rename(&self, id: &str, name: &str) -> Result<(), Failure> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("A pasta precisa de um nome".into());
+        }
+        let mut state = self.state();
+        let folder = state
+            .folders
+            .iter_mut()
+            .find(|f| f.id == id)
+            .ok_or("Pasta não encontrada")?;
+        name.clone_into(&mut folder.name);
+        Ok(())
+    }
+
+    fn folder_delete(&self, id: &str) -> Result<(), Failure> {
+        let mut state = self.state();
+        let i = state
+            .folders
+            .iter()
+            .position(|f| f.id == id)
+            .ok_or("Pasta não encontrada")?;
+        let depth = state.folders[i].depth;
+        let end = i + 1 + state.folders[i + 1..].iter().take_while(|f| f.depth > depth).count();
+        let gone: Vec<String> = state.folders.drain(i..end).map(|f| f.id).collect();
+        state.filed.retain(|(f, _)| !gone.contains(f));
+        Ok(())
+    }
+}
+
+impl SampleState {
+    /// Takes the messages `ids` out of every list.
+    fn take(&mut self, ids: &[String]) -> Vec<Message> {
+        let mut moving = Vec::new();
+        for list in [&mut self.inbox, &mut self.sent, &mut self.archive, &mut self.trash] {
+            let (gone, kept) = std::mem::take(list).into_iter().partition(|m| ids.contains(&m.id));
+            *list = kept;
+            moving.extend::<Vec<Message>>(gone);
+        }
+        let (gone, kept) = std::mem::take(&mut self.filed)
+            .into_iter()
+            .partition(|(_, m)| ids.contains(&m.id));
+        self.filed = kept;
+        moving.extend(gone.into_iter().map(|(_, m): (String, Message)| m));
+        moving
     }
 }
 

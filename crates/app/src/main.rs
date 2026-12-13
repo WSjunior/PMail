@@ -5,9 +5,10 @@ use std::sync::Arc;
 
 use gpui_kit::component::Theme;
 use gpui_kit::{AppContext as _, Bounds, Focusable as _, WindowBounds, WindowOptions, px, size};
-use pmail_app::exchange::Exchange;
+use pmail_app::exchange::{Exchange, ExchangeAccounts};
+use pmail_app::prefs::{self, Prefs};
 use pmail_app::source::{Mailbox, Sample};
-use pmail_app::{MailWindow, bind_keys, icons, look};
+use pmail_app::{MailWindow, Setup, bind_keys, icons, look};
 
 fn main() {
     let today = chrono::Local::now().date_naive();
@@ -26,6 +27,9 @@ fn main() {
             Arc::new(Sample::new(today))
         }
     };
+    // The settings file is Thunderbird's prefs for this app; a missing or broken one opens with the defaults.
+    let prefs_path = prefs::path();
+    let prefs = prefs_path.as_deref().map_or_else(Prefs::default, Prefs::load);
     gpui_kit::application().with_assets(icons::Assets).run(move |cx| {
         gpui_kit::init(cx);
         bind_keys(cx);
@@ -38,6 +42,12 @@ fn main() {
         let theme = Theme::global_mut(cx);
         theme.font_family = look::TEXT.into();
         theme.mono_font_family = look::MONO.into();
+        // Checked boxes and radios in the accent blue, as the Exact version drew them.
+        let (blue, white): (gpui_kit::Hsla, gpui_kit::Hsla) = (gpui_kit::rgb(look::BLUE).into(), gpui_kit::white());
+        theme.primary = blue;
+        theme.primary_foreground = white;
+        theme.tokens.primary = blue.into();
+        theme.tokens.primary_foreground = white.into();
         let bounds = Bounds::centered(None, size(px(1280.), px(820.)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -46,7 +56,14 @@ fn main() {
             ..Default::default()
         };
         let opening = gpui_kit::open_window(options, cx, move |window, cx| {
-            let view = cx.new(|cx| MailWindow::new(source, today, window, cx));
+            let setup = Setup {
+                source,
+                accounts: Arc::new(ExchangeAccounts),
+                prefs,
+                prefs_path,
+                today,
+            };
+            let view = cx.new(|cx| MailWindow::new(setup, window, cx));
             window.focus(&view.focus_handle(cx), cx);
             view
         });

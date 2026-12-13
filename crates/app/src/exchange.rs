@@ -1,13 +1,17 @@
 //! The Exchange account as a [`Mailbox`]: each call goes through `pmail-ews`'s client and its answer is mapped to the
 //! window's types. Times cross over in the person's local time zone.
 
+use std::sync::Arc;
+
 use chrono::{DateTime, Local, NaiveDateTime, TimeZone as _, Utc};
 use pmail_core::{Attachment, Category, Message, Section, Sender};
 use pmail_ews::client::{self, Client};
 use pmail_ews::{config, folders, mail::Mail, soap};
 
 use crate::body;
-use crate::source::{Act, Draft, Event, Failure, Folder, Listing, Mailbox, NewEvent, Place, Respond};
+use crate::source::{
+    Accounts, Act, Draft, Event, Failure, Folder, Listing, Mailbox, NewEvent, Place, Respond, Server, ServerForm,
+};
 
 pub struct Exchange {
     client: Client,
@@ -68,7 +72,7 @@ impl Mailbox for Exchange {
         self.client.body(id).map_err(say)
     }
 
-    fn act(&self, act: &Act, ids: &[String]) -> Result<(), Failure> {
+    fn act(&self, act: &Act, ids: &[String]) -> Result<Vec<String>, Failure> {
         self.client.act(&verb(act), ids).map_err(say)
     }
 
@@ -95,6 +99,60 @@ impl Mailbox for Exchange {
 
     fn delete_event(&self, id: &str) -> Result<(), Failure> {
         self.client.delete_event(id).map_err(say)
+    }
+
+    fn folder_new(&self, parent: Option<&str>, name: &str) -> Result<String, Failure> {
+        self.client.folder_new(parent.unwrap_or("root"), name).map_err(say)
+    }
+
+    fn folder_rename(&self, id: &str, name: &str) -> Result<(), Failure> {
+        self.client.folder_rename(id, name).map_err(say)
+    }
+
+    fn folder_delete(&self, id: &str) -> Result<(), Failure> {
+        self.client.folder_delete(id).map_err(say)
+    }
+}
+
+/// The account file behind the server settings.
+pub struct ExchangeAccounts;
+
+impl ExchangeAccounts {
+    /// The form against the saved file: what to write, and the account it signs in as.
+    fn settle(form: &ServerForm) -> Result<(config::Settings, config::Account), Failure> {
+        let saved = config::saved().map_err(say)?;
+        let form = config::Form {
+            url: form.url.clone(),
+            username: form.user.clone(),
+            password: form.password.clone(),
+        };
+        let settings = config::settle(form, &saved).map_err(say)?;
+        let account = config::resolve(&settings).map_err(say)?;
+        Ok((settings, account))
+    }
+}
+
+impl Accounts for ExchangeAccounts {
+    fn shown(&self) -> Server {
+        let saved = config::saved().unwrap_or_default();
+        let shown = config::shown(&saved, &config::secrets(&saved));
+        Server {
+            url: shown.url,
+            user: shown.username,
+            has_password: shown.has_password,
+        }
+    }
+
+    fn check(&self, form: &ServerForm) -> Result<(), Failure> {
+        let (_, account) = Self::settle(form)?;
+        Client::new(account).check().map_err(say)
+    }
+
+    fn save(&self, form: &ServerForm) -> Result<Arc<dyn Mailbox>, Failure> {
+        let (settings, account) = Self::settle(form)?;
+        Client::new(account).check().map_err(say)?;
+        config::save(&config::render(&settings).map_err(say)?).map_err(say)?;
+        Ok(Arc::new(Exchange::load().map_err(say)?))
     }
 }
 
@@ -126,6 +184,7 @@ pub fn verb(act: &Act) -> String {
         Act::Unflag => "unflag".into(),
         Act::Archive => "archive".into(),
         Act::Trash => "trash".into(),
+        Act::Delete => "delete".into(),
         Act::ToInbox => "inbox".into(),
         Act::Move(id) => format!("move:{id}"),
     }

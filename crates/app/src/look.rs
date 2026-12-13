@@ -1,7 +1,7 @@
 //! The app's colours and fonts, and how a sender looks: initials over a tint their address picks.
 
 use gpui_kit::{
-    BoxShadow, Div, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Rgba,
+    BoxShadow, Div, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Rgba, SharedString,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, hsla, linear_color_stop, linear_gradient,
     point, px, rgb, rgba,
 };
@@ -182,6 +182,96 @@ pub fn avatar(name: &str, address: &str, size: f32) -> impl IntoElement {
 #[must_use]
 pub fn white(alpha: f32) -> Hsla {
     hsla(0., 0., 1., alpha)
+}
+
+/// A quiet pill button with a label: Cancelar, Testar conexão.
+#[must_use]
+pub fn plain_button(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+) -> gpui_kit::base::ObservedElement<gpui_kit::Stateful<Div>> {
+    let (id, label) = (id.into(), label.into());
+    div()
+        .id(id)
+        .test_support()
+        .aria_label(label.clone())
+        .flex()
+        .items_center()
+        .px(px(14.))
+        .h(px(32.))
+        .rounded_full()
+        .bg(rgba(0x1428500f))
+        .text_size(px(13.))
+        .text_color(rgb(SLATE))
+        .cursor_pointer()
+        .hover(|b| b.bg(rgba(0x1428501a)))
+        .child(label)
+}
+
+/// The blue pill of the default action: Enviar, Excluir, Salvar.
+#[must_use]
+pub fn accent_button(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+) -> gpui_kit::base::ObservedElement<gpui_kit::Stateful<Div>> {
+    let (id, label) = (id.into(), label.into());
+    div()
+        .id(id)
+        .test_support()
+        .aria_label(label.clone())
+        .flex()
+        .items_center()
+        .px(px(16.))
+        .h(px(32.))
+        .rounded_full()
+        .bg(linear_gradient(
+            180.,
+            linear_color_stop(rgb(0x3b7bff), 0.),
+            linear_color_stop(rgb(0x2563eb), 1.),
+        ))
+        .shadow(vec![shadow(6., 14., -6., 0x2563ebb3)])
+        .text_size(px(13.))
+        .text_color(rgb(0xffffff))
+        .font_weight(FontWeight::SEMIBOLD)
+        .cursor_pointer()
+        .child(label)
+}
+
+/// A floating white menu: a folder's actions, the folders to move a message to.
+#[must_use]
+pub fn menu(id: impl Into<SharedString>) -> gpui_kit::Stateful<Div> {
+    div()
+        .id(id.into())
+        .flex()
+        .flex_col()
+        .min_w(px(190.))
+        .p(px(5.))
+        .rounded(px(12.))
+        .bg(rgb(0xffffff))
+        .border_1()
+        .border_color(rgba(0x1428501a))
+        .shadow(vec![shadow(10., 30., -8., 0x1e3c8259)])
+        .occlude()
+}
+
+/// One of a [`menu`]'s rows.
+#[must_use]
+pub fn menu_item(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+) -> gpui_kit::base::ObservedElement<gpui_kit::Stateful<Div>> {
+    let (id, label) = (id.into(), label.into());
+    div()
+        .id(id)
+        .test_support()
+        .aria_label(label.clone())
+        .px(px(10.))
+        .py(px(6.))
+        .rounded(px(7.))
+        .text_size(px(13.))
+        .cursor_pointer()
+        .hover(|b| b.bg(rgba(0x2f6bff1a)))
+        .child(label)
 }
 
 #[cfg(test)]

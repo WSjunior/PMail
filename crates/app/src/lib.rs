@@ -15,8 +15,10 @@ pub mod exchange;
 pub mod icons;
 pub mod inbox;
 pub mod look;
+pub mod prefs;
 pub mod sample;
+pub mod settings;
 pub mod source;
 mod window;
 
-pub use window::{MailWindow, bind_keys};
+pub use window::{MailWindow, Setup, bind_keys};

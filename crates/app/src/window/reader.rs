@@ -108,6 +108,18 @@ impl MailWindow {
                     .child(
                         look::capsule_button("act-trash", "trash", "Excluir esta mensagem")
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.trash(cx))),
+                    )
+                    .child(
+                        div()
+                            .child(
+                                look::capsule_button("act-move", "move", "Mover para").on_click(cx.listener(
+                                    |this, _: &ClickEvent, _, cx| {
+                                        this.moving = !this.moving && this.open_message().is_some();
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .when(self.moving, |d| d.child(self.move_menu(cx))),
                     ),
             )
             .child(
@@ -155,6 +167,47 @@ impl MailWindow {
                             .child("Ctrl K"),
                     ),
             )
+    }
+
+    /// The account's folders to move the open message to.
+    fn move_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let items: Vec<AnyElement> = if self.folders.is_empty() {
+            vec![
+                div()
+                    .px(px(10.))
+                    .py(px(6.))
+                    .text_color(rgb(look::MUTED))
+                    .child("Nenhuma pasta")
+                    .into_any_element(),
+            ]
+        } else {
+            self.folders
+                .iter()
+                .map(|folder| {
+                    let id = folder.id.clone();
+                    #[expect(clippy::cast_precision_loss, reason = "folder depth is small")]
+                    let indent = 10. + folder.depth as f32 * 14.;
+                    look::menu_item(format!("move-{}", folder.id), folder.name.clone())
+                        .pl(px(indent))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.move_to(id.clone(), cx)))
+                        .into_any_element()
+                })
+                .collect()
+        };
+        gpui_kit::deferred(
+            gpui_kit::anchored().snap_to_window_with_margin(px(8.)).child(
+                look::menu("move-menu")
+                    .mt(px(6.))
+                    .max_h(px(360.))
+                    .overflow_y_scroll()
+                    .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                        this.moving = false;
+                        cx.notify();
+                    }))
+                    .children(items),
+            ),
+        )
+        .with_priority(1)
     }
 
     fn message(&self, m: &Message, cx: &mut Context<Self>) -> impl IntoElement {

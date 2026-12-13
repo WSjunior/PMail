@@ -199,12 +199,13 @@ impl Client {
         Ok(html::page(&body.html, &pictures))
     }
 
-    /// Does `verb` (an [`Action`]) to the messages.
+    /// Does `verb` (an [`Action`]) to the messages; the ids they have afterwards, in the same order: new ones when
+    /// they moved to another folder, none when they were deleted.
     ///
     /// # Errors
     /// [`Error::Config`] for an unknown verb or no ids, [`Error::Server`] when the mailbox has no Archive to
     /// archive to, else what the server answered.
-    pub fn act(&self, verb: &str, ids: &[String]) -> Result<(), Error> {
+    pub fn act(&self, verb: &str, ids: &[String]) -> Result<Vec<String>, Error> {
         if ids.is_empty() {
             return Err(Error::Config("nenhuma mensagem".into()));
         }
@@ -217,12 +218,14 @@ impl Client {
             _ => None,
         };
         if let Some(change) = change {
-            return soap::parse_done(&self.post(&soap::update(ids, change))?, "UpdateItemResponseMessage");
+            soap::parse_done(&self.post(&soap::update(ids, change))?, "UpdateItemResponseMessage")?;
+            return Ok(ids.to_vec());
         }
         let archive;
         let to = match &action {
             Action::Delete => {
-                return soap::parse_done(&self.post(&soap::delete_items(ids))?, "DeleteItemResponseMessage");
+                soap::parse_done(&self.post(&soap::delete_items(ids))?, "DeleteItemResponseMessage")?;
+                return Ok(Vec::new());
             }
             Action::Trash => Place::Known("deleteditems"),
             Action::Inbox => Place::Known("inbox"),
@@ -234,7 +237,7 @@ impl Client {
                 Place::Id(&archive)
             }
         };
-        soap::parse_done(&self.post(&soap::move_items(ids, &to))?, "MoveItemResponseMessage")
+        soap::parse_moved(&self.post(&soap::move_items(ids, &to))?, ids)
     }
 
     /// A mail folder named `name` under `parent`, `root` (beside the inbox) or a folder id; its id.

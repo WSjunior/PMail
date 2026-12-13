@@ -9,12 +9,12 @@ An email client with what I use: a unified inbox (personal and work), rules and 
 Moved from [Exact](https://github.com/expo/exact), Expo's Rust app framework, to GPUI, keeping the Exact version's layout. What works on the desktop:
 
 - Mail from an Exchange account (or the sample inbox with none): the unified inbox in Spark's sections, VIPs, Flagged, Sent, Archive, Trash and the account's own folders. A message's HTML body is laid out with [Blitz](https://github.com/DioxusLabs/blitz) and painted into the reader.
-- Archive, delete, flag, mark read or unread, move back to the inbox; search (accents and case ignored), the category pills, the unread filter and the collapsed groups.
-- Compose, reply, reply all and forward, sent through the account.
+- Archive, delete, flag, mark read or unread, move back to the inbox or into one of the account's folders, with "Desfazer" in the toast; search (accents and case ignored), the category pills, the unread filter and the collapsed groups.
+- The account's folders: new folder, new subfolder, rename and delete, from the "+" of Pastas and a folder's menu (right click or "…").
+- Compose, reply, reply all and forward, sent through the account, with the identity's name and signature; Ctrl+Enter asks before sending, as Thunderbird does.
+- Settings laid out as Thunderbird's: Geral (mark read at once, after some seconds or never; the send question), the account's identity and signature, its server (the Exchange URL, user and password, tested by signing in before they are saved), how often to check for mail and whether deleting goes to the Trash or removes at once, and when replies and forwards are signed. They are kept in `~/.config/pmail/settings.json`; the gear by Contas opens them.
 - A week calendar: the account's events, a new event (title, date, start, end, all day, place, notes) and deleting one.
 - Thunderbird's keyboard shortcuts: Ctrl+N new message, Ctrl+R reply, Ctrl+Shift+R reply all, Ctrl+L forward, Ctrl+K search, F5 refresh, A archive, Delete, S flag, M read/unread, F/B or the arrows for the next and previous message, N/P for the next and previous unread, Ctrl+Enter send, Escape close.
-
-Settings and the account's own setup screen, which the Exact version had, are still to come over: its last state is in the history before this move.
 
 ## Running
 
@@ -25,7 +25,7 @@ cargo run --release -p pmail-app -- --sample # the sample even with an account, 
 
 ## Connecting an Exchange account
 
-The app, `pmail-ews` and the tray read the same account file.
+The app, `pmail-ews` and the tray read the same account file. In the app, the gear by Contas, then Configurações do servidor: "Testar conexão" signs in with what is typed, and "Salvar" writes it to the file and opens the account. By hand:
 
 1. Build and install the helper: `cargo build --release -p pmail-ews`, then copy `target/release/pmail-ews` to a folder on your `PATH`, such as `~/.local/bin`.
 2. Write `~/.config/pmail/exchange.env` (mode 600) with the Exchange endpoint URL (the EWS address), the user (`DOMAIN\user` or an e-mail address) and the password, or a command that prints them, for a password manager:

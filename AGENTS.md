@@ -13,7 +13,10 @@ source). Only the app's user-facing text and its sample data are Brazilian Portu
 A virtual workspace, one crate per folder in `crates/`:
 
 - `app/` (`pmail-app`, binary `pmail`): the window. `window.rs` holds the state and actions, with the panes in
-  `window/` (sidebar, list, reader); `compose.rs` is the compose sheet, `calendar.rs` the week calendar.
+  `window/` (sidebar, list, reader); `compose.rs` is the compose sheet, `calendar.rs` the week calendar,
+  `settings.rs` the settings screen and `prefs.rs` the settings it writes (`settings.json` under the XDG config
+  folder). The server page signs in through the `Accounts` trait in `source.rs` (`ExchangeAccounts` in
+  `exchange.rs` for the real file, a fake in the tests).
   `source.rs` is the `Mailbox` trait the window calls off the UI thread, with `Sample` (in memory, the inbox shown
   with no account and the one the UI tests drive); `exchange.rs` maps it onto `pmail-ews`. `inbox.rs` builds the
   list's sections, groups, tabs and search, `body.rs` paints a message's HTML, `look.rs` the colours, fonts,
@@ -67,10 +70,14 @@ cargo nextest run -p <changed crate>
 UI tests use gpui-kit's harness (`gpui-kit` with `test-support` in `[dev-dependencies]`, `#[gpui_kit::test]`): give
 the element an id, `.test_support()` and an `aria_label`, then `window.click(id, cx)` and
 `window.find(id).label()`. They run headless (`DISPLAY= WAYLAND_DISPLAY=`). The battery in `app/tests/` (`mail.rs`,
-`compose.rs`, `calendar.rs`) opens the window over a `Sample` on a fixed day through `tests/common`, acts by clicks,
-keys and typing, and checks the mailbox itself. With `test-support`, `.test_support()` changes the element's type:
+`compose.rs`, `calendar.rs`, `settings.rs`, `folders.rs`) opens the window over a `Sample` on a fixed day through
+`tests/common`, with chosen settings (`open_with`; `quick()` sends without the question) and a fake account file,
+acts by clicks, keys and typing, and checks the mailbox itself. Time-based behaviour (the read delay, the toast)
+advances the fake clock with `cx.executor().advance_clock`, never a real wait. With `test-support`, `.test_support()` changes the element's type:
 a helper that returns one names it `gpui_kit::base::ObservedElement<Stateful<Div>>`. GPUI hands a click to every
-element under the pointer, so an element drawn over clickable ones calls `.occlude()`.
+element under the pointer, so an element drawn over clickable ones calls `.occlude()`. A popup menu is
+`deferred(anchored())`; `anchored` is positioned absolutely, so it sits in a zero-height `relative()` box where the
+menu should open, or it lands at the top of its container.
 
 On Linux only Wayland on Hyprland matters: no X11 and no Xvfb. To see the real window without touching the desktop,
 start a headless sway (`WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 sway`), run `pmail` with its

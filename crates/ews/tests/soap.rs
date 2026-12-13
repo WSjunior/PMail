@@ -89,6 +89,26 @@ fn moving_names_the_target_folder() {
 }
 
 #[test]
+fn a_move_answers_each_message_with_its_new_id() {
+    let moved = soap::parse_moved(&fixture("moved.xml"), &["AAMk-one".into(), "AAMk-two".into()]);
+    assert_eq!(
+        moved.ok(),
+        Some(vec!["AAMk-one-moved".to_owned(), "AAMk-two".to_owned()])
+    );
+}
+
+#[test]
+fn a_refused_move_reports_why() {
+    let refused = fixture("moved.xml").replacen(
+        r#"<m:MoveItemResponseMessage ResponseClass="Success"><m:ResponseCode>NoError</m:ResponseCode>"#,
+        r#"<m:MoveItemResponseMessage ResponseClass="Error"><m:MessageText>O item não existe.</m:MessageText><m:ResponseCode>ErrorItemNotFound</m:ResponseCode>"#,
+        1,
+    );
+    let error = soap::parse_moved(&refused, &["AAMk-one".into(), "AAMk-two".into()]).unwrap_err();
+    assert!(matches!(error, Error::Server(ref m) if m == "O item não existe."));
+}
+
+#[test]
 fn every_change_answered_is_success() {
     assert!(soap::parse_done(&fixture("updated.xml"), "UpdateItemResponseMessage").is_ok());
 }

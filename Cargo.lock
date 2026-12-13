@@ -6608,6 +6608,8 @@ dependencies = [
  "parley",
  "pmail-core",
  "pmail-ews",
+ "serde",
+ "serde_json",
  "smallvec",
 ]
 

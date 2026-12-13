@@ -290,7 +290,7 @@ impl Mailbox for BrokenBodies {
         self.asked.fetch_add(1, Ordering::SeqCst);
         Err("rede fora".into())
     }
-    fn act(&self, act: &Act, ids: &[String]) -> Result<(), Failure> {
+    fn act(&self, act: &Act, ids: &[String]) -> Result<Vec<String>, Failure> {
         self.sample.act(act, ids)
     }
     fn send(&self, draft: &Draft) -> Result<(), Failure> {
@@ -304,6 +304,15 @@ impl Mailbox for BrokenBodies {
     }
     fn delete_event(&self, id: &str) -> Result<(), Failure> {
         self.sample.delete_event(id)
+    }
+    fn folder_new(&self, parent: Option<&str>, name: &str) -> Result<String, Failure> {
+        self.sample.folder_new(parent, name)
+    }
+    fn folder_rename(&self, id: &str, name: &str) -> Result<(), Failure> {
+        self.sample.folder_rename(id, name)
+    }
+    fn folder_delete(&self, id: &str) -> Result<(), Failure> {
+        self.sample.folder_delete(id)
     }
 }
 
