@@ -1,6 +1,6 @@
 //! PMail's data: what `app.contract`'s sources answer. `mail` reads a folder of the Exchange account through the
-//! `pmail-ews` helper, `folders` lists its own folders, `page` is a message's HTML for the reading pane, `act`
-//! marks, flags and moves its messages and `deliver` sends; `inbox` and `groups` are the sample shown without an
+//! `pmail-ews` helper, `folders` lists its own folders and `folder` creates, renames or deletes one, `page` is a
+//! message's HTML for the reading pane, `act` marks, flags and moves its messages and `deliver` sends; `inbox` and `groups` are the sample shown without an
 //! account. Guide: Exact's docs/reference.md, "Rust data sources".
 
 use exact_runner::{Answer, DataError, DataSource, Outcome, Store, Value};
@@ -19,6 +19,9 @@ mod view;
 use mail::Mailbox;
 use shapes::{Account, ContractValue, MailFolder};
 
+/// How long a helper run the host turned away waits before it is asked again.
+const AGAIN_MS: u64 = 400;
+
 /// The app's data source.
 #[derive(Default)]
 pub struct PMail;
@@ -33,7 +36,7 @@ impl DataSource for PMail {
     fn query(&mut self, source: &str, args: &[Value]) -> Result<Value, DataError> {
         // Storage and the helper are absent at build: these are read only at run time.
         match source {
-            "picture" | "deliver" | "act" | "page" => return Ok("".into()),
+            "picture" | "deliver" | "act" | "folder" | "page" => return Ok("".into()),
             "folders" => return Ok(Vec::<MailFolder>::new().to_value()),
             "mail" => return Ok(account(Mailbox::Sample, mail_args(args)?.0)),
             _ => {}
@@ -71,6 +74,10 @@ impl DataSource for PMail {
                 let [verb, ids] = texts(args, "act")?;
                 Ok(Answer::Later(mail::act(verb, ids)))
             }
+            "folder" => {
+                let [verb, target, name] = texts(args, "folder")?;
+                Ok(Answer::Later(mail::folder_change(verb, target, name)))
+            }
             "deliver" => {
                 let [to, subject, html, respond, original] = texts(args, "deliver")?;
                 Ok(Answer::Later(mail::send(&mail::Draft {
@@ -85,11 +92,29 @@ impl DataSource for PMail {
         }
     }
 
-    fn parse(&mut self, _: &mut Store, source: &str, args: &[Value], outcome: Outcome) -> Result<Answer, DataError> {
+    fn parse(
+        &mut self,
+        store: &mut Store,
+        source: &str,
+        args: &[Value],
+        outcome: Outcome,
+    ) -> Result<Answer, DataError> {
+        // The host runs one helper at a time and turns away one asked meanwhile, before it starts: ask it again shortly.
+        if mail::busy(&outcome)
+            && let Answer::Later(request) = self.answer(store, source, args)?
+        {
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "the runner's clock is whole, positive milliseconds"
+            )]
+            let due = store.clock_ms() as u64 + AGAIN_MS;
+            return Ok(Answer::Later(request.due(due)));
+        }
         let value = match source {
             "picture" => picture::data_url(picture_args(args)?.1, outcome).into(),
             "mail" => account(mail::read(&outcome), mail_args(args)?.0),
-            "act" => mail::done(&outcome).into(),
+            "act" | "folder" => mail::done(&outcome).into(),
             "folders" => mail::folder_list(&outcome)
                 .into_iter()
                 .map(|f| MailFolder {

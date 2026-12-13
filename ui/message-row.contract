@@ -15,11 +15,15 @@ component MessageRow
     delay: number
     still: bool
     pick: action
+    // A drag of the row carries its subject to other apps and tells the app which message is moving.
+    drag: action
+    dragEnd: action
   view
     column id=`row-${m.id}` animation=(still ? "none" : `rise 380ms ${delay}ms cubic-bezier(0.2, 0.8, 0.2, 1) both`)
       -exact-layout-transition=(still ? "none" : "320ms cubic-bezier(0.2, 0.8, 0.2, 1)")
       -exact-exit-animation=(still ? "none" : "leave 240ms cubic-bezier(0.4, 0, 1, 1) both")
       button appearance="none" press=pick(m.id) class=(active ? RowSelected : Row) testId=`msg-${m.id}`
+        draggable=true dataTransfer=DataTransfer(text=m.subject) dragstart=drag(m.id) dragend=dragEnd
         Avatar(initials=m.initials, from=m.tintFrom, to=m.tintTo, size=34)
         column flex=1 min-width=0 gap=1
           row gap=5 align-items="center"

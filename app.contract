@@ -13,11 +13,12 @@ font "JetBrains Mono"
   100 800 = "assets/fonts/JetBrainsMono.ttf"
 
 use Message, Group, Media, ComposeState, matches, passes, isFlagged, isUnread, Account, MailFolder from "./ui/model.contract"
-use Mono, Capsule, CapsuleButton, Pill, PillOn, Reply, reveal, fadeIn from "./ui/theme.contract"
+use Mono, Capsule, CapsuleButton, Pill, PillOn, Reply, MenuItem, SideItemOn, reveal, fadeIn from "./ui/theme.contract"
 use Icon from "./ui/icon.contract"
 use MessageRow from "./ui/message-row.contract"
 use GroupRow from "./ui/group-row.contract"
 use SideButton from "./ui/sidebar.contract"
+use FolderRow from "./ui/folder-row.contract"
 use SearchBox from "./ui/search.contract"
 use ComposeSheet from "./ui/compose.contract"
 use MessageHead, AttachmentCard from "./ui/message-head.contract"
@@ -72,11 +73,23 @@ component PMail
   state listPort = 0
   state listContent = 0
   state listTop = 0
+  // The account's folders: whose menu is open, which one asks before it is deleted, and the folder being named,
+  // `new:root`, `new:<parent id>` or `rename:<id>`, with the name typed so far.
+  state folderMenu = ""
+  state folderAsk = ""
+  state folderEdit = ""
+  state folderName = ""
+  // What the toast says once the server made the folder change.
+  state folderDone = ""
+  // The message a drag from the list carries, and the folder it is over.
+  state dragging = ""
+  state dropOver = ""
 
   // Each answers "" once the server did it, else why not.
   mutation delivery as shape string refreshes mail then settleSend
   mutation marked as shape string queue then settleAct
   mutation moved as shape string queue refreshes mail then settleAct
+  mutation folderChanged as shape string queue refreshes boxes then settleFolder
 
   derive still = media.prefersReducedMotion
   // The server folder the box reads; VIPs, Sinalizados and the accounts filter the inbox.
@@ -184,13 +197,16 @@ component PMail
     toast = ""
   // Sends the move the toast could still undo.
   action commit
-    if mail.live and undoId != "" and (undoKind == "archive" or undoKind == "trash" or undoKind == "inbox")
+    if mail.live and undoId != "" and (undoKind == "archive" or undoKind == "trash" or undoKind == "inbox" or undoKind.startsWith("move:"))
       send moved = act(undoKind, undoId)
     undoId = ""
     undoKind = ""
   // Takes the open message out of the list and opens its neighbour below, else above.
   action leave(kind: string)
-    let id = selected
+    leaveId(selected, kind)
+  // Takes a message out of the list, archived, deleted, back to the inbox or moved (`move:<folder id>`); the open
+  // one gives way to its neighbour below, else above.
+  action leaveId(id: string, kind: string)
     let i = navIds.indexOf(id)
     let below = (match navIds.at(i + 1) { case some(x) => x, case none => "" })
     let above = (i > 0 ? (match navIds.at(i - 1) { case some(x) => x, case none => "" }) : "")
@@ -200,14 +216,19 @@ component PMail
     else if kind == "trash"
       deleted = deleted.concat([id])
       say("Mensagem na lixeira", "trash", id, kind)
+    else if kind.startsWith("move:")
+      let named = (match boxes.filter(f => `move:${f.id}` == kind).at(0) { case some(f) => f.name, case none => "a pasta" })
+      archived = archived.concat([id])
+      say(`Movida para ${named}`, "move", id, kind)
     else
       archived = archived.concat([id])
       say("De volta à Entrada", "inbox", id, kind)
-    let next = (below != "" ? below : above)
-    if next != ""
-      pick(next)
-    else
-      selected = ""
+    if id == selected
+      let next = (below != "" ? below : above)
+      if next != ""
+        pick(next)
+      else
+        selected = ""
   action archiveSelected
     if selected != ""
       if mail.live and (box == "archive" or box == "trash")
@@ -224,7 +245,7 @@ component PMail
     if selected != "" and box != "trash"
       leave("trash")
   action undo
-    if undoKind == "archive" or undoKind == "inbox"
+    if undoKind == "archive" or undoKind == "inbox" or undoKind.startsWith("move:")
       archived = archived.filter(x => x != undoId)
     else if undoKind == "trash"
       deleted = deleted.filter(x => x != undoId)
@@ -251,6 +272,81 @@ component PMail
       toast = `O servidor não registrou a mudança: ${reply}`
       toastIcon = "send"
       toastSeq = toastSeq + 1
+
+  // Moves the open message to one of the account's folders.
+  action moveTo(id: string)
+    if selected != "" and box != `id:${id}`
+      leave(`move:${id}`)
+  action startDrag(id: string)
+    dragging = id
+  action endDrag
+    dragging = ""
+    dropOver = ""
+  action dragInto(id: string)
+    dropOver = id
+  action dragOut(id: string)
+    if dropOver == id
+      dropOver = ""
+  // A message dropped on a folder moves there, as the Mover menu would; the open one gives way to its neighbour.
+  action dropInto(id: string)
+    let msg = dragging
+    dragging = ""
+    dropOver = ""
+    if mail.live and msg != "" and box != `id:${id}`
+      leaveId(msg, `move:${id}`)
+
+  action folderMenuFor(id: string)
+    folderMenu = (folderMenu == id ? "" : id)
+    folderAsk = ""
+  action newFolder(parent: string)
+    folderMenu = ""
+    folderAsk = ""
+    folderEdit = `new:${parent}`
+    folderName = ""
+    focus("folder-name")
+  action renameFolder(id: string, name: string)
+    folderMenu = ""
+    folderEdit = `rename:${id}`
+    folderName = name
+    focus("folder-name")
+  action askDeleteFolder(id: string)
+    folderAsk = id
+  action deleteFolder(id: string)
+    let named = (match boxes.filter(f => f.id == id).at(0) { case some(f) => f.name, case none => "" })
+    folderMenu = ""
+    folderAsk = ""
+    folderDone = `Pasta “${named}” na Lixeira`
+    if box == `id:${id}`
+      pickBox("inbox")
+    send folderChanged = folder("delete", id, "")
+  action cancelFolder
+    folderMenu = ""
+    folderAsk = ""
+    folderEdit = ""
+    folderName = ""
+  action typeFolder(v: string)
+    folderName = v
+  action folderKey(k: string)
+    if k == "Enter"
+      saveFolder()
+    else if k == "Escape"
+      cancelFolder()
+  // Creates or renames the folder with the name typed; an empty name gives up.
+  action saveFolder
+    let name = folderName.trim()
+    let edit = folderEdit
+    folderEdit = ""
+    folderName = ""
+    if name != "" and edit.startsWith("new:")
+      folderDone = `Pasta “${name}” criada`
+      send folderChanged = folder("new", edit.slice(4), name)
+    else if name != "" and edit.startsWith("rename:")
+      folderDone = `Pasta renomeada para “${name}”`
+      send folderChanged = folder("rename", edit.slice(7), name)
+  action settleFolder(reply: string)
+    toast = (reply == "" ? folderDone : `A pasta não mudou: ${reply}`)
+    toastIcon = (reply == "" ? "folder" : "send")
+    toastSeq = toastSeq + 1
 
   action search(v: string)
     query = v
@@ -373,7 +469,7 @@ component PMail
       send()
     else if k == "Escape" and composing
       composing = false
-    else if not searchOpen and not composing and not e.ctrlKey and not e.metaKey and not e.altKey
+    else if not searchOpen and not composing and folderEdit == "" and not e.ctrlKey and not e.metaKey and not e.altKey
       if k == "j" or k == "ArrowDown"
         preventDefault()
         step(1)
@@ -420,10 +516,26 @@ component PMail
             SideButton(box="Trabalho", label="Trabalho", icon="", ink="", dot="#2f6bff", count=unreadLive.filter(m => m.account == "Trabalho").length, indent=0, active=(box == "Trabalho"), pick=pickBox)
             if not mail.live
               SideButton(box="Projetos", label="Projetos", icon="", ink="", dot="#14b8a6", count=unreadLive.filter(m => m.account == "Projetos").length, indent=0, active=(box == "Projetos"), pick=pickBox)
-            if mail.live and boxes.length > 0
-              text "Pastas" font-size=11 font-weight=600 color="#7c8798" padding="14px 10px 6px"
+            if mail.live
+              row align-items="center" padding="14px 4px 6px 10px"
+                text "Pastas" flex=1 font-size=11 font-weight=600 color="#7c8798"
+                button appearance="none" class=MenuItem press=newFolder("root") aria-label="Nova pasta" testId="folder-new"
+                  padding=4
+                  Icon(name="plus", ink="#7c8798", size=13)
+              if folderEdit == "new:root"
+                row class=SideItemOn
+                  Icon(name="folder", ink="#64748b", size=17)
+                  input id="folder-name" value=folderName input=typeFolder key=folderKey blur=cancelFolder
+                    placeholder="Nova pasta" aria-label="Nome da pasta" testId="folder-name" flex=1 min-width=0
+                    font-size=13.5 color="#141b2b" background-color="transparent" border-width=0 outline="none" padding=0
               for f in boxes key=f.id
-                SideButton(box=`id:${f.id}`, label=f.name, icon="folder", ink="#64748b", dot="", count=f.unread, indent=f.depth, active=(box == `id:${f.id}`), pick=pickBox)
+                FolderRow(f=f, active=(box == `id:${f.id}`), open=(folderMenu == f.id), asking=(folderAsk == f.id), renaming=(folderEdit == `rename:${f.id}`), draft=folderName, hovered=(dropOver == f.id), pick=pickBox, menu=folderMenuFor, newSub=newFolder, rename=renameFolder, ask=askDeleteFolder, confirm=deleteFolder, cancel=cancelFolder, typed=typeFolder, keyed=folderKey, dropped=dropInto, entered=dragInto, left=dragOut)
+                if folderEdit == `new:${f.id}`
+                  row class=SideItemOn padding-left=(10 + (f.depth + 1) * 16)
+                    Icon(name="folder", ink="#64748b", size=17)
+                    input id="folder-name" value=folderName input=typeFolder key=folderKey blur=cancelFolder
+                      placeholder="Nova pasta" aria-label="Nome da pasta" testId="folder-name" flex=1 min-width=0
+                      font-size=13.5 color="#141b2b" background-color="transparent" border-width=0 outline="none" padding=0
 
       // List: category pills, the Priority block, then Today and Yesterday.
       column width=420 flex-shrink=0 min-height=0 border-right-width=1 border-right-style="solid" border-right-color="rgba(20,40,80,0.06)"
@@ -489,23 +601,23 @@ component PMail
                       text "Prioridade" font-size=12 font-weight=600 color="#1d4ed8"
                       text priority.length.toString() class=Mono font-size=12 color="#1d4ed8"
                     for m, i in priority key=m.id
-                      MessageRow(m=m, active=(m.id == selected), unread=isUnread(m, seen), flagged=isFlagged(m, flagOn, flagOff), delay=(i * 40), still=still, pick=pick)
+                      MessageRow(m=m, active=(m.id == selected), unread=isUnread(m, seen), flagged=isFlagged(m, flagOn, flagOff), delay=(i * 40), still=still, pick=pick, drag=startDrag, dragEnd=endDrag)
                 if today.length > 0 or firstGroups.length > 0 or laterGroups.length > 0
                   text "Hoje" font-size=12 font-weight=600 color="#6f7b8f" padding="12px 8px 6px"
                 for g, i in firstGroups key=g.id
-                  GroupRow(g=g, items=bundled.filter(m => m.group == g.id), open=expanded.includes(g.id), selected=selected, seen=seen, flagOn=flagOn, flagOff=flagOff, delay=((i + 3) * 40), still=still, toggle=toggleGroup, pick=pick)
+                  GroupRow(g=g, items=bundled.filter(m => m.group == g.id), open=expanded.includes(g.id), selected=selected, seen=seen, flagOn=flagOn, flagOff=flagOff, delay=((i + 3) * 40), still=still, toggle=toggleGroup, pick=pick, drag=startDrag, dragEnd=endDrag)
                 for m, i in today key=m.id
-                  MessageRow(m=m, active=(m.id == selected), unread=isUnread(m, seen), flagged=isFlagged(m, flagOn, flagOff), delay=((i + 4) * 40), still=still, pick=pick)
+                  MessageRow(m=m, active=(m.id == selected), unread=isUnread(m, seen), flagged=isFlagged(m, flagOn, flagOff), delay=((i + 4) * 40), still=still, pick=pick, drag=startDrag, dragEnd=endDrag)
                 for g, i in laterGroups key=g.id
-                  GroupRow(g=g, items=bundled.filter(m => m.group == g.id), open=expanded.includes(g.id), selected=selected, seen=seen, flagOn=flagOn, flagOff=flagOff, delay=((i + 7) * 40), still=still, toggle=toggleGroup, pick=pick)
+                  GroupRow(g=g, items=bundled.filter(m => m.group == g.id), open=expanded.includes(g.id), selected=selected, seen=seen, flagOn=flagOn, flagOff=flagOff, delay=((i + 7) * 40), still=still, toggle=toggleGroup, pick=pick, drag=startDrag, dragEnd=endDrag)
                 if yesterday.length > 0
                   text "Ontem" font-size=12 font-weight=600 color="#6f7b8f" padding="12px 8px 6px"
                 for m, i in yesterday key=m.id
-                  MessageRow(m=m, active=(m.id == selected), unread=isUnread(m, seen), flagged=isFlagged(m, flagOn, flagOff), delay=((i + 8) * 40), still=still, pick=pick)
+                  MessageRow(m=m, active=(m.id == selected), unread=isUnread(m, seen), flagged=isFlagged(m, flagOn, flagOff), delay=((i + 8) * 40), still=still, pick=pick, drag=startDrag, dragEnd=endDrag)
                 if earlier.length > 0
                   text "Anteriores" font-size=12 font-weight=600 color="#6f7b8f" padding="12px 8px 6px"
                 for m, i in earlier key=m.id
-                  MessageRow(m=m, active=(m.id == selected), unread=isUnread(m, seen), flagged=isFlagged(m, flagOn, flagOff), delay=((min(i, 6) + 9) * 40), still=still, pick=pick)
+                  MessageRow(m=m, active=(m.id == selected), unread=isUnread(m, seen), flagged=isFlagged(m, flagOn, flagOff), delay=((min(i, 6) + 9) * 40), still=still, pick=pick, drag=startDrag, dragEnd=endDrag)
                 if shownFolder and mail.more and not searching
                   button appearance="none" press=loadMore disabled=pending(mail) testId="load-more" margin="14px 0 4px" padding="9px 14px"
                     border-radius=12 background-color="rgba(47,107,255,0.08)" align-self="center"
@@ -533,7 +645,8 @@ component PMail
                 if m.attachment != ""
                   row margin-bottom=12
                     AttachmentCard(name=m.attachment, size=m.attachmentSize)
-            if page != ""
+            // While the next message's page is on its way the resource still holds the one before: wait for it.
+            if page != "" and not pending(page)
               iframe id="message-page" src=page sandbox="allow-scripts" message=pageSaid flex=1 min-height=0 width="100%"
                 border-width=0 aria-label="Mensagem" testId="detail-page"
             else
@@ -579,6 +692,22 @@ component PMail
               Icon(name=(box == "archive" or box == "trash" ? "inbox" : "archive"), ink="#334155", size=16)
             button appearance="none" class=CapsuleButton press=trashSelected aria-label="Apagar" testId="act-trash"
               Icon(name="trash", ink="#334155", size=16)
+            if mail.live and boxes.length > 0
+              button appearance="none" class=CapsuleButton popovertarget="move-menu" aria-label="Mover para uma pasta"
+                testId="act-move"
+                Icon(name="move", ink="#334155", size=16)
+          column id="move-menu" popover="auto" role="menu" padding=4 border-radius=12 background-color="#ffffff"
+            max-height=420 overflow-y="auto" min-width=220
+            box-shadow="0 12px 30px -10px rgba(15,40,100,0.4), 0 0 0 0.5px rgba(20,40,80,0.12)"
+            text "Mover para" font-size=11 font-weight=600 color="#7c8798" padding="6px 8px 4px"
+            for f in boxes key=f.id
+              button appearance="none" class=MenuItem press=moveTo(f.id) popovertarget="move-menu"
+                popovertargetaction="hide" role="menuitem" testId=`move-to-${f.id}` padding-left=(8 + f.depth * 14)
+                Icon(name="folder", ink="#64748b", size=14)
+                // On Linux the menu is the system's, which shows each item's text alone and trims its spaces:
+                // blank Braille cells, not spaces, carry the nesting.
+                text `${"⠀⠀⠀⠀⠀⠀⠀⠀".slice(0, f.depth * 2)}${f.name}` font-size=12.5 line-clamp=1
+                  color=(box == `id:${f.id}` ? "#94a3b8" : "#141b2b")
           row class=Capsule
             button appearance="none" class=CapsuleButton press=toggleFlag testId="act-flag"
               aria-label=(selectedFlagged ? "Tirar a sinalização" : "Sinalizar")

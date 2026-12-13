@@ -42,7 +42,7 @@ fn the_known_folders_reply_gives_the_ids_found() {
 
 fn entries() -> Vec<Entry> {
     let all = soap::parse_folders(&fixture("folders.xml")).unwrap();
-    folders::tree(all, &["F-inbox".into(), "F-sent".into()])
+    folders::tree(all, &["F-inbox".into(), "F-sent".into()], &[])
 }
 
 #[test]
@@ -62,4 +62,26 @@ fn the_tree_lists_mail_folders_by_name_with_children_under_their_parent() {
 #[test]
 fn the_tree_keeps_each_folder_unread_count() {
     assert_eq!(entries()[0].unread, 2);
+}
+
+#[test]
+fn a_folder_deleted_into_the_trash_leaves_the_list_with_its_subfolders() {
+    let folder = |id: &str, parent: &str, name: &str| soap::Folder {
+        id: id.into(),
+        parent: parent.into(),
+        name: name.into(),
+        class: "IPF.Note".into(),
+        unread: 0,
+    };
+    let all = vec![
+        folder("F-trash", "F-root", "Itens Excluídos"),
+        folder("F-old", "F-trash", "Antiga"),
+        folder("F-old-child", "F-old", "Filha"),
+        folder("F-keep", "F-root", "Projetos"),
+    ];
+    let names: Vec<String> = folders::tree(all, &["F-trash".into()], &["F-trash".into()])
+        .into_iter()
+        .map(|e| e.name)
+        .collect();
+    assert_eq!(names, ["Projetos"]);
 }

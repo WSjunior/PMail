@@ -48,8 +48,8 @@ Portuguese.
 - `data/` (`pmail-data`): the Exact adapter. It answers the view's sources, maps the model onto the generated
   shapes (`view.rs`) and holds the sample. It depends on `core`, never the other way. Its `mail` source reads a
   folder of the account, `folders` lists the account's own mail folders as a tree, `page` gives the open message's
-  HTML as a `data:` URL for the reading pane's sandboxed frame, `act` marks, flags and moves messages and `deliver`
-  sends, each by starting `pmail-ews`
+  HTML as a `data:` URL for the reading pane's sandboxed frame, `act` marks, flags and moves messages (`move:<folder
+  id>` too), `folder` creates, renames and deletes a folder and `deliver` sends, each by starting `pmail-ews`
   with `@exact/child-process` (`data/src/mail.rs`).
 - `ews/` (`pmail-ews`): a helper program that talks to Exchange over EWS with NTLM and prints JSON. Exact's data
   code has only fetch, whose pooled connections cannot carry NTLM's connection-bound handshake, and no socket for
@@ -109,7 +109,7 @@ cargo +1.100.1 test --manifest-path .exact/gpu/Cargo.toml -p pmail-editor -p pma
 `cargo build --release --manifest-path .exact/shells/Cargo.toml -p pmail-ews`, then copy `target/release/pmail-ews`
 onto the `PATH` (`~/.local/bin`). An agent drive starts it only when named: `--process path:pmail-ews=real` reads
 the real account, and without it the app falls back to the sample. `app.test.contract` fails the `mail` source
-for every test and scripts `mail`, `folders`, `page`, `act` and `deliver` with `answer source` where a test needs an
+for every test and scripts `mail`, `folders`, `page`, `act`, `folder` and `deliver` with `answer source` where a test needs an
 account.
 
 On Linux only Wayland on Hyprland matters: no X11 and no Xvfb. The compose canvas draws only under

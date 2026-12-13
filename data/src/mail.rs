@@ -2,7 +2,7 @@
 //! own and EWS needs NTLM, so the app starts the helper with `@exact/child-process` and reads the JSON it prints.
 
 use exact_data::process::{self, ExecFile};
-use exact_runner::{Outcome, Request};
+use exact_runner::{FailureKind, Outcome, Request};
 use pmail_core::{Attachment, Category, Message, Section, Sender};
 use serde_json::{Value as Json, json};
 
@@ -94,6 +94,12 @@ pub fn act(verb: &str, ids: &str) -> Request {
     process::exec_file(HELPER, &["act", verb, ids], &options(None))
 }
 
+/// Starts the helper to create (`new`, under `target`), rename or delete (`target` itself) one of the account's
+/// folders.
+pub fn folder_change(verb: &str, target: &str, name: &str) -> Request {
+    process::exec_file(HELPER, &["folder", verb, target, name], &options(None))
+}
+
 /// Starts the helper to send the draft.
 pub fn send(draft: &Draft) -> Request {
     let mut input = json!({ "to": draft.to, "subject": draft.subject, "html": draft.html });
@@ -146,6 +152,13 @@ pub fn sent(outcome: &Outcome) -> String {
     }
 }
 
+/// Whether the host turned the run away because another helper run held its room. Each run asks for more than the
+/// room the host shares between runs, so two never overlap, and one asked while another runs is refused before it
+/// starts: it can be asked again.
+pub fn busy(outcome: &Outcome) -> bool {
+    matches!(outcome, Outcome::Failed { kind: FailureKind::Refused, message } if message.contains("one-shot child process"))
+}
+
 /// `""` once the helper changed the messages, else why not.
 pub fn done(outcome: &Outcome) -> String {
     match reply(outcome) {
@@ -162,7 +175,7 @@ const LATE: &str = "o pmail-ews passou do prazo";
 
 /// How a run of the helper ended.
 enum Run {
-    /// It did not start: not on the `PATH`, or refused.
+    /// It cannot start here: not on the `PATH`, or a host that runs no programs.
     Absent,
     /// It ran but its reply cannot be read; the text says why.
     Broken(String),
@@ -170,8 +183,16 @@ enum Run {
 }
 
 fn reply(outcome: &Outcome) -> Run {
-    let Ok(result) = process::exec_reply(outcome, true) else {
+    if let Outcome::Failed {
+        kind: FailureKind::NotFound | FailureKind::Unsupported,
+        ..
+    } = outcome
+    {
         return Run::Absent;
+    }
+    let result = match process::exec_reply(outcome, true) {
+        Ok(result) => result,
+        Err(why) => return Run::Broken(format!("o pmail-ews não rodou ({why})")),
     };
     if result.timed_out {
         return Run::Broken(LATE.into());
@@ -330,6 +351,14 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_change_names_its_verb_target_and_name() {
+        assert_eq!(
+            args(&folder_change("new", "root", "Viagens")),
+            json!(["folder", "new", "root", "Viagens"])
+        );
+    }
+
+    #[test]
     fn a_done_action_answers_empty() {
         assert_eq!(done(&ran(r#"{"ok":true}"#)), "");
     }
@@ -399,12 +428,39 @@ mod tests {
     }
 
     #[test]
-    fn a_helper_that_never_ran_shows_the_sample() {
+    fn a_helper_the_host_could_not_find_shows_the_sample() {
         let missing = Outcome::Failed {
-            kind: exact_runner::FailureKind::Network,
-            message: "ENOENT".into(),
+            kind: exact_runner::FailureKind::NotFound,
+            message: "path:pmail-ews".into(),
         };
         assert_eq!(read(&missing), Mailbox::Sample);
+    }
+
+    /// The host's refusal of a run while another holds the room (`admit_one_shot` in Exact's host executor).
+    fn crowded() -> Outcome {
+        Outcome::Failed {
+            kind: exact_runner::FailureKind::Refused,
+            message: "90004628 one-shot child process bytes requested (67371924 in use, maximum 67108864)".into(),
+        }
+    }
+
+    #[test]
+    fn a_run_the_host_refused_is_a_failure_not_the_sample() {
+        assert!(matches!(read(&crowded()), Mailbox::Failed(_)));
+    }
+
+    #[test]
+    fn a_run_refused_while_another_runs_can_be_asked_again() {
+        assert!(busy(&crowded()));
+    }
+
+    #[test]
+    fn a_run_outside_the_grant_is_not_asked_again() {
+        let denied = Outcome::Failed {
+            kind: exact_runner::FailureKind::Refused,
+            message: "process.spawn path:pmail-ews is not granted".into(),
+        };
+        assert!(!busy(&denied));
     }
 
     fn ran_with(stdout: &str, extra: &Json) -> Outcome {

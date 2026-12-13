@@ -14,14 +14,29 @@ pub struct Entry {
     pub unread: u32,
 }
 
-/// The mail folders but `hidden` (the ones the sidebar has its own row for), depth first and by name. A folder whose
-/// parent is hidden or outside the list is a top one.
+/// The mail folders but `hidden` (the ones the sidebar has its own row for) and whatever lies under `gone` (Deleted
+/// Items, where a deleted folder goes), depth first and by name. A folder whose parent is hidden or outside the
+/// list is a top one.
 #[must_use]
-pub fn tree(all: Vec<Folder>, hidden: &[String]) -> Vec<Entry> {
+pub fn tree(all: Vec<Folder>, hidden: &[String], gone: &[String]) -> Vec<Entry> {
     let hidden: HashSet<&str> = hidden.iter().map(String::as_str).collect();
+    let parents: HashMap<String, String> = all.iter().map(|f| (f.id.clone(), f.parent.clone())).collect();
+    let under_gone = |id: &str| {
+        let mut at = parents.get(id);
+        // A folder's chain of parents is as long as the mailbox is deep; the bound only guards a broken reply.
+        for _ in 0..parents.len() {
+            match at {
+                Some(parent) if gone.contains(parent) => return true,
+                Some(parent) => at = parents.get(parent),
+                None => return false,
+            }
+        }
+        false
+    };
     let mail: Vec<Folder> = all
         .into_iter()
         .filter(|f| (f.class.is_empty() || f.class.starts_with("IPF.Note")) && !hidden.contains(f.id.as_str()))
+        .filter(|f| !under_gone(&f.id))
         .collect();
     let ids: HashSet<&str> = mail.iter().map(|f| f.id.as_str()).collect();
     let mut children: HashMap<&str, Vec<&Folder>> = HashMap::new();

@@ -107,9 +107,17 @@ when worth fixing, an issue or pull request upstream (in English).
   (`data/src/process.rs` in Exact), and the host reserves twice that against the independent lane's 68 MiB: above
   about 13 MiB it is refused before the program runs (`fulfil … refused: This request needs …`). PMail asks 12 MiB
   for a message's page and 4 MiB elsewhere. A limit the API accepts and the host refuses is a pull request candidate.
+- Two one-shots never run at once: the host shares 64 MiB between running one-shots (`admit_one_shot` in
+  `host/executor/src/process.rs`) and charges each more than that, so one asked while another runs is refused at
+  once, before it starts (`Refused: … one-shot child process bytes requested`), not queued. `pmail-data` asks it
+  again from `parse` with `Request::due(store.clock_ms() + 400)`; only `NotFound` (no program) means the sample.
+- A resource keeps its previous value while asked again: `page` still holds the message before until the next one's
+  answer lands, so the reader shows it only when `not pending(page)`.
 - Under the agent a `path:` program runs only when the drive names it: `--process path:pmail-ews=real`, a file that
   runs in its place (a read-only wrapper that drops `act` and `send` lets a drive read the real account) or a
-  `script:` JSON. Unnamed, the request is refused and `parse` sees a failed outcome.
+  `script:` JSON. Unnamed, the request is refused and `parse` sees a failed outcome. The test runner's
+  `tap … drag to` moves the pointer but starts no drag on Linux: `expect drag "<id>" has "text/plain" == …` checks
+  what a row carries, and the drop is proven by real input.
 - Outside the agent a `path:` program is found on the login shell's `PATH`, not the launching process's: a wrapper
   put first on `PATH` for one launch is not used.
 - The agent sets `TZ` to its own time zone (UTC by default), and a child inherits it: times a child formats come out

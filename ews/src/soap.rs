@@ -495,6 +495,50 @@ pub fn move_items(ids: &[String], to: &Place) -> String {
     ))
 }
 
+/// Creates a mail folder named `name` under `parent`.
+#[must_use]
+pub fn create_folder(parent: &Place, name: &str) -> String {
+    envelope(&format!(
+        r"<m:CreateFolder><m:ParentFolderId>{}</m:ParentFolderId><m:Folders><t:Folder><t:FolderClass>IPF.Note</t:FolderClass><t:DisplayName>{}</t:DisplayName></t:Folder></m:Folders></m:CreateFolder>",
+        folder_id(parent),
+        escape(name)
+    ))
+}
+
+/// The id of the folder `CreateFolder` made.
+///
+/// # Errors
+/// [`Error::Server`] with the reason the server refused it, [`Error::Xml`] for a reply that is no EWS.
+pub fn parse_created_folder(xml: &str) -> Result<String, Error> {
+    let doc = parse(xml)?;
+    let message = single(&doc, "CreateFolderResponseMessage")?;
+    message
+        .descendants()
+        .find(|n| is(n, TYPES, "FolderId"))
+        .and_then(|n| n.attribute("Id"))
+        .map(str::to_owned)
+        .ok_or_else(|| Error::Xml("sem FolderId".into()))
+}
+
+/// Renames the folder.
+#[must_use]
+pub fn rename_folder(id: &str, name: &str) -> String {
+    envelope(&format!(
+        r#"<m:UpdateFolder><m:FolderChanges><t:FolderChange>{}<t:Updates><t:SetFolderField><t:FieldURI FieldURI="folder:DisplayName"/><t:Folder><t:DisplayName>{}</t:DisplayName></t:Folder></t:SetFolderField></t:Updates></t:FolderChange></m:FolderChanges></m:UpdateFolder>"#,
+        folder_id(&Place::Id(id)),
+        escape(name)
+    ))
+}
+
+/// Moves the folder, with its messages and subfolders, to Deleted Items.
+#[must_use]
+pub fn delete_folder(id: &str) -> String {
+    envelope(&format!(
+        r#"<m:DeleteFolder DeleteType="MoveToDeletedItems"><m:FolderIds>{}</m:FolderIds></m:DeleteFolder>"#,
+        folder_id(&Place::Id(id))
+    ))
+}
+
 /// Whether the server did each change it answers with a `name` message.
 ///
 /// # Errors
@@ -550,6 +594,14 @@ fn single<'a>(doc: &'a Document, name: &str) -> Result<Node<'a, 'a>, Error> {
 
 /// Why the server refused a response message's request.
 fn refusal(message: &Node) -> Error {
+    let code = message
+        .children()
+        .find(|n| is(n, MESSAGES, "ResponseCode"))
+        .map(|n| text(&n));
+    // The refusals a person causes from the app read in its language; the rest keep the server's words.
+    if code.as_deref() == Some("ErrorFolderExists") {
+        return Error::Server("já existe uma pasta com esse nome".into());
+    }
     Error::Server(
         message
             .children()

@@ -8,8 +8,10 @@
 //!   sidebar's order; the ones the sidebar has a row for (Inbox, Sent, Archive…) are left out.
 //! - `pmail-ews body ID`: the message's HTML as the page the reading pane shows, `url`, a `data:` URL: cleaned of
 //!   scripts and redirects, its inline pictures drawn from its attachments.
-//! - `pmail-ews act VERB IDS`: `read`, `unread`, `flag`, `unflag`, or a move, `archive`, `trash` or `inbox`, on
-//!   the comma-separated message ids.
+//! - `pmail-ews act VERB IDS`: `read`, `unread`, `flag`, `unflag`, or a move, `archive`, `trash`, `inbox` or
+//!   `move:` and a folder id, on the comma-separated message ids.
+//! - `pmail-ews folder new PARENT NAME`: a mail folder under PARENT, `root` (beside the inbox) or a folder id; its
+//!   `id`. `pmail-ews folder rename ID NAME` renames one, `pmail-ews folder delete ID` moves it to Deleted Items.
 //! - `pmail-ews send`: sends the JSON on stdin, `{"to", "cc", "subject", "html"}`, the addresses comma-separated;
 //!   with `"reply"`, `"replyAll"` or `"forward"` set to a message id, it answers or forwards that message.
 
@@ -54,8 +56,9 @@ fn main() -> ExitCode {
         (Some("send"), ..) => send(),
         (Some("folders"), ..) => folders(),
         (Some("body"), Some(id), _) => body(id),
+        (Some("folder"), Some(verb), Some(target)) => folder(verb, target, arg(3)),
         _ => Err(Error::Config(
-            "uso: pmail-ews list PASTA [LIMITE] | pmail-ews folders | pmail-ews body ID | pmail-ews act AÇÃO IDS | pmail-ews send < rascunho.json".into(),
+            "uso: pmail-ews list PASTA [LIMITE] | pmail-ews folders | pmail-ews body ID | pmail-ews act AÇÃO IDS | pmail-ews folder new|rename|delete … | pmail-ews send < rascunho.json".into(),
         )),
     };
     let (value, code) = match reply {
@@ -122,6 +125,7 @@ fn act(verb: &str, ids: &str) -> Result<Value, Error> {
         "flag" => Some(Change::Flag(true)),
         "unflag" => Some(Change::Flag(false)),
         "archive" | "trash" | "inbox" => None,
+        _ if verb.strip_prefix("move:").is_some_and(|id| !id.is_empty()) => None,
         _ => return Err(Error::Config(format!("ação desconhecida: {verb}"))),
     };
     let session = Session::new(config::load()?);
@@ -133,6 +137,7 @@ fn act(verb: &str, ids: &str) -> Result<Value, Error> {
     let to = match verb {
         "trash" => Place::Known("deleteditems"),
         "inbox" => Place::Known("inbox"),
+        _ if verb.starts_with("move:") => Place::Id(&verb["move:".len()..]),
         _ => {
             archive =
                 archive_id(&session)?.ok_or_else(|| Error::Server(format!("a caixa não tem a pasta {ARCHIVE}")))?;
@@ -145,17 +150,53 @@ fn act(verb: &str, ids: &str) -> Result<Value, Error> {
 
 fn folders() -> Result<Value, Error> {
     let session = Session::new(config::load()?);
+    // Deleted Items comes first: every mailbox has it, so it is the first id answered.
     let mut hidden = soap::parse_known(&session.post(&soap::known_folders(&[
+        "deleteditems",
         "inbox",
         "sentitems",
-        "deleteditems",
         "drafts",
         "junkemail",
         "outbox",
     ]))?)?;
     hidden.extend(archive_id(&session)?);
     let all = soap::parse_folders(&session.post(&soap::folders())?)?;
-    Ok(json!({ "folders": folders::tree(all, &hidden) }))
+    let gone: Vec<String> = hidden.first().cloned().into_iter().collect();
+    Ok(json!({ "folders": folders::tree(all, &hidden, &gone) }))
+}
+
+fn folder(verb: &str, target: &str, name: Option<&str>) -> Result<Value, Error> {
+    let name = name.map_or_default(str::trim);
+    if verb != "delete" && name.is_empty() {
+        return Err(Error::Config("a pasta precisa de um nome".into()));
+    }
+    let session = Session::new(config::load()?);
+    match verb {
+        "new" => {
+            let parent = if target == "root" {
+                Place::Known("msgfolderroot")
+            } else {
+                Place::Id(target)
+            };
+            let id = soap::parse_created_folder(&session.post(&soap::create_folder(&parent, name))?)?;
+            Ok(json!({ "id": id }))
+        }
+        "rename" => {
+            soap::parse_done(
+                &session.post(&soap::rename_folder(target, name))?,
+                "UpdateFolderResponseMessage",
+            )?;
+            Ok(json!({}))
+        }
+        "delete" => {
+            soap::parse_done(
+                &session.post(&soap::delete_folder(target))?,
+                "DeleteFolderResponseMessage",
+            )?;
+            Ok(json!({}))
+        }
+        _ => Err(Error::Config(format!("ação de pasta desconhecida: {verb}"))),
+    }
 }
 
 fn body(id: &str) -> Result<Value, Error> {

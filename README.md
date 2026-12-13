@@ -9,7 +9,7 @@ The project has two goals:
 
 ## Status
 
-Prototype. On Linux it works with a Microsoft Exchange account (EWS with NTLM, by the `pmail-ews` helper): the Inbox, Sent, Archive and Deleted Items folders and the account's own folders, with paging; messages shown as their HTML (formatting, pictures, links that open in the browser), cleaned of scripts and forms; reading, flagging, archiving and deleting with undo, saved on the server; writing with a format bar (font, size, bold, italic, underline, strike, colour, highlight, lists, quote, alignment, links); sending, replying and forwarding in the original's conversation. Without an account it shows sample data.
+Prototype. On Linux it works with a Microsoft Exchange account (EWS with NTLM, by the `pmail-ews` helper): the Inbox, Sent, Archive and Deleted Items folders and the account's own folders, with paging; creating, renaming and deleting folders (the "+" beside Pastas and a folder's right-click menu); moving messages by the Mover menu or by dragging them onto a folder; messages shown as their HTML (formatting, pictures, links that open in the browser), cleaned of scripts and forms; reading, flagging, archiving and deleting with undo, saved on the server; writing with a format bar (font, size, bold, italic, underline, strike, colour, highlight, lists, quote, alignment, links); sending, replying and forwarding in the original's conversation. Without an account it shows sample data.
 
 ## Running on Linux
 
