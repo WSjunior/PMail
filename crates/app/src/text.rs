@@ -35,7 +35,8 @@ fn decode(text: &str) -> String {
     while let Some(at) = rest.find('&') {
         out.push_str(&rest[..at]);
         rest = &rest[at..];
-        let Some(end) = rest[..rest.len().min(12)].find(';') else {
+        // A byte search: the cut at 12 may fall inside a character, and `;` never does.
+        let Some(end) = rest.as_bytes()[..rest.len().min(12)].iter().position(|&b| b == b';') else {
             out.push('&');
             rest = &rest[1..];
             continue;
@@ -84,5 +85,10 @@ mod tests {
     #[test]
     fn entities_are_decoded() {
         assert_eq!(plain("Caf&eacute; &amp; p&#227;o"), "Caf&eacute; & pão");
+    }
+
+    #[test]
+    fn an_ampersand_before_wide_characters_is_kept() {
+        assert_eq!(plain("A & B “citação” ❤️ fim"), "A & B “citação” ❤️ fim");
     }
 }

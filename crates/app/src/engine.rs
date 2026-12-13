@@ -348,14 +348,18 @@ fn work(job: &Job) {
     let mut contacts_at: Option<Instant> = None;
     while job.current() {
         job.set(Status::default());
-        let error = cycle(job).err();
+        let error = guarded(|| cycle(job)).err();
         if !job.current() {
             break;
         }
         if job.contacts_due.swap(false, Ordering::AcqRel) || contacts_at.is_none_or(|at| at.elapsed() >= CONTACTS_EVERY)
         {
             contacts_at = Some(Instant::now());
-            sync_book(job);
+            // A failed book sync leaves nothing to show: the mail's error stays.
+            let _ = guarded(|| {
+                sync_book(job);
+                Ok(())
+            });
         }
         job.set(Status { error });
         // A removed account ends its worker.
@@ -369,6 +373,19 @@ fn work(job: &Job) {
             break;
         }
     }
+}
+
+/// Runs one step of a worker, a panic in it (a bug, a message nothing expected) turned into the step's error: the
+/// account keeps syncing, and its status says what went wrong.
+fn guarded(step: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(step)).unwrap_or_else(|panic| {
+        let what = panic
+            .downcast_ref::<&str>()
+            .map(|s| (*s).to_owned())
+            .or_else(|| panic.downcast_ref::<String>().cloned())
+            .unwrap_or_default();
+        Err(format!("Erro interno: {what}"))
+    })
 }
 
 /// The order folders sync in: Thunderbird's autosync priority, inbox first, trash and junk last.
@@ -577,6 +594,8 @@ mod tests {
         /// Whether listing the folders fails, so a cycle stops before its first sync.
         folders_fail: bool,
         push: bool,
+        /// Whether the next sync panics once its answer comes, as a bug in reading a message would.
+        sync_panics: AtomicBool,
     }
 
     impl Server {
@@ -615,11 +634,17 @@ mod tests {
                 state: state.map(str::to_owned),
                 in_turn: self.in_turn(),
             });
-            self.answers
+            let answer = self
+                .answers
                 .lock()
                 .unwrap()
                 .recv()
-                .unwrap_or_else(|_| Err("sem rede".into()))
+                .unwrap_or_else(|_| Err("sem rede".into()));
+            assert!(
+                !self.sync_panics.swap(false, Ordering::AcqRel),
+                "um defeito ao ler a mensagem"
+            );
+            answer
         }
         fn open(&self, _: &FolderRow, _: &MessageRow) -> Result<Opened, Failure> {
             Err("sem rede".into())
@@ -735,6 +760,7 @@ mod tests {
             turn: engine.turn(account),
             folders_fail,
             push,
+            sync_panics: AtomicBool::new(false),
         });
         Rig {
             store,
@@ -757,6 +783,19 @@ mod tests {
         fn next(&self, wanted: impl Fn(&Call) -> bool) -> Call {
             loop {
                 let call = self.calls.recv().unwrap();
+                if wanted(&call) {
+                    return call;
+                }
+            }
+        }
+
+        /// Like [`Rig::next`], failing instead of waiting forever when no such call comes.
+        fn next_within(&self, wanted: impl Fn(&Call) -> bool) -> Call {
+            loop {
+                let call = self
+                    .calls
+                    .recv_timeout(Duration::from_secs(10))
+                    .expect("the worker made no further call");
                 if wanted(&call) {
                     return call;
                 }
@@ -892,5 +931,22 @@ mod tests {
                 1
             )
         );
+    }
+
+    #[test]
+    fn a_panic_in_a_cycle_does_not_end_the_accounts_sync() {
+        let rig = rig(false, false);
+        rig.server.sync_panics.store(true, Ordering::Release);
+        rig.run();
+        rig.next(|c| matches!(c, Call::Sync { .. }));
+        rig.answers.send(Err("sem rede".into())).unwrap();
+        rig.next_within(|c| *c == Call::Book);
+
+        rig.engine.wake(rig.account);
+        let again = rig.next_within(|c| matches!(c, Call::Sync { .. }));
+        rig.answers.send(Err("sem rede".into())).unwrap();
+
+        rig.finish();
+        assert!(matches!(again, Call::Sync { .. }));
     }
 }
