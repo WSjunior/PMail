@@ -400,62 +400,117 @@ test "the next message waits for its own page instead of showing the one before"
   expect tree missing "detail-page"
   expect tree has "page-loading"
 
-test "the account sheet starts from the saved account and saves a new password"
+test "the server settings start from the saved account and save a new password"
   pass source mail
   answer source mail with {"live": true, "error": "", "folder": "inbox", "more": false, "messages": []}
-  answer source account with {"configured": true, "url": "https://mail.example.com/EWS/Exchange.asmx", "username": "ana", "command": "", "hasPassword": true}
+  answer source account with {"configured": true, "url": "https://mail.example.com/EWS/Exchange.asmx", "username": "ana", "hasPassword": true}
   answer source saveAccount with ""
   clock data
   clock settle
   tap "account-edit"
+  tap "settings-server"
+  expect state accountUser == "ana"
   type "account-password" "nova senha"
   tap "account-save"
   expect sent saveAccount.0 == "https://mail.example.com/EWS/Exchange.asmx"
   expect sent saveAccount.1 == "ana"
   expect sent saveAccount.2 == "nova senha"
-  expect sent saveAccount.3 == ""
   clock data
   clock settle
-  expect tree missing "account"
   expect text "toast-text" == "Conta salva"
+  expect tree has "settings"
 
-test "a refused sign-in says why and keeps the sheet open"
+test "a refused sign-in says why"
   pass source mail
   answer source mail with {"live": true, "error": "", "folder": "inbox", "more": false, "messages": []}
-  answer source account with {"configured": true, "url": "https://mail.example.com/EWS/Exchange.asmx", "username": "ana", "command": "", "hasPassword": true}
+  answer source account with {"configured": true, "url": "https://mail.example.com/EWS/Exchange.asmx", "username": "ana", "hasPassword": true}
   answer source checkAccount with "o servidor recusou o usuário ou a senha"
   clock data
   clock settle
   tap "account-edit"
+  tap "settings-server"
   tap "account-check"
   clock data
   clock settle
   expect text "account-note" == "o servidor recusou o usuário ou a senha"
-  expect tree has "account"
 
-test "a password manager's command goes in place of the password"
-  pass source mail
-  answer source mail with {"live": true, "error": "", "folder": "inbox", "more": false, "messages": []}
-  answer source account with {"configured": true, "url": "https://mail.example.com/EWS/Exchange.asmx", "username": "ana", "command": "", "hasPassword": true}
-  answer source saveAccount with ""
+test "the sample inbox offers to set up an account, and typing there is not a shortcut"
   clock data
   clock settle
   tap "account-edit"
-  type "account-password" "esquecida"
-  tap "account-mode-command"
-  type "account-command" "gopass cat mail/exchange.env"
-  tap "account-save"
-  expect sent saveAccount.2 == ""
-  expect sent saveAccount.3 == "gopass cat mail/exchange.env"
-
-test "the sample inbox offers to set up an account"
-  clock data
-  clock settle
-  tap "account-edit"
-  expect tree has "account-url"
+  tap "settings-server"
   type "account-url" "x"
-  type "account-url" key "e"
-  expect tree has "account"
+  type "account-url" key "a"
+  expect tree has "settings"
+  expect tree missing "toast-text"
+
+test "the account's name is the one set in its settings"
+  stored acctName "Promedico"
+  clock data
+  tap "account-edit"
+  expect text "settings-title" == "Configurações da conta - Promedico"
+
+test "removing at once deletes the message on the server, without the trash"
+  pass source mail
+  answer source mail with {"live": true, "error": "", "folder": "inbox", "more": false, "messages": [{"id": "AAMk-1", "fromName": "Ana Souza", "fromAddress": "ana@example.com", "initials": "AS", "tintFrom": "#5ab0ff", "tintTo": "#2f6bff", "subject": "Relatório de dezembro", "preview": "Segue o relatório.", "time": "09:42", "date": "12/12/2026 · 09:42", "unread": true, "section": "today", "account": "Trabalho", "category": "primary", "group": "", "vip": false, "flagged": false, "body": "Segue o relatório.", "summary": "", "replies": [], "attachment": "", "attachmentSize": ""}, {"id": "AAMk-2", "fromName": "Bia Lima", "fromAddress": "bia@example.com", "initials": "BL", "tintFrom": "#5ab0ff", "tintTo": "#2f6bff", "subject": "Ata antiga", "preview": "A ata.", "time": "01/12", "date": "01/12/2026 · 10:00", "unread": false, "section": "earlier", "account": "Trabalho", "category": "primary", "group": "", "vip": false, "flagged": false, "body": "A ata.", "summary": "", "replies": [], "attachment": "", "attachmentSize": ""}]}
+  answer source act with ""
+  clock data
+  clock settle
+  tap "account-edit"
+  tap "settings-server"
+  tap "settings-delete-now"
+  tap "settings-close"
+  tap "act-trash"
+  clock +5000
+  clock settle
+  expect sent act.0 == "delete"
+  expect sent act.1 == "AAMk-1"
+
+test "new mail is checked as often as the account says"
+  stored acctMinutes 1
+  pass source mail
+  answer source mail with {"live": true, "error": "", "folder": "inbox", "more": false, "messages": [{"id": "AAMk-1", "fromName": "Ana Souza", "fromAddress": "ana@example.com", "initials": "AS", "tintFrom": "#5ab0ff", "tintTo": "#2f6bff", "subject": "Relatório de dezembro", "preview": "Segue o relatório.", "time": "09:42", "date": "12/12/2026 · 09:42", "unread": true, "section": "today", "account": "Trabalho", "category": "primary", "group": "", "vip": false, "flagged": false, "body": "Segue o relatório.", "summary": "", "replies": [], "attachment": "", "attachmentSize": ""}, {"id": "AAMk-2", "fromName": "Bia Lima", "fromAddress": "bia@example.com", "initials": "BL", "tintFrom": "#5ab0ff", "tintTo": "#2f6bff", "subject": "Ata antiga", "preview": "A ata.", "time": "01/12", "date": "01/12/2026 · 10:00", "unread": false, "section": "earlier", "account": "Trabalho", "category": "primary", "group": "", "vip": false, "flagged": false, "body": "A ata.", "summary": "", "replies": [], "attachment": "", "attachmentSize": ""}]}
+  answer source act with ""
+  clock data
+  clock settle
+  clock +30000
+  expect state polls == 0
+  clock +30000
+  clock settle
+  expect state polls == 1
+  clock +60000
+  clock settle
+  expect state polls == 2
+
+test "a message opened is marked read after the seconds set"
+  stored prefReadDelay true
+  stored prefReadSeconds 5
+  pass source mail
+  answer source mail with {"live": true, "error": "", "folder": "inbox", "more": false, "messages": [{"id": "AAMk-1", "fromName": "Ana Souza", "fromAddress": "ana@example.com", "initials": "AS", "tintFrom": "#5ab0ff", "tintTo": "#2f6bff", "subject": "Relatório de dezembro", "preview": "Segue o relatório.", "time": "09:42", "date": "12/12/2026 · 09:42", "unread": true, "section": "today", "account": "Trabalho", "category": "primary", "group": "", "vip": false, "flagged": false, "body": "Segue o relatório.", "summary": "", "replies": [], "attachment": "", "attachmentSize": ""}, {"id": "AAMk-2", "fromName": "Bia Lima", "fromAddress": "bia@example.com", "initials": "BL", "tintFrom": "#5ab0ff", "tintTo": "#2f6bff", "subject": "Ata antiga", "preview": "A ata.", "time": "01/12", "date": "01/12/2026 · 10:00", "unread": false, "section": "earlier", "account": "Trabalho", "category": "primary", "group": "", "vip": false, "flagged": false, "body": "A ata.", "summary": "", "replies": [], "attachment": "", "attachmentSize": ""}]}
+  answer source act with ""
+  clock data
+  clock settle
+  expect sent act times == 0
+  clock +5000
+  clock settle
+  expect sent act.0 == "read"
+  expect sent act.1 == "AAMk-1"
+
+test "the signature goes under a new message"
+  stored acctSignature "Ana Souza\nPromedico"
+  clock data
+  tap "act-compose"
+  expect state draftBody == "\n\n-- \nAna Souza\nPromedico"
+
+test "Ctrl+Enter asks before sending"
+  clock data
+  tap "act-compose"
+  type "compose-to" "bia@example.com"
+  type "compose-to" key "Control+Enter"
+  expect tree has "send-confirm"
+  tap "send-confirm-yes"
+  clock +600
+  expect text "toast-text" == "Mensagem enviada"
 
 test "Thunderbird's keys: a archives, Delete deletes, s stars"
   clock data

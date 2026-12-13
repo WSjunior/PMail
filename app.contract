@@ -19,7 +19,7 @@ use MessageRow from "./ui/message-row.contract"
 use GroupRow from "./ui/group-row.contract"
 use SideButton from "./ui/sidebar.contract"
 use FolderRow from "./ui/folder-row.contract"
-use AccountSheet from "./ui/account-sheet.contract"
+use Settings from "./ui/settings.contract"
 use SearchBox from "./ui/search.contract"
 use ComposeSheet from "./ui/compose.contract"
 use MessageHead, AttachmentCard from "./ui/message-head.contract"
@@ -30,7 +30,7 @@ component PMail
   resource mail = mail(folder, limit) as shape Account else empty()
   // The account's own folders, which the sidebar lists under Pastas; a box `id:<folder id>` reads one.
   resource boxes = folders() as shape MailFolder[] else empty()
-  // The saved account the account sheet starts from; the helper never answers its password.
+  // The saved account the server settings start from; the helper never answers its password.
   resource saved = account() as shape SavedAccount else empty()
   resource sample = inbox() as shape Message[] else empty()
   resource groups = groups() as shape Group[] else empty()
@@ -91,23 +91,42 @@ component PMail
   // The message a drag from the list carries, and the folder it is over.
   state dragging = ""
   state dropOver = ""
-  // The account sheet's form: the password never comes back from the helper, so it starts empty, which keeps the
-  // saved one; `accountMode` is "password" or "command".
-  state accountOpen = false
+  // Settings, Thunderbird's (ui/settings.contract): open, on which panel. The server settings' form starts from the
+  // saved account; the password never comes back from the helper, so it starts empty, which keeps the saved one.
+  state settingsOpen = false
+  state settingsPane = "account"
   state accountUrl = ""
   state accountUser = ""
   state accountPass = ""
-  state accountCmd = ""
-  state accountMode = "password"
   state accountNote = ""
   state accountGood = false
+  // The numbers as typed, kept apart so a field being cleared does not snap back.
+  state minutesText = ""
+  state readSecondsText = ""
+  // The account's own settings and General's, with Thunderbird's defaults, kept across launches.
+  state acctName = "" persist
+  state acctFullName = "" persist
+  state acctEmail = "" persist
+  state acctSignature = "" persist
+  state acctCheckOn = true persist
+  state acctMinutes = 10 persist
+  // "trash" moves a deleted message to Deleted Items; "now" removes it at once.
+  state acctDelete = "trash" persist
+  state acctSignReplies = true persist
+  state acctSignForwards = false persist
+  state prefAutoRead = true persist
+  state prefReadDelay = false persist
+  state prefReadSeconds = 5 persist
+  state prefConfirmSend = true persist
+  // The scheduled checks made so far: each one starts the wait for the next.
+  state polls = 0
 
   // Each answers "" once the server did it, else why not.
   mutation delivery as shape string refreshes mail then settleSend
   mutation marked as shape string queue then settleAct
   mutation moved as shape string queue refreshes mail then settleAct
   mutation folderChanged as shape string queue refreshes boxes then settleFolder
-  // The account sheet: a sign-in with the form, and a sign-in that then saves it and reads the account again.
+  // The server settings: a sign-in with the form, and a sign-in that then saves it and reads the account again.
   mutation accountChecked as shape string then settleCheck
   mutation accountSaved as shape string refreshes mail, boxes, saved then settleSave
 
@@ -148,6 +167,11 @@ component PMail
   derive htmlView = mail.live and open.length > 0 and (pending(page) or page != "")
   // The account's folders the sidebar shows: those whose every enclosing folder is open.
   derive shownBoxes = boxes.filter(f => f.ancestors.filter(a => not openFolders.includes(a)).length == 0)
+  // The account's name as Thunderbird gives it: the one set, else its e-mail address.
+  derive accountLabel = (acctName.trim() != "" ? acctName.trim() : acctEmail.trim() != "" ? acctEmail.trim() : mail.live and saved.username != "" ? saved.username : "Trabalho")
+  // The signature under what the person writes, after Thunderbird's "-- " line.
+  derive signatureBlock = (acctSignature.trim() != "" ? `\n\n-- \n${acctSignature}` : "")
+  derive fromLine = (acctEmail.trim() == "" ? "" : acctFullName.trim() != "" ? `${acctFullName.trim()} <${acctEmail.trim()}>` : acctEmail.trim())
   derive toastKeys = [toastSeq].filter(s => toast != "")
   derive thumbHeight = max(28, listPort * listPort / max(1, listContent + 20))
   derive thumbTop = (listPort - thumbHeight) * min(1, listTop / max(1, listContent + 20 - listPort))
@@ -160,8 +184,12 @@ component PMail
   task openNewest when mail.live and open.length == 0 and navIds.length > 0 key=navIds.length
     after(1, pickNewest)
   // New mail, and what another client changed.
-  task poll when mail.live
-    every(120000, poll)
+  // Thunderbird's "check every N minutes": each check schedules the next, so a new interval takes at once.
+  task poll when mail.live and acctCheckOn key=`${acctMinutes}:${polls}`
+    after(max(1, acctMinutes) * 60000, checkAgain)
+  // Thunderbird's "after viewing for N seconds": the open message is read once it has been shown that long.
+  task readLater when prefAutoRead and prefReadDelay and selected != "" key=selected
+    after(max(0, prefReadSeconds) * 1000, readOpen)
   // A message held over a closed folder for a second opens it, as Thunderbird's folder pane does.
   task openOnHover when dropOver != "" key=dropOver
     after(1000, openDropOver)
@@ -182,6 +210,12 @@ component PMail
 
   action pick(id: string)
     selected = id
+    if prefAutoRead and not prefReadDelay
+      markRead(id)
+  action readOpen
+    if selected != ""
+      markRead(selected)
+  action markRead(id: string)
     if not seen.includes(id) or unseen.includes(id)
       let again = unseen.includes(id)
       seen = (seen.includes(id) ? seen : seen.concat([id]))
@@ -208,6 +242,9 @@ component PMail
   action loadMore
     limit = limit + 50
   action poll
+    refresh mail
+  action checkAgain
+    polls = polls + 1
     refresh mail
   action pickCategory(c: string)
     category = c
@@ -249,7 +286,7 @@ component PMail
     toast = ""
   // Sends the move the toast could still undo.
   action commit
-    if mail.live and undoId != "" and (undoKind == "archive" or undoKind == "trash" or undoKind == "inbox" or undoKind.startsWith("move:"))
+    if mail.live and undoId != "" and (undoKind == "archive" or undoKind == "trash" or undoKind == "delete" or undoKind == "inbox" or undoKind.startsWith("move:"))
       send moved = act(undoKind, undoId)
     undoId = ""
     undoKind = ""
@@ -268,6 +305,9 @@ component PMail
     else if kind == "trash"
       deleted = deleted.concat([id])
       say("Mensagem na lixeira", "trash", id, kind)
+    else if kind == "delete"
+      deleted = deleted.concat([id])
+      say("Mensagem excluída", "trash", id, kind)
     else if kind.startsWith("move:")
       let named = (match boxes.filter(f => `move:${f.id}` == kind).at(0) { case some(f) => f.name, case none => "a pasta" })
       archived = archived.concat([id])
@@ -295,11 +335,11 @@ component PMail
         leave("archive")
   action trashSelected
     if selected != "" and box != "trash"
-      leave("trash")
+      leave((mail.live and acctDelete == "now" ? "delete" : "trash"))
   action undo
     if undoKind == "archive" or undoKind == "inbox" or undoKind.startsWith("move:")
       archived = archived.filter(x => x != undoId)
-    else if undoKind == "trash"
+    else if undoKind == "trash" or undoKind == "delete"
       deleted = deleted.filter(x => x != undoId)
     if undoId != ""
       selected = undoId
@@ -408,46 +448,83 @@ component PMail
     toastIcon = (reply == "" ? "folder" : "send")
     toastSeq = toastSeq + 1
 
-  action openAccount
-    accountOpen = true
+  action openSettings(pane: string)
+    settingsOpen = true
+    settingsPane = pane
     accountUrl = saved.url
     accountUser = saved.username
     accountPass = ""
-    accountCmd = saved.command
-    accountMode = (saved.command != "" ? "command" : "password")
     accountNote = ""
-  action closeAccount
-    accountOpen = false
+    minutesText = `${acctMinutes}`
+    readSecondsText = `${prefReadSeconds}`
+  action closeSettings
+    settingsOpen = false
     accountPass = ""
+  action pickSettings(pane: string)
+    settingsPane = pane
   action setAccountUrl(v: string)
     accountUrl = v
   action setAccountUser(v: string)
     accountUser = v
   action setAccountPass(v: string)
     accountPass = v
-  action setAccountCmd(v: string)
-    accountCmd = v
-  action setAccountMode(m: string)
-    accountMode = m
   action checkAccountNow
     accountNote = ""
-    send accountChecked = checkAccount(accountUrl, accountUser, (accountMode == "password" ? accountPass : ""), (accountMode == "command" ? accountCmd : ""))
+    send accountChecked = checkAccount(accountUrl, accountUser, accountPass)
   action saveAccountNow
     accountNote = ""
-    send accountSaved = saveAccount(accountUrl, accountUser, (accountMode == "password" ? accountPass : ""), (accountMode == "command" ? accountCmd : ""))
+    send accountSaved = saveAccount(accountUrl, accountUser, accountPass)
   action settleCheck(reply: string)
     accountGood = reply == ""
     accountNote = (reply == "" ? "Conectado: o servidor aceitou o usuário e a senha." : reply)
   action settleSave(reply: string)
+    accountGood = reply == ""
     if reply == ""
-      accountOpen = false
       accountPass = ""
+      accountNote = ""
       toast = "Conta salva"
       toastIcon = "check"
       toastSeq = toastSeq + 1
     else
-      accountGood = false
       accountNote = reply
+  action setAcctName(v: string)
+    acctName = v
+  action setAcctFullName(v: string)
+    acctFullName = v
+  action setAcctEmail(v: string)
+    acctEmail = v
+  action setAcctSignature(v: string)
+    acctSignature = v
+  action setAcctCheckOn(on: bool)
+    acctCheckOn = on
+  action setAcctMinutes(v: string)
+    minutesText = v
+    match parseNumber(v)
+      case some(n)
+        if n >= 1
+          acctMinutes = floor(n)
+      case none
+        minutesText = v
+  action setAcctDelete(v: string)
+    acctDelete = v
+  action setAcctSignReplies(on: bool)
+    acctSignReplies = on
+  action setAcctSignForwards(on: bool)
+    acctSignForwards = on
+  action setPrefAutoRead(on: bool)
+    prefAutoRead = on
+  action setPrefReadDelay(v: string)
+    prefReadDelay = v == "delay"
+  action setPrefReadSeconds(v: string)
+    readSecondsText = v
+    match parseNumber(v)
+      case some(n)
+        if n >= 0
+          prefReadSeconds = floor(n)
+      case none
+        readSecondsText = v
+  action setPrefConfirmSend(on: bool)
+    prefConfirmSend = on
 
   action search(v: string)
     query = v
@@ -488,7 +565,7 @@ component PMail
   action compose
     draftTo = ""
     draftSubject = ""
-    draftBody = ""
+    draftBody = signatureBlock
     replyMode = ""
     replyRef = ""
     draft = draft + 1
@@ -499,7 +576,7 @@ component PMail
       case some(m)
         draftTo = m.fromAddress
         draftSubject = `Re: ${m.subject}`
-        draftBody = text
+        draftBody = `${text}${acctSignReplies ? signatureBlock : ""}`
         replyMode = "reply"
         replyRef = m.id
         draft = draft + 1
@@ -521,7 +598,7 @@ component PMail
         replyMode = "forward"
         replyRef = m.id
         // The server puts the original, with its attachments, below what the person writes.
-        draftBody = (mail.live ? "" : `\n\n---------- Mensagem encaminhada ----------\nDe: ${m.fromName} <${m.fromAddress}>\nAssunto: ${m.subject}\n\n${m.body}`)
+        draftBody = (mail.live ? (acctSignForwards ? signatureBlock : "") : `${acctSignForwards ? signatureBlock : ""}\n\n---------- Mensagem encaminhada ----------\nDe: ${m.fromName} <${m.fromAddress}>\nAssunto: ${m.subject}\n\n${m.body}`)
         composing = true
         focus("compose-to")
       case none
@@ -560,22 +637,26 @@ component PMail
   action closeCompose
     composing = false
 
+
   // Window shortcuts, Thunderbird's: single letters act only while no field has the focus; Control (Command on a
   // Mac) with R, Shift+R, L, N or M answers or writes from anywhere but an open sheet.
   action keys(k: string, e: KeyboardEvent)
     let key = k.toLowerCase()
     let accel = e.ctrlKey or e.metaKey
-    let free = not composing and not accountOpen and folderEdit == ""
+    let free = not composing and not settingsOpen and folderEdit == ""
     if accel and key == "k"
       preventDefault()
       focus("search")
     else if accel and k == "Enter" and composing
       preventDefault()
-      send()
+      if prefConfirmSend
+        showModal("send-confirm")
+      else
+        send()
     else if k == "Escape" and composing
       composing = false
-    else if k == "Escape" and accountOpen
-      closeAccount()
+    else if k == "Escape" and settingsOpen
+      closeSettings()
     else if free and accel and not e.altKey and (key == "n" or key == "m")
       preventDefault()
       compose()
@@ -612,7 +693,7 @@ component PMail
         toggleRead()
 
   view
-    row testId="app" width="100%" height="100%" position="relative" font-family="Rubik" color="#141b2b" font-size=13
+    row testId="app" width="100%" height="100%" position="relative" color-scheme="light" font-family="Rubik" color="#141b2b" font-size=13
       key=keys background-color="#e9f0fb"
       background-image="radial-gradient(70% 60% at 0% 0%, rgba(125,175,255,0.55), transparent 70%), radial-gradient(60% 60% at 100% 0%, rgba(90,205,255,0.35), transparent 70%), radial-gradient(80% 70% at 40% 100%, rgba(160,195,255,0.45), transparent 70%), radial-gradient(50% 50% at 100% 100%, rgba(40,100,230,0.20), transparent 70%)"
 
@@ -633,12 +714,12 @@ component PMail
             SideButton(box="trash", label="Lixeira", icon="trash", ink="#64748b", dot="", count=(mail.live ? 0 : deleted.length), indent=0, active=(box == "trash"), pick=pickBox)
             row align-items="center" padding="14px 4px 6px 10px"
               text "Contas" flex=1 font-size=11 font-weight=600 color="#7c8798"
-              button appearance="none" class=MenuItem press=openAccount aria-label="Configurações de contas" title="Configurações de contas" testId="account-edit"
+              button appearance="none" class=MenuItem press=openSettings("account") aria-label="Configurações de contas" title="Configurações de contas" testId="account-edit"
                 padding=4
                 Icon(name="gear", ink="#7c8798", size=13)
             if not mail.live
               SideButton(box="Pessoal", label="Pessoal", icon="", ink="", dot="#ea4335", count=unreadLive.filter(m => m.account == "Pessoal").length, indent=0, active=(box == "Pessoal"), pick=pickBox)
-            SideButton(box="Trabalho", label="Trabalho", icon="", ink="", dot="#2f6bff", count=unreadLive.filter(m => m.account == "Trabalho").length, indent=0, active=(box == "Trabalho"), pick=pickBox)
+            SideButton(box="Trabalho", label=accountLabel, icon="", ink="", dot="#2f6bff", count=unreadLive.filter(m => m.account == "Trabalho").length, indent=0, active=(box == "Trabalho"), pick=pickBox)
             if not mail.live
               SideButton(box="Projetos", label="Projetos", icon="", ink="", dot="#14b8a6", count=unreadLive.filter(m => m.account == "Projetos").length, indent=0, active=(box == "Projetos"), pick=pickBox)
             if mail.live
@@ -650,7 +731,7 @@ component PMail
               if folderEdit == "new:root"
                 row class=SideItemOn
                   Icon(name="folder", ink="#64748b", size=17)
-                  input id="folder-name" value=folderName input=typeFolder key=folderKey blur=cancelFolder
+                  input id="folder-name" cursor="text" value=folderName input=typeFolder key=folderKey blur=cancelFolder
                     placeholder="Nova pasta" aria-label="Nome da pasta" testId="folder-name" flex=1 min-width=0
                     font-size=13.5 color="#141b2b" background-color="transparent" border-width=0 outline="none" padding=0
               for f in shownBoxes key=f.id
@@ -658,7 +739,7 @@ component PMail
                 if folderEdit == `new:${f.id}`
                   row class=SideItemOn padding-left=(26 + (f.depth + 1) * 16)
                     Icon(name="folder", ink="#64748b", size=17)
-                    input id="folder-name" value=folderName input=typeFolder key=folderKey blur=cancelFolder
+                    input id="folder-name" cursor="text" value=folderName input=typeFolder key=folderKey blur=cancelFolder
                       placeholder="Nova pasta" aria-label="Nome da pasta" testId="folder-name" flex=1 min-width=0
                       font-size=13.5 color="#141b2b" background-color="transparent" border-width=0 outline="none" padding=0
 
@@ -842,10 +923,18 @@ component PMail
           view flex=1
           SearchBox(query=query, filter=filter, open=searchOpen, wide=(searchOpen or searching), hits=hits, recent=recent, still=still, edit=search, focusIn=openSearch, focusOut=closeSearch, keys=searchKey, clear=clearSearch, applyFilter=applyFilter, useRecent=useRecent, pickHit=pickHit)
 
-      if accountOpen
-        AccountSheet(saved=saved, url=accountUrl, user=accountUser, password=accountPass, command=accountCmd, mode=accountMode, busy=(pending(accountChecked) or pending(accountSaved)), note=accountNote, good=accountGood, still=still, setUrl=setAccountUrl, setUser=setAccountUser, setPassword=setAccountPass, setCommand=setAccountCmd, setMode=setAccountMode, check=checkAccountNow, save=saveAccountNow, close=closeAccount)
+      if settingsOpen
+        Settings(pane=settingsPane, account=accountLabel, saved=saved, name=acctName, fullName=acctFullName, email=acctEmail, signature=acctSignature, setName=setAcctName, setFullName=setAcctFullName, setEmail=setAcctEmail, setSignature=setAcctSignature, url=accountUrl, user=accountUser, password=accountPass, busy=(pending(accountChecked) or pending(accountSaved)), note=accountNote, good=accountGood, setUrl=setAccountUrl, setUser=setAccountUser, setPassword=setAccountPass, check=checkAccountNow, save=saveAccountNow, checkOn=acctCheckOn, minutes=minutesText, deleteMode=acctDelete, setCheckOn=setAcctCheckOn, setMinutes=setAcctMinutes, setDeleteMode=setAcctDelete, signReplies=acctSignReplies, signForwards=acctSignForwards, setSignReplies=setAcctSignReplies, setSignForwards=setAcctSignForwards, autoRead=prefAutoRead, readDelay=prefReadDelay, readSeconds=readSecondsText, confirmSend=prefConfirmSend, setAutoRead=setPrefAutoRead, setReadDelay=setPrefReadDelay, setReadSeconds=setPrefReadSeconds, setConfirmSend=setPrefConfirmSend, pick=pickSettings, close=closeSettings)
       if composing
-        ComposeSheet(to=draftTo, subject=draftSubject, seed=draftBody, draft=draft, editor=editor, still=still, setTo=setTo, setSubject=setSubject, send=send, close=closeCompose)
+        ComposeSheet(from=fromLine, to=draftTo, subject=draftSubject, seed=draftBody, draft=draft, editor=editor, still=still, setTo=setTo, setSubject=setSubject, send=send, close=closeCompose)
+      // Thunderbird's question before a keyboard shortcut sends.
+      // Send is the default button, as in Thunderbird: Enter sends.
+      dialog id="send-confirm" role="alertdialog" aria-label="Enviar mensagem" testId="send-confirm"
+        text "Tem certeza de que está pronto para enviar esta mensagem?"
+        button press=send buttonStyle="filled" commandfor="send-confirm" command="close" testId="send-confirm-yes"
+          text "Enviar"
+        button commandfor="send-confirm" command="close" testId="send-confirm-no"
+          text "Cancelar"
       row position="absolute" bottom=24 left=0 right=0 justify-content="center" pointer-events="none" z-index=30
         for s in toastKeys key=s
           Toast(message=toast, icon=toastIcon, canUndo=(undoId != ""), still=still, undo=undo, dismiss=dismissToast)

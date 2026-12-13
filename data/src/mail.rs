@@ -130,21 +130,19 @@ pub fn folder_change(verb: &str, target: &str, name: &str) -> Request {
     process::exec_file(HELPER, &["folder", verb, target, name], &options(None))
 }
 
-/// The account screen's form. The password goes to the helper on stdin, never among its arguments.
+/// The server settings' form. The password goes to the helper on stdin, never among its arguments.
 pub struct AccountForm<'a> {
     pub url: &'a str,
     pub username: &'a str,
     pub password: &'a str,
-    pub command: &'a str,
 }
 
-/// The saved account as the account screen shows it; the helper never answers its password.
+/// The saved account as the server settings show it; the helper never answers its password.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct SavedAccount {
     pub configured: bool,
     pub url: String,
     pub username: String,
-    pub command: String,
     pub has_password: bool,
 }
 
@@ -159,7 +157,6 @@ pub fn account_change(verb: &str, form: &AccountForm) -> Request {
         "url": form.url,
         "username": form.username,
         "password": form.password,
-        "command": form.command,
     });
     process::exec_file(
         HELPER,
@@ -178,7 +175,6 @@ pub fn saved_account(outcome: &Outcome) -> SavedAccount {
         configured: reply["configured"].as_bool().unwrap_or(false),
         url: text("url"),
         username: text("username"),
-        command: text("command"),
         has_password: reply["hasPassword"].as_bool().unwrap_or(false),
     }
 }
@@ -481,7 +477,6 @@ mod tests {
             url: "https://mail.example.com/EWS/Exchange.asmx",
             username: "ana",
             password: "segredo",
-            command: "",
         };
         let request = account_change("test", &form);
         assert_eq!(args(&request), json!(["account", "test"]));
@@ -493,7 +488,7 @@ mod tests {
     #[test]
     fn the_saved_account_is_read_without_a_password() {
         let saved = saved_account(&ran(
-            r#"{"ok":true,"configured":true,"url":"https://x/EWS/Exchange.asmx","username":"ana","command":"","hasPassword":true}"#,
+            r#"{"ok":true,"configured":true,"url":"https://x/EWS/Exchange.asmx","username":"ana","hasPassword":true}"#,
         ));
         assert_eq!(
             saved,
@@ -501,7 +496,6 @@ mod tests {
                 configured: true,
                 url: "https://x/EWS/Exchange.asmx".into(),
                 username: "ana".into(),
-                command: String::new(),
                 has_password: true,
             }
         );

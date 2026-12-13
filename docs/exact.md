@@ -69,8 +69,20 @@ when worth fixing, an issue or pull request upstream (in English).
 - Fonts and other assets are read relative to the working directory: start the binary from the repository's root
   (`Path=` in the `.desktop` file). From elsewhere every declared font fails (`[Fonts] font.registration.failed`)
   and the app falls back to a system face.
-- A `select` draws its label in the system scheme's text colour: under a dark desktop theme it is white on PMail's
-  white control. Give every `select` an explicit `color`.
+- Native controls (checkbox, radio, `select`) draw in the system's scheme: under a dark desktop theme an unchecked
+  radio is a black disc on PMail's white panel. PMail is light only until it has a dark theme, so its root holds
+  `color-scheme="light"`.
+- The pointer over a text field stays the arrow: the host shows the I-beam only for an explicit `cursor="text"`,
+  where a browser shows it by itself. Every field and the compose canvas set it. Links inside a frame do get the
+  hand. This is a pull request candidate.
+- A confirmation (`dialog role="alertdialog"`) is drawn by the host with its own look and ignores
+  `buttonStyle="filled"` for its default button.
+- Linux draws no tooltip: HTML's `title` reaches the accessibility tree there but shows nothing on hover, where
+  Windows, macOS and the web show it. Every button still carries one. This is a pull request candidate.
+- `every(ms, …)` takes only a literal; an interval the person sets (minutes between checks) is an `after(expr, …)`
+  task keyed by a counter the action it calls increments.
+- `answer source X with …` as a step answers anew and its readers ask again at once: a timer that refreshes a
+  resource is tested through the state its action changes, not through a second answer.
 - The `.desktop` file `bun exact.mjs linux` writes has no `Icon=` line, though `app.json` lists the icons: on
   Wayland the dock and the launcher take the icon only from that file, so the app shows a generic one. Install
   `assets/icon/` into `~/.local/share/icons/hicolor/<size>/apps/dev.wsjunior.pmail.png` and add

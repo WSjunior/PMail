@@ -1,0 +1,218 @@
+// Settings, laid out as Thunderbird's: General, then the account with its panels (the account's own, Server
+// settings, Composition & Addressing), each field with Thunderbird's pt-BR label and default. Only fields PMail
+// honours are here. What the app keeps applies as it changes; the server's address, user and password are signed in
+// with before "Salvar" writes them, as Thunderbird's account setup tests them.
+
+use SavedAccount from "./model.contract"
+use Capsule, CapsuleButton, Pill, SendButton, SideItem, SideItemOn from "./theme.contract"
+use Icon from "./icon.contract"
+
+style Field
+  cursor="text"
+  font-size=13.5
+  color="#141b2b"
+  padding="8px 11px"
+  border-radius=9
+  border="1px solid rgba(20,40,80,0.16)"
+  background-color="#ffffff"
+
+style Label
+  width=210
+  flex-shrink=0
+  font-size=13
+  color="#475569"
+  text-align="end"
+
+style Section
+  font-size=12
+  font-weight=600
+  color="#7c8798"
+  padding="18px 0 8px"
+
+component SettingsLine
+  props
+    label: string
+  slot
+  view
+    row align-items="center" gap=14 padding="6px 0"
+      text label class=Label
+      column flex=1 min-width=0 gap=6
+        children
+
+component Settings
+  props
+    pane: string
+    account: string
+    saved: SavedAccount
+    // The account's own panel.
+    name: string
+    fullName: string
+    email: string
+    signature: string
+    setName: action
+    setFullName: action
+    setEmail: action
+    setSignature: action
+    // Server settings: the form signed in with, and what the app keeps.
+    url: string
+    user: string
+    password: string
+    busy: bool
+    note: string
+    good: bool
+    setUrl: action
+    setUser: action
+    setPassword: action
+    check: action
+    save: action
+    checkOn: bool
+    minutes: string
+    deleteMode: string
+    setCheckOn: action
+    setMinutes: action
+    setDeleteMode: action
+    // Composition & Addressing.
+    signReplies: bool
+    signForwards: bool
+    setSignReplies: action
+    setSignForwards: action
+    // General.
+    autoRead: bool
+    readDelay: bool
+    readSeconds: string
+    confirmSend: bool
+    setAutoRead: action
+    setReadDelay: action
+    setReadSeconds: action
+    setConfirmSend: action
+    pick: action
+    close: action
+  view
+    row position="absolute" inset=0 z-index=25 testId="settings" background-color="#e9f0fb"
+      background-image="radial-gradient(70% 60% at 0% 0%, rgba(125,175,255,0.55), transparent 70%), radial-gradient(60% 60% at 100% 0%, rgba(90,205,255,0.35), transparent 70%), radial-gradient(80% 70% at 40% 100%, rgba(160,195,255,0.45), transparent 70%)"
+      // The panels, as Thunderbird's account tree: General, then the account and its pages.
+      column width=232 flex-shrink=0 margin=10 border-radius=18 padding="14px 10px" gap=2
+        background-color="rgba(255,255,255,0.58)"
+        box-shadow="inset 0 0 0 1px rgba(255,255,255,0.8), 0 8px 24px -10px rgba(30,60,130,0.28)"
+        text "Configurações" font-size=11 font-weight=600 color="#7c8798" padding="10px 10px 6px"
+        button appearance="none" class=(pane == "general" ? SideItemOn : SideItem) press=pick("general")
+          testId="settings-general"
+          Icon(name="gear", ink="#64748b", size=16)
+          text "Geral" font-size=13.5
+        text "Contas" font-size=11 font-weight=600 color="#7c8798" padding="14px 10px 6px"
+        button appearance="none" class=(pane == "account" ? SideItemOn : SideItem) press=pick("account")
+          testId="settings-account"
+          view width=10 height=10 border-radius=5 background-color="#2f6bff"
+          text account font-size=13.5 flex=1 min-width=0 line-clamp=1 text-align="start"
+        button appearance="none" class=(pane == "server" ? SideItemOn : SideItem) press=pick("server")
+          padding-left=34 testId="settings-server"
+          text "Configurações do servidor" font-size=13 text-align="start"
+        button appearance="none" class=(pane == "composition" ? SideItemOn : SideItem) press=pick("composition")
+          padding-left=34 testId="settings-composition"
+          text "Redação e endereçamento" font-size=13 text-align="start"
+      column flex=1 min-width=0 margin="10px 10px 10px 0" border-radius=18 overflow="hidden" background-color="#ffffff"
+        box-shadow="0 8px 24px -10px rgba(30,60,130,0.28)"
+        row align-items="center" padding="16px 16px 8px 28px"
+          text (pane == "general" ? "Geral" : pane == "server" ? "Configurações do servidor" : pane == "composition" ? "Redação e endereçamento" : `Configurações da conta - ${account}`)
+            role="heading" aria-level=1 font-size=20 font-weight=650 flex=1 testId="settings-title"
+          row class=Capsule
+            button appearance="none" class=CapsuleButton press=close aria-label="Fechar" title="Fechar"
+              testId="settings-close"
+              Icon(name="close", ink="#334155", size=12)
+        scroll flex=1 min-height=0 padding="4px 28px 28px"
+          column max-width=720
+            if pane == "general"
+              text "Leitura e exibição" class=Section
+              row align-items="center" gap=8 padding="6px 0"
+                input type="checkbox" checked=autoRead change=setAutoRead testId="settings-auto-read"
+                  aria-label="Marcar automaticamente mensagens como lidas"
+                text "Marcar automaticamente mensagens como lidas" font-size=13.5 press=setAutoRead(not autoRead)
+              column gap=6 padding-left=26 opacity=(autoRead ? 1 : 0.45)
+                row align-items="center" gap=8
+                  input type="radio" name="read-when" value="now" checked=(not readDelay) change=setReadDelay
+                    disabled=(not autoRead) testId="settings-read-now" aria-label="Ao exibir"
+                  text "Ao exibir" font-size=13.5
+                row align-items="center" gap=8
+                  input type="radio" name="read-when" value="delay" checked=readDelay change=setReadDelay
+                    disabled=(not autoRead) testId="settings-read-delay" aria-label="Após exibir por"
+                  text "Após exibir por" font-size=13.5
+                  input value=readSeconds input=setReadSeconds class=Field width=56 text-align="center"
+                    disabled=(not autoRead or not readDelay) aria-label="Segundos" testId="settings-read-seconds"
+                  text "segundos" font-size=13.5
+              text "Redação" class=Section
+              row align-items="center" gap=8 padding="6px 0"
+                input type="checkbox" checked=confirmSend change=setConfirmSend testId="settings-confirm-send"
+                  aria-label="Confirmar ao usar um atalho do teclado para enviar mensagens"
+                text "Confirmar ao usar um atalho do teclado para enviar mensagens" font-size=13.5
+                  press=setConfirmSend(not confirmSend)
+            else if pane == "server"
+              SettingsLine(label="Tipo de servidor:")
+                text "Servidor de email Microsoft Exchange" font-size=13.5
+              SettingsLine(label="URL de endpoint do Exchange:")
+                input value=url input=setUrl class=Field placeholder="https://mail.empresa.com/EWS/Exchange.asmx"
+                  aria-label="URL de endpoint do Exchange" testId="account-url" autocomplete="url" spellcheck=false
+              SettingsLine(label="Usuário:")
+                input value=user input=setUser class=Field placeholder="DOMÍNIO\\usuário ou usuario@empresa.com"
+                  aria-label="Usuário" testId="account-user" autocomplete="username" spellcheck=false
+              SettingsLine(label="Senha:")
+                input type="password" value=password input=setPassword class=Field
+                  placeholder=(saved.hasPassword ? "••••••••" : "") aria-label="Senha" testId="account-password"
+                  autocomplete="current-password"
+              SettingsLine(label="Método de autenticação:")
+                text "NTLM" font-size=13.5
+              row align-items="center" gap=8 padding="10px 0 0 224px"
+                button appearance="none" class=Pill press=check disabled=busy testId="account-check"
+                  text "Testar conexão"
+                button appearance="none" class=SendButton press=save disabled=busy testId="account-save"
+                  text "Salvar"
+              if busy
+                text "Conectando ao servidor…" font-size=12.5 color="#475569" padding="8px 0 0 224px"
+                  testId="account-note"
+              else if note != ""
+                text note font-size=12.5 color=(good ? "#15803d" : "#b91c1c") padding="8px 0 0 224px"
+                  testId="account-note"
+              text "Verificação de mensagens" class=Section
+              row align-items="center" gap=8 padding="6px 0"
+                input type="checkbox" checked=checkOn change=setCheckOn testId="settings-check-on"
+                  aria-label="Verificar novas mensagens a cada"
+                text "Verificar novas mensagens a cada" font-size=13.5 press=setCheckOn(not checkOn)
+                input value=minutes input=setMinutes class=Field width=56 text-align="center" disabled=(not checkOn)
+                  aria-label="Minutos" testId="settings-minutes"
+                text "minutos" font-size=13.5
+              text "Ao excluir uma mensagem:" class=Section
+              column gap=6
+                row align-items="center" gap=8
+                  input type="radio" name="delete-mode" value="trash" checked=(deleteMode == "trash")
+                    change=setDeleteMode testId="settings-delete-trash" aria-label="Mover para esta pasta: Lixeira"
+                  text "Mover para esta pasta:" font-size=13.5
+                  text "Lixeira" font-size=13.5 font-weight=550
+                row align-items="center" gap=8
+                  input type="radio" name="delete-mode" value="now" checked=(deleteMode == "now")
+                    change=setDeleteMode testId="settings-delete-now" aria-label="Remover imediatamente"
+                  text "Remover imediatamente" font-size=13.5
+            else if pane == "composition"
+              text "Redação" class=Section
+              row align-items="center" gap=8 padding="6px 0"
+                input type="checkbox" checked=signReplies change=setSignReplies testId="settings-sign-replies"
+                  aria-label="Incluir assinatura ao responder"
+                text "Incluir assinatura ao responder" font-size=13.5 press=setSignReplies(not signReplies)
+              row align-items="center" gap=8 padding="6px 0"
+                input type="checkbox" checked=signForwards change=setSignForwards testId="settings-sign-forwards"
+                  aria-label="Incluir assinatura ao encaminhar"
+                text "Incluir assinatura ao encaminhar" font-size=13.5 press=setSignForwards(not signForwards)
+            else
+              SettingsLine(label="Nome da conta:")
+                input value=name input=setName class=Field aria-label="Nome da conta" testId="settings-name"
+                  placeholder=email
+              text "Identidade padrão" class=Section
+              text "Cada conta tem uma identidade, a informação que aparece para outras pessoas ao ler suas mensagens."
+                font-size=12.5 color="#7c8798" padding-bottom=6
+              SettingsLine(label="Seu nome:")
+                input value=fullName input=setFullName class=Field aria-label="Seu nome" testId="settings-full-name"
+              SettingsLine(label="Endereço de email:")
+                input type="email" value=email input=setEmail class=Field aria-label="Endereço de email"
+                  testId="settings-email" spellcheck=false
+              row align-items="flex-start" gap=14 padding="6px 0"
+                text "Texto da assinatura:" class=Label padding-top=8
+                textarea value=signature input=setSignature class=Field flex=1 min-height=110
+                  aria-label="Texto da assinatura" testId="settings-signature"

@@ -1,6 +1,6 @@
 //! PMail's data: what `app.contract`'s sources answer. `mail` reads a folder of the Exchange account through the
 //! `pmail-ews` helper, `folders` lists its own folders and `folder` creates, renames or deletes one, `account` is the
-//! saved account and `checkAccount` and `saveAccount` sign in with the account screen's form, `page` is a
+//! saved account and `checkAccount` and `saveAccount` sign in with the server settings' form, `page` is a
 //! message's HTML for the reading pane, `act` marks, flags and moves its messages and `deliver` sends; `inbox` and `groups` are the sample shown without an
 //! account. Guide: Exact's docs/reference.md, "Rust data sources".
 
@@ -82,7 +82,7 @@ impl DataSource for PMail {
             }
             "account" => Ok(Answer::Later(mail::account_show())),
             "checkAccount" | "saveAccount" => {
-                let [url, username, password, command] = texts(args, source)?;
+                let [url, username, password] = texts(args, source)?;
                 let verb = if source == "saveAccount" { "save" } else { "test" };
                 Ok(Answer::Later(mail::account_change(
                     verb,
@@ -90,7 +90,6 @@ impl DataSource for PMail {
                         url,
                         username,
                         password,
-                        command,
                     },
                 )))
             }
@@ -159,7 +158,6 @@ fn saved(account: &mail::SavedAccount) -> Value {
         configured: account.configured,
         url: account.url.clone(),
         username: account.username.clone(),
-        command: account.command.clone(),
         has_password: account.has_password,
     }
     .to_value()

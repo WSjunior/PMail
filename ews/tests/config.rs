@@ -59,12 +59,11 @@ fn a_missing_password_names_the_key_and_never_a_value() {
     assert!(matches!(error, Error::Config(ref m) if m.contains("PASSWORD") && !m.contains("ana")));
 }
 
-fn form(url: &str, username: &str, password: &str, command: &str) -> config::Form {
+fn form(url: &str, username: &str, password: &str) -> config::Form {
     config::Form {
         url: url.into(),
         username: username.into(),
         password: password.into(),
-        command: command.into(),
     }
 }
 
@@ -72,7 +71,7 @@ const URL: &str = "https://mail.example.com/EWS/Exchange.asmx";
 
 #[test]
 fn a_saved_password_reads_back_as_the_same_account() {
-    let settings = config::settle(form(URL, "CORP\\ana", "p'a\"ss = #1", ""), &HashMap::new()).unwrap();
+    let settings = config::settle(form(URL, "CORP\\ana", "p'a\"ss = #1"), &HashMap::new()).unwrap();
     let file = env(&config::render(&settings).unwrap());
     let account = config::account(&file, &HashMap::new()).unwrap();
     assert_eq!(
@@ -87,11 +86,23 @@ fn a_saved_password_reads_back_as_the_same_account() {
 }
 
 #[test]
-fn a_secrets_command_is_saved_in_place_of_the_password() {
-    let settings = config::settle(form(URL, "", "", "gopass cat mail/exchange.env"), &HashMap::new()).unwrap();
+fn an_empty_password_keeps_a_saved_secrets_command() {
+    let current = env(&format!(
+        "EWS_URL={URL}\nSECRETS_COMMAND=gopass cat mail/exchange.env\n"
+    ));
+    let settings = config::settle(form(URL, "ana", ""), &current).unwrap();
     let file = env(&config::render(&settings).unwrap());
     assert_eq!(file["SECRETS_COMMAND"], "gopass cat mail/exchange.env");
-    assert!(!file.contains_key("EXCHANGE_PASSWORD"));
+}
+
+#[test]
+fn a_typed_password_takes_the_place_of_a_secrets_command() {
+    let current = env(&format!(
+        "EWS_URL={URL}\nSECRETS_COMMAND=gopass cat mail/exchange.env\n"
+    ));
+    let settings = config::settle(form(URL, "ana", "new"), &current).unwrap();
+    let file = env(&config::render(&settings).unwrap());
+    assert!(!file.contains_key("SECRETS_COMMAND"));
 }
 
 #[test]
@@ -99,7 +110,7 @@ fn an_empty_password_keeps_the_saved_one() {
     let current = env(&format!(
         "EWS_URL={URL}\nEXCHANGE_USERNAME=ana\nEXCHANGE_PASSWORD=old\n"
     ));
-    let settings = config::settle(form(URL, "ana", "", ""), &current).unwrap();
+    let settings = config::settle(form(URL, "ana", ""), &current).unwrap();
     let file = env(&config::render(&settings).unwrap());
     assert_eq!(file["EXCHANGE_PASSWORD"], "old");
 }
@@ -107,7 +118,7 @@ fn an_empty_password_keeps_the_saved_one() {
 #[test]
 fn an_account_with_no_password_and_no_command_is_refused() {
     assert!(matches!(
-        config::settle(form(URL, "ana", "", ""), &HashMap::new()),
+        config::settle(form(URL, "ana", ""), &HashMap::new()),
         Err(Error::Config(_))
     ));
 }
@@ -116,7 +127,7 @@ fn an_account_with_no_password_and_no_command_is_refused() {
 fn a_server_address_that_is_not_https_is_refused() {
     assert!(matches!(
         config::settle(
-            form("http://mail.example.com/EWS/Exchange.asmx", "ana", "x", ""),
+            form("http://mail.example.com/EWS/Exchange.asmx", "ana", "x"),
             &HashMap::new()
         ),
         Err(Error::Config(_))
@@ -126,7 +137,7 @@ fn a_server_address_that_is_not_https_is_refused() {
 #[test]
 fn a_value_with_a_line_break_is_refused() {
     assert!(matches!(
-        config::settle(form(URL, "ana", "x\nEWS_URL=https://evil", ""), &HashMap::new()),
+        config::settle(form(URL, "ana", "x\nEWS_URL=https://evil"), &HashMap::new()),
         Err(Error::Config(_))
     ));
 }
@@ -136,8 +147,26 @@ fn the_shown_account_never_carries_the_password() {
     let current = env(&format!(
         "EWS_URL={URL}\nEXCHANGE_USERNAME=ana\nEXCHANGE_PASSWORD=secret\n"
     ));
-    let shown = config::shown(&current);
+    let shown = config::shown(&current, &HashMap::new());
     assert_eq!(shown.username, "ana");
     assert!(shown.has_password);
     assert!(!format!("{shown:?}").contains("secret"));
+}
+
+#[test]
+fn the_shown_account_takes_the_user_its_secrets_command_prints() {
+    let current = env(&format!(
+        "EWS_URL={URL}\nSECRETS_COMMAND=gopass cat mail/exchange.env\n"
+    ));
+    let secrets = env("USERNAME=CORP\\ana\nPASSWORD=secret\n");
+    let shown = config::shown(&current, &secrets);
+    assert_eq!(shown.username, "CORP\\ana");
+}
+
+#[test]
+fn a_secrets_command_counts_as_a_saved_password() {
+    let current = env(&format!(
+        "EWS_URL={URL}\nSECRETS_COMMAND=gopass cat mail/exchange.env\n"
+    ));
+    assert!(config::shown(&current, &HashMap::new()).has_password);
 }

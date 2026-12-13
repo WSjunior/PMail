@@ -6,8 +6,8 @@
 //! SECRETS_COMMAND=gopass cat mail/exchange.env
 //! ```
 //!
-//! Each credential key is read as written or with an `EXCHANGE_` prefix, the file first. The app's account sheet
-//! writes the file through `pmail-ews account save` ([`settle`], [`render`], [`save`]).
+//! Each credential key is read as written or with an `EXCHANGE_` prefix, the file first. The app's server
+//! settings write the file through `pmail-ews account save` ([`settle`], [`render`], [`save`]).
 
 use std::collections::HashMap;
 use std::hash::BuildHasher;
@@ -127,7 +127,8 @@ fn run(command: &str) -> Result<String, Error> {
     String::from_utf8(output.stdout).map_err(|_| Error::Config("SECRETS_COMMAND não escreveu UTF-8".into()))
 }
 
-/// The account form the app sends: the password left empty keeps the saved one, and a command takes its place.
+/// The account form the app's server settings send: the password left empty keeps the saved one, or the saved
+/// secrets command.
 #[derive(Debug, Clone, Default, serde::Deserialize)]
 pub struct Form {
     #[serde(default)]
@@ -136,8 +137,6 @@ pub struct Form {
     pub username: String,
     #[serde(default)]
     pub password: String,
-    #[serde(default)]
-    pub command: String,
 }
 
 /// Where the password comes from.
@@ -155,14 +154,13 @@ pub struct Settings {
     pub secret: Secret,
 }
 
-/// What the account screen shows of the saved account: never the password.
+/// What the server settings show of the saved account: never the password.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Shown {
     pub configured: bool,
     pub url: String,
     pub username: String,
-    pub command: String,
     pub has_password: bool,
 }
 
@@ -178,16 +176,15 @@ pub fn settle<S: BuildHasher>(form: Form, current: &HashMap<String, String, S>) 
         ));
     }
     let username = form.username.trim().to_owned();
-    let command = form.command.trim().to_owned();
-    let secret = if !command.is_empty() {
-        Secret::Command(command)
-    } else if !form.password.is_empty() {
+    let saved = |keys: &[&str]| keys.iter().find_map(|key| current.get(*key).filter(|v| !v.is_empty()));
+    let secret = if !form.password.is_empty() {
         Secret::Password(form.password)
+    } else if let Some(password) = saved(&["PASSWORD", "EXCHANGE_PASSWORD"]) {
+        Secret::Password(password.clone())
+    } else if let Some(command) = saved(&["SECRETS_COMMAND"]) {
+        Secret::Command(command.clone())
     } else {
-        let saved = ["PASSWORD", "EXCHANGE_PASSWORD"]
-            .into_iter()
-            .find_map(|key| current.get(key).filter(|v| !v.is_empty()));
-        Secret::Password(saved.cloned().ok_or_else(|| Error::Config("falta a senha".into()))?)
+        return Err(Error::Config("falta a senha".into()));
     };
     if username.is_empty() && matches!(secret, Secret::Password(_)) {
         return Err(Error::Config("falta o usuário".into()));
@@ -225,23 +222,43 @@ pub fn render(settings: &Settings) -> Result<String, Error> {
     Ok(text)
 }
 
-/// The saved account as the screen shows it.
+/// The saved account as the server settings show it; the user, when the file has none, from what its secrets
+/// command printed ([`secrets`]).
 #[must_use]
-pub fn shown<S: BuildHasher>(file: &HashMap<String, String, S>) -> Shown {
+pub fn shown<S: BuildHasher>(file: &HashMap<String, String, S>, secrets: &HashMap<String, String, S>) -> Shown {
     let read = |key: &str| {
-        [key.to_owned(), format!("EXCHANGE_{key}")]
-            .iter()
-            .find_map(|k| file.get(k).filter(|v| !v.is_empty()))
+        let prefixed = format!("EXCHANGE_{key}");
+        [file, secrets]
+            .into_iter()
+            .find_map(|values| {
+                values
+                    .get(key)
+                    .or_else(|| values.get(&prefixed))
+                    .filter(|v| !v.is_empty())
+            })
             .cloned()
             .unwrap_or_default()
     };
+    let command = file.get("SECRETS_COMMAND").is_some_and(|c| !c.is_empty());
     Shown {
         configured: file.get("EWS_URL").is_some_and(|v| !v.is_empty()),
         url: file.get("EWS_URL").cloned().unwrap_or_default(),
         username: read("USERNAME"),
-        command: file.get("SECRETS_COMMAND").cloned().unwrap_or_default(),
-        has_password: !read("PASSWORD").is_empty(),
+        has_password: command
+            || ["PASSWORD", "EXCHANGE_PASSWORD"]
+                .iter()
+                .any(|k| file.get(*k).is_some_and(|v| !v.is_empty())),
     }
+}
+
+/// What the file's secrets command prints; none without one, or when it fails (a locked password store), since
+/// only the user name is read from it here.
+#[must_use]
+pub fn secrets<S: BuildHasher>(file: &HashMap<String, String, S>) -> HashMap<String, String> {
+    file.get("SECRETS_COMMAND")
+        .filter(|c| !c.is_empty())
+        .and_then(|command| run(command).ok())
+        .map_or_default(|text| parse_env(&text))
 }
 
 /// Writes the account file readable by its owner only, replacing the old one whole.

@@ -495,6 +495,15 @@ pub fn move_items(ids: &[String], to: &Place) -> String {
     ))
 }
 
+/// Deletes the messages at once, without Deleted Items: Thunderbird's "Remover imediatamente".
+#[must_use]
+pub fn delete_items(ids: &[String]) -> String {
+    envelope(&format!(
+        r#"<m:DeleteItem DeleteType="HardDelete"><m:ItemIds>{}</m:ItemIds></m:DeleteItem>"#,
+        item_ids(ids)
+    ))
+}
+
 /// Creates a mail folder named `name` under `parent`.
 #[must_use]
 pub fn create_folder(parent: &Place, name: &str) -> String {

@@ -50,7 +50,7 @@ Portuguese.
   folder of the account, `folders` lists the account's own mail folders as a tree, `page` gives the open message's
   HTML as a `data:` URL for the reading pane's sandboxed frame, `act` marks, flags and moves messages (`move:<folder
   id>` too), `folder` creates, renames and deletes a folder, `account` is the saved account (never its password),
-  `checkAccount` and `saveAccount` sign in with the account sheet's form (on stdin) and save it, and `deliver`
+  `checkAccount` and `saveAccount` sign in with the server settings' form (on stdin) and save it, and `deliver`
   sends, each by starting `pmail-ews`
   with `@exact/child-process` (`data/src/mail.rs`).
 - `ews/` (`pmail-ews`): a helper program that talks to Exchange over EWS with NTLM and prints JSON. Exact's data

@@ -50,7 +50,6 @@ shape SavedAccount
   configured: bool
   url: string
   username: string
-  command: string
   hasPassword: bool
 
 shape Group

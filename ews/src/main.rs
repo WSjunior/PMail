@@ -8,13 +8,14 @@
 //!   sidebar's order; the ones the sidebar has a row for (Inbox, Sent, Archive…) are left out.
 //! - `pmail-ews body ID`: the message's HTML as the page the reading pane shows, `url`, a `data:` URL: cleaned of
 //!   scripts and redirects, its inline pictures drawn from its attachments.
-//! - `pmail-ews act VERB IDS`: `read`, `unread`, `flag`, `unflag`, or a move, `archive`, `trash`, `inbox` or
-//!   `move:` and a folder id, on the comma-separated message ids.
+//! - `pmail-ews act VERB IDS`: `read`, `unread`, `flag`, `unflag`, `delete` (at once, without Deleted Items), or a
+//!   move, `archive`, `trash`, `inbox` or `move:` and a folder id, on the comma-separated message ids.
 //! - `pmail-ews folder new PARENT NAME`: a mail folder under PARENT, `root` (beside the inbox) or a folder id; its
 //!   `id`. `pmail-ews folder rename ID NAME` renames one, `pmail-ews folder delete ID` moves it to Deleted Items.
-//! - `pmail-ews account show`: the saved account as the account screen shows it, never its password.
-//!   `pmail-ews account test` signs in with the form on stdin, `{"url", "username", "password", "command"}`, an
-//!   empty password keeping the saved one; `pmail-ews account save` does the same and then writes the account file.
+//! - `pmail-ews account show`: the saved account as the server settings show it, never its password.
+//!   `pmail-ews account test` signs in with the form on stdin, `{"url", "username", "password"}`, an empty password
+//!   keeping the saved one or the saved secrets command; `pmail-ews account save` does the same and then writes the
+//!   account file.
 //! - `pmail-ews send`: sends the JSON on stdin, `{"to", "cc", "subject", "html"}`, the addresses comma-separated;
 //!   with `"reply"`, `"replyAll"` or `"forward"` set to a message id, it answers or forwards that message.
 
@@ -128,13 +129,17 @@ fn act(verb: &str, ids: &str) -> Result<Value, Error> {
         "unread" => Some(Change::Read(false)),
         "flag" => Some(Change::Flag(true)),
         "unflag" => Some(Change::Flag(false)),
-        "archive" | "trash" | "inbox" => None,
+        "archive" | "trash" | "inbox" | "delete" => None,
         _ if verb.strip_prefix("move:").is_some_and(|id| !id.is_empty()) => None,
         _ => return Err(Error::Config(format!("ação desconhecida: {verb}"))),
     };
     let session = Session::new(config::load()?);
     if let Some(change) = change {
         soap::parse_done(&session.post(&soap::update(&ids, change))?, "UpdateItemResponseMessage")?;
+        return Ok(json!({}));
+    }
+    if verb == "delete" {
+        soap::parse_done(&session.post(&soap::delete_items(&ids))?, "DeleteItemResponseMessage")?;
         return Ok(json!({}));
     }
     let archive;
@@ -206,7 +211,8 @@ fn folder(verb: &str, target: &str, name: Option<&str>) -> Result<Value, Error> 
 fn account(verb: &str) -> Result<Value, Error> {
     let saved = config::saved()?;
     if verb == "show" {
-        return serde_json::to_value(config::shown(&saved)).map_err(|e| Error::Config(e.to_string()));
+        return serde_json::to_value(config::shown(&saved, &config::secrets(&saved)))
+            .map_err(|e| Error::Config(e.to_string()));
     }
     if verb != "test" && verb != "save" {
         return Err(Error::Config(format!("ação de conta desconhecida: {verb}")));

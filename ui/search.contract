@@ -40,7 +40,7 @@ component SearchBox
             -exact-exit-animation=(still ? "none" : "popOut 160ms ease-in both")
             text filterLabel(filter)
             Icon(name="close", ink="#1d4ed8", size=9)
-        input id="search" appearance="none" type="search" value=query input=edit focus=focusIn blur=focusOut key=keys
+        input id="search" appearance="none" type="search" cursor="text" value=query input=edit focus=focusIn blur=focusOut key=keys
           placeholder=(open ? "Assunto, pessoa ou texto" : "Buscar") aria-label="Buscar mensagens" testId="search"
           flex=1 min-width=0 font-size=13 background-color="transparent" border-width=0 outline="none"
         if query != "" or filter != ""

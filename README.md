@@ -9,7 +9,7 @@ The project has two goals:
 
 ## Status
 
-Prototype. On Linux it works with a Microsoft Exchange account (EWS with NTLM, by the `pmail-ews` helper): the Inbox, Sent, Archive and Deleted Items folders and the account's own folders, with paging; creating, renaming and deleting folders (the "+" beside Pastas and a folder's right-click menu); moving messages by the Mover menu or by dragging them onto a folder; an account sheet to set up and test the account; messages shown as their HTML (formatting, pictures, links that open in the browser), cleaned of scripts and forms; reading, flagging, archiving and deleting with undo, saved on the server; writing with a format bar (font, size, bold, italic, underline, strike, colour, highlight, lists, quote, alignment, links); sending, replying and forwarding in the original's conversation. Without an account it shows sample data.
+Prototype. On Linux it works with a Microsoft Exchange account (EWS with NTLM, by the `pmail-ews` helper): the Inbox, Sent, Archive and Deleted Items folders and the account's own folders, with paging; creating, renaming and deleting folders (the "+" beside Pastas and a folder's right-click menu); moving messages by the Mover menu or by dragging them onto a folder; Settings laid out as Thunderbird's, with its fields and wording (the account's name, identity and signature; the server's address, user and password, how often to check for mail and what deleting does; signatures on replies and forwards; when a message counts as read; a question before Ctrl+Enter sends); Thunderbird's keyboard shortcuts and button tooltips; folders that open and close; messages shown as their HTML (formatting, pictures, links that open in the browser), cleaned of scripts and forms; reading, flagging, archiving and deleting with undo, saved on the server; writing with a format bar (font, size, bold, italic, underline, strike, colour, highlight, lists, quote, alignment, links); sending, replying and forwarding in the original's conversation. Without an account it shows sample data.
 
 ## Running on Linux
 
@@ -18,14 +18,13 @@ Prototype. On Linux it works with a Microsoft Exchange account (EWS with NTLM, b
 ## Connecting an Exchange account
 
 1. Build and install the helper: `cargo build --release --manifest-path .exact/shells/Cargo.toml -p pmail-ews` (after one `bun exact.mjs linux`), then copy `target/release/pmail-ews` to a folder on your `PATH`, such as `~/.local/bin`.
-2. Open PMail, press the gear beside **Contas** and fill in the server's EWS address, the user (`DOMAIN\user` or an e-mail address) and either the password or a password manager's command that prints `USERNAME=`/`PASSWORD=` lines (an `EXCHANGE_` prefix is accepted), such as `gopass cat mail/exchange.env`. **Testar conexão** signs in without saving; **Salvar** signs in and writes `~/.config/pmail/exchange.env` (mode 600), which can also be written by hand:
+2. Open PMail, press the gear beside **Contas**, choose **Configurações do servidor** and fill in the Exchange endpoint URL (the EWS address), the user (`DOMAIN\user` or an e-mail address) and the password. **Testar conexão** signs in without saving; **Salvar** signs in and writes `~/.config/pmail/exchange.env` (mode 600), which can also be written by hand. By hand, a command can print the credentials instead, for a password manager; the settings keep it while the password field is left empty:
 
    ```sh
    EWS_URL=https://mail.example.com/EWS/Exchange.asmx
-   # Either the credentials themselves…
    USERNAME=ana            # or DOMAIN\ana
    PASSWORD=...
-   # …or a command that prints them:
+   # Or, in place of the two above, a command that prints USERNAME= and PASSWORD= lines:
    # SECRETS_COMMAND=gopass cat mail/exchange.env
    ```
 

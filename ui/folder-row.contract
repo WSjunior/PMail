@@ -37,7 +37,7 @@ component FolderRow
       if renaming
         row class=SideItemOn padding-left=(26 + f.depth * 16)
           Icon(name="folder", ink="#64748b", size=17)
-          input id="folder-name" value=draft input=typed key=keyed blur=cancel aria-label="Nome da pasta"
+          input id="folder-name" cursor="text" value=draft input=typed key=keyed blur=cancel aria-label="Nome da pasta"
             testId="folder-name" flex=1 min-width=0 font-size=13.5 color="#141b2b" background-color="transparent"
             border-width=0 outline="none" padding=0
       else

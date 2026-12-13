@@ -13,6 +13,8 @@ use Icon from "./icon.contract"
 
 component ComposeSheet
   props
+    // Thunderbird's From: the identity's name and address, set in the account's settings; empty hides the line.
+    from: string
     to: string
     subject: string
     seed: string
@@ -204,26 +206,31 @@ component ComposeSheet
             Icon(name=`align${side}`, ink="#334155", size=16)
       row id="compose-link" popover="auto" padding=8 gap=6 border-radius=12 background-color="#ffffff" align-items="center"
         box-shadow="0 12px 30px -10px rgba(15,40,100,0.4), 0 0 0 0.5px rgba(20,40,80,0.12)"
-        input appearance="none" value=linkTo input=setLinkTo placeholder=(editor.link != "" ? editor.link : "https://")
+        input appearance="none" cursor="text" value=linkTo input=setLinkTo placeholder=(editor.link != "" ? editor.link : "https://")
           aria-label="Endereço do link" testId="link-to" width=240 font-size=13 padding="6px 8px" border-radius=8
           border="1px solid rgba(20,40,80,0.15)" outline="none"
         button appearance="none" class=FormatButton press=applyLink popovertarget="compose-link"
           popovertargetaction="hide" testId="link-apply"
           text (linkTo.trim() == "" ? "Remover" : "Aplicar") font-size=12.5 font-weight=500
+      if from != ""
+        row align-items="center" padding="0 18px" height=42
+          text "De" width=70 font-size=13 color="#7c8798"
+          text from flex=1 min-width=0 line-clamp=1 font-size=13.5 color="#334155" testId="compose-from"
+        view height=1 margin="0 18px" background-color="rgba(20,40,80,0.08)"
       row align-items="center" padding="0 18px" height=42
         text "Para" width=70 font-size=13 color="#7c8798"
-        input id="compose-to" appearance="none" type="email" value=to input=setTo placeholder="nome@exemplo.com"
+        input id="compose-to" appearance="none" cursor="text" type="email" value=to input=setTo placeholder="nome@exemplo.com"
           aria-label="Para" testId="compose-to" flex=1 min-width=0 font-size=13.5 background-color="transparent"
           border-width=0 outline="none"
       view height=1 margin="0 18px" background-color="rgba(20,40,80,0.08)"
       row align-items="center" padding="0 18px" height=42
         text "Assunto" width=70 font-size=13 color="#7c8798"
-        input id="compose-subject" appearance="none" value=subject input=setSubject aria-label="Assunto"
+        input id="compose-subject" appearance="none" cursor="text" value=subject input=setSubject aria-label="Assunto"
           testId="compose-subject" flex=1 min-width=0 font-size=13.5 font-weight=500 background-color="transparent"
           border-width=0 outline="none"
       view height=1 margin="0 18px" background-color="rgba(20,40,80,0.08)"
       view position="relative" height=240 drop=dropped
-        canvas surface=compose(seed, draft) width="100%" height="100%" aria-label="Mensagem" testId="compose-body"
+        canvas surface=compose(seed, draft) cursor="text" width="100%" height="100%" aria-label="Mensagem" testId="compose-body"
         textarea id="compose-typing" value=typed input=wrote key=pressed paste=pasted aria-label="Mensagem" testId="compose-typing"
           position="absolute" left=0 top=0 width=4 height=4 opacity=0 border-width=0 padding=0 resize="none"
       row align-items="center" gap=10 padding="8px 14px 14px"

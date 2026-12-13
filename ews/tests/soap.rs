@@ -321,3 +321,10 @@ fn a_forward_carries_the_original_with_its_attachments() {
     };
     assert!(soap::send(&all).contains("<t:ReplyAllToItem>"));
 }
+
+#[test]
+fn deleting_at_once_removes_the_messages_without_the_trash() {
+    let xml = soap::delete_items(&["AAMk-one".into(), "AAMk-two".into()]);
+    assert!(xml.contains(r#"<m:DeleteItem DeleteType="HardDelete">"#));
+    assert!(xml.contains(r#"<t:ItemId Id="AAMk-one"/><t:ItemId Id="AAMk-two"/>"#));
+}
