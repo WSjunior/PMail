@@ -358,6 +358,39 @@ fn a_link_in_a_body_should_open_in_the_browser(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_word_double_clicked_in_a_body_should_copy_with_ctrl_c(cx: &mut TestAppContext) {
+    let sample = Arc::new(Sample::new(common::today()));
+    let body = "<body style=\"margin:0;font-size:16px;line-height:20px\"><p style=\"margin:0\">Bom dia</p></body>";
+    let app = common::open_over(cx, Arc::new(FixedBodies::new(sample.clone(), Ok(body.into()))), sample);
+    app.click(cx, "message-1");
+
+    app.double_click(cx, "body-page");
+    app.press(cx, "ctrl-c");
+
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()).as_deref(),
+        Some("dia")
+    );
+}
+
+#[gpui_kit::test]
+fn ctrl_a_should_select_the_whole_body_to_copy(cx: &mut TestAppContext) {
+    let sample = Arc::new(Sample::new(common::today()));
+    let body = "<body style=\"margin:0;font-size:16px;line-height:20px\"><p style=\"margin:0\">Bom dia</p>\
+                <p style=\"margin:0\">mundo</p></body>";
+    let app = common::open_over(cx, Arc::new(FixedBodies::new(sample.clone(), Ok(body.into()))), sample);
+    app.click(cx, "message-1");
+
+    app.press(cx, "ctrl-a");
+    app.press(cx, "ctrl-c");
+
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()).as_deref(),
+        Some("Bom dia\nmundo")
+    );
+}
+
+#[gpui_kit::test]
 fn an_attachment_should_open_with_the_system(cx: &mut TestAppContext) {
     let app = common::open(cx);
     app.click(cx, "message-1");

@@ -389,6 +389,12 @@ impl Harness {
         self.act(cx, |window, cx| window.click(id, cx));
     }
 
+    #[allow(dead_code, reason = "not every test file selects words")]
+    pub fn double_click(&self, cx: &mut TestAppContext, id: &str) {
+        let id = id.to_owned();
+        self.act(cx, |window, cx| window.double_click(id, cx));
+    }
+
     pub fn right_click(&self, cx: &mut TestAppContext, id: &str) {
         let id = id.to_owned();
         self.act(cx, |window, cx| window.right_click(id, cx));

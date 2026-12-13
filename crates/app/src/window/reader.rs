@@ -4,7 +4,7 @@ use gpui_kit::component::input::Input;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, ClickEvent, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, img, px, rgb, rgba,
+    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, px, rgb, rgba,
 };
 use pmail_core::{Attachment, Message};
 
@@ -213,11 +213,13 @@ impl MailWindow {
     fn message(&self, m: &Message, cx: &mut Context<Self>) -> impl IntoElement {
         let body: AnyElement = match &self.body {
             Some(body) if body.key.id == m.id => div()
+                .id("body-page")
+                .test_support()
                 .relative()
                 .w_full()
-                .h(body.height)
-                .child(img(body.image.clone()).w_full().h(body.height))
-                .children(body.links.iter().enumerate().map(|(i, link)| {
+                .h(px(body.page.height))
+                .child(super::page::view(body.page.clone(), self.selection, cx))
+                .children(body.page.links.iter().enumerate().map(|(i, link)| {
                     let href = link.href.clone();
                     div()
                         .id(SharedString::from(format!("body-link-{i}")))

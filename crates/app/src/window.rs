@@ -5,6 +5,7 @@
 //! reloads after the server answers.
 
 mod list;
+mod page;
 mod reader;
 mod sidebar;
 
@@ -16,11 +17,10 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyBinding,
-    ParentElement as _, Pixels, Render, RenderImage, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
-    TestSupportExt as _, Window, actions, div, linear_color_stop, linear_gradient, px, rgb,
+    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _,
+    Window, actions, div, linear_color_stop, linear_gradient, px, rgb,
 };
 use pmail_core::{Attachment, Message};
-use smallvec::smallvec;
 
 use crate::body;
 use crate::calendar::CalendarView;
@@ -52,6 +52,8 @@ actions!(
         ConfirmSend,
         CancelSend,
         CancelFolder,
+        CopyText,
+        SelectAllText,
     ]
 );
 
@@ -102,6 +104,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", ConfirmSend, Some("Confirm")),
         KeyBinding::new("escape", CancelSend, Some("Confirm")),
         KeyBinding::new("escape", CancelFolder, Some("FolderName")),
+        KeyBinding::new("ctrl-c", CopyText, Some("Mail && !Input")),
+        KeyBinding::new("cmd-c", CopyText, Some("Mail && !Input")),
+        KeyBinding::new("ctrl-a", SelectAllText, Some("Mail && !Input")),
+        KeyBinding::new("cmd-a", SelectAllText, Some("Mail && !Input")),
     ]);
     crate::compose::bind_keys(cx);
     crate::settings::bind_keys(cx);
@@ -169,9 +175,11 @@ pub struct MailWindow {
     /// The open message's body, by its id, so a resize repaints without reading it again; another message's
     /// replaces it, since bodies are kept in the store.
     page: Option<(String, String)>,
-    body: Option<PaintedBody>,
+    body: Option<ShownBody>,
+    /// What of the open body is selected, as offsets in its page's text.
+    selection: Option<page::Selection>,
     painting: Option<BodyKey>,
-    /// The body that would not load or paint: not asked for again until the message, width or scale changes.
+    /// The body that would not load or lay out: not asked for again until the message or width changes.
     failed: Option<BodyKey>,
     /// A draft is on its way: a second Send waits for its answer.
     sending: bool,
@@ -195,14 +203,11 @@ struct BodyKey {
     id: String,
     /// Logical pixels.
     width: u32,
-    scale: f32,
 }
 
-struct PaintedBody {
+struct ShownBody {
     key: BodyKey,
-    image: Arc<RenderImage>,
-    height: Pixels,
-    links: Vec<body::Link>,
+    page: Arc<body::Page>,
 }
 
 impl MailWindow {
@@ -269,6 +274,7 @@ impl MailWindow {
             focus: cx.focus_handle(),
             page: None,
             body: None,
+            selection: None,
             painting: None,
             failed: None,
             sending: false,
@@ -1062,7 +1068,7 @@ impl MailWindow {
         .detach();
     }
 
-    /// Starts painting the open message's body when what is on screen is for another message, width or scale.
+    /// Starts laying out the open message's body when what is on screen is for another message or width.
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
@@ -1074,7 +1080,6 @@ impl MailWindow {
         let key = BodyKey {
             id: message.id.clone(),
             width: width as u32,
-            scale: window.scale_factor(),
         };
         if self.body.as_ref().is_some_and(|b| b.key == key)
             || self.painting.as_ref() == Some(&key)
@@ -1098,8 +1103,8 @@ impl MailWindow {
                         Some(html) => html,
                         None => source.body(&job.id)?,
                     };
-                    let painted = body::paint(&html, job.width as f32, job.scale);
-                    Ok::<_, String>((html, painted))
+                    let page = body::page(&html, job.width as f32);
+                    Ok::<_, String>((html, page))
                 })
                 .await;
             this.update(cx, |this, cx| {
@@ -1108,12 +1113,23 @@ impl MailWindow {
                 }
                 this.painting = None;
                 match painted {
-                    Ok((html, painted)) => {
+                    Ok((html, page)) => {
                         this.page = Some((key.id.clone(), html));
-                        this.body = PaintedBody::new(key.clone(), painted);
-                        if this.body.is_none() {
-                            this.failed = Some(key);
+                        // A selection outlives a new width only while it still covers the same words.
+                        let kept = this
+                            .selection
+                            .zip(this.body.as_ref())
+                            .is_some_and(|(selection, shown)| {
+                                shown.key.id == key.id
+                                    && shown.page.text.get(selection.range()) == page.text.get(selection.range())
+                            });
+                        if !kept {
+                            this.selection = None;
                         }
+                        this.body = Some(ShownBody {
+                            key,
+                            page: Arc::new(page),
+                        });
                     }
                     Err(error) => {
                         this.failed = Some(key);
@@ -1233,6 +1249,8 @@ impl Render for MailWindow {
                 this.search.update(cx, |search, cx| search.focus(window, cx));
             }))
             .on_action(cx.listener(|this, _: &CancelFolder, window, cx| this.cancel_folder(window, cx)))
+            .on_action(cx.listener(|this, _: &CopyText, _, cx| this.copy_selection(cx)))
+            .on_action(cx.listener(|this, _: &SelectAllText, _, cx| this.select_all(cx)))
             .relative()
             .flex()
             .size_full()
@@ -1356,21 +1374,6 @@ impl MailWindow {
                         )
                     }),
             )
-    }
-}
-
-impl PaintedBody {
-    #[expect(clippy::cast_precision_loss, reason = "an image's height fits an f32")]
-    fn new(key: BodyKey, painted: body::Painted) -> Option<Self> {
-        let height = px(painted.height as f32 / key.scale);
-        let frame = image::RgbaImage::from_raw(painted.width, painted.height, painted.bgra)?;
-        let image = Arc::new(RenderImage::new(smallvec![image::Frame::new(frame)]));
-        Some(Self {
-            key,
-            image,
-            height,
-            links: painted.links,
-        })
     }
 }
 
