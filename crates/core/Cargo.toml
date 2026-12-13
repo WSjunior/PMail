@@ -1,0 +1,14 @@
+# PMail's mail model, with no I/O.
+[package]
+name = "pmail-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "pmail_core"
+
+# The generated workspace has no [workspace.lints]: each PMail crate carries the same table.
+[lints]
+workspace = true

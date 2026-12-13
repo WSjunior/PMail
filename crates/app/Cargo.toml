@@ -1,0 +1,34 @@
+# PMail's desktop app: the window, drawn with GPUI through gpui-kit.
+[package]
+name = "pmail-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "pmail"
+path = "src/main.rs"
+
+[dependencies]
+pmail-core.workspace = true
+gpui-kit = "0.13.0"
+# A message's HTML body, laid out with its CSS and painted on the CPU: wry embeds a child webview only under X11 on
+# Linux, and the app runs on Wayland.
+blitz-dom = "0.3.0-beta.7"
+blitz-html = "0.3.0-beta.7"
+blitz-paint = "0.3.0-beta.7"
+blitz-traits = "0.3.0-beta.7"
+anyrender = "0.16.0"
+anyrender_vello_cpu = "0.20.0"
+# The frame gpui's RenderImage holds; the version gpui-kit's GPUI uses.
+image = { version = "0.25", default-features = false }
+smallvec = "1"
+# Registers the embedded fonts in the font context Blitz lays bodies out with; the version blitz-dom uses.
+parley = "0.14.0"
+
+[dev-dependencies]
+gpui-kit = { version = "0.13.0", features = ["test-support"] }
+
+[lints]
+workspace = true

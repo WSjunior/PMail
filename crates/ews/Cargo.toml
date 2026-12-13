@@ -1,0 +1,28 @@
+# pmail-ews: reaches an Exchange server through EWS (SOAP over HTTPS, NTLM). The app calls it as a library; the
+# `pmail-ews` binary serves the tray and the command line.
+[package]
+name = "pmail-ews"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "pmail-ews"
+path = "src/main.rs"
+
+[dependencies]
+base64 = "0.23"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+ntlmclient = "0.2"
+roxmltree = "0.20"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+# ring rather than ureq's default aws-lc-rs: it builds without cmake.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+ureq = { version = "3.6", default-features = false, features = ["gzip", "rustls-no-provider", "rustls-webpki-roots"] }
+ammonia = "4.2.6"
+
+[lints]
+workspace = true

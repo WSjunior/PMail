@@ -1,32 +1,21 @@
 # Rust
-target/
+/target/
 
-# Bun / Node
-node_modules/
-
-# Exact (generated build shells and caches)
-.exact/
-out/
+# The Exact checkout from before the move to GPUI, kept locally for its upstream pull requests
+/.exact/
 
 # Local secrets (app passwords, tokens)
 .env
 .env.*
 *.p12
 
+# Local build settings (linker, nightly flags)
+/.cargo/config.toml
+
 # Agent artifacts
 docs/superpowers/
 .superpowers/
 .claude/settings.local.json
-/target/
-/dist/
-/dist.*
-/dist-windows/
-/node_modules/
-/app.contract.d.ts
-/.exact/
-/.env.local
-/rust-toolchain.toml
-/.cargo/config.toml
 
-# Editor (written by exact update)
+# Editor
 /.vscode/

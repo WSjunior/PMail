@@ -1,0 +1,14 @@
+# The compose editor's document: rich text, its edits and its HTML, with no drawing.
+[package]
+name = "pmail-editor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "pmail_editor"
+
+# The generated workspace has no [workspace.lints]: each PMail crate carries the same table.
+[lints]
+workspace = true
