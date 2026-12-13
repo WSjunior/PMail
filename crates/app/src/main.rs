@@ -5,27 +5,20 @@ use std::sync::Arc;
 
 use gpui_kit::component::Theme;
 use gpui_kit::{AppContext as _, Bounds, Focusable as _, WindowBounds, WindowOptions, px, size};
-use pmail_app::exchange::{Exchange, ExchangeAccounts};
+use pmail_app::accounts::{self, LocalAccounts};
 use pmail_app::prefs::{self, Prefs};
 use pmail_app::source::{Mailbox, Sample};
 use pmail_app::{MailWindow, Setup, bind_keys, icons, look};
 
 fn main() {
     let today = chrono::Local::now().date_naive();
-    // The Exchange account in the account file, else the sample inbox: a missing file is the normal first run.
-    // `--sample` opens the sample even with an account, to try the app without touching the mailbox.
+    // The accounts kept (Exchange and Google), else the sample inbox: none is the normal first run. `--sample` opens
+    // the sample even with accounts, to try the app without touching the mailboxes.
     let sample = std::env::args().any(|arg| arg == "--sample");
-    let source: Arc<dyn Mailbox> = match if sample {
-        Err(pmail_ews::Error::Unconfigured(String::new()))
+    let source: Arc<dyn Mailbox> = if sample {
+        Arc::new(Sample::new(today))
     } else {
-        Exchange::load()
-    } {
-        Ok(exchange) => Arc::new(exchange),
-        Err(pmail_ews::Error::Unconfigured(_)) => Arc::new(Sample::new(today)),
-        Err(error) => {
-            eprintln!("pmail: a conta não carregou ({error}); abrindo a amostra");
-            Arc::new(Sample::new(today))
-        }
+        accounts::open(today)
     };
     // The settings file is Thunderbird's prefs for this app; a missing or broken one opens with the defaults.
     let prefs_path = prefs::path();
@@ -58,7 +51,7 @@ fn main() {
         let opening = gpui_kit::open_window(options, cx, move |window, cx| {
             let setup = Setup {
                 source,
-                accounts: Arc::new(ExchangeAccounts),
+                accounts: Arc::new(LocalAccounts { today }),
                 prefs,
                 prefs_path,
                 files: files_folder(),

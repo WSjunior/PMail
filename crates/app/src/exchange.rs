@@ -1,16 +1,14 @@
 //! The Exchange account as a [`Mailbox`]: each call goes through `pmail-ews`'s client and its answer is mapped to the
 //! window's types. Times cross over in the person's local time zone.
 
-use std::sync::Arc;
-
-use chrono::{DateTime, Local, NaiveDateTime, TimeZone as _, Utc};
+use chrono::{DateTime, Local, NaiveDateTime, Utc};
 use pmail_core::{Attachment, Category, Message, Section, Sender};
 use pmail_ews::client::{self, Client};
 use pmail_ews::{config, folders, mail::Mail, soap};
 
 use crate::body;
 use crate::source::{
-    Accounts, Act, Draft, Event, Failure, Folder, Listing, Mailbox, NewEvent, Place, Respond, Server, ServerForm,
+    Act, Draft, Event, Failure, Folder, Listing, Mailbox, NewEvent, Place, Respond, Server, ServerForm, local_time, say,
 };
 
 pub struct Exchange {
@@ -56,11 +54,7 @@ impl Mailbox for Exchange {
             .messages
             .into_iter()
             .map(|m| message(m, &self.name))
-            .filter(|m| match place {
-                Place::Vip => m.vip,
-                Place::Flagged => m.flagged,
-                _ => true,
-            })
+            .filter(|m| place.shows(m))
             .collect();
         Ok(Listing {
             messages,
@@ -118,51 +112,48 @@ impl Mailbox for Exchange {
     }
 }
 
-/// The account file behind the server settings.
-pub struct ExchangeAccounts;
+/// The form against the saved file: what to write, and the account it signs in as.
+fn settle(form: &ServerForm) -> Result<(config::Settings, config::Account), Failure> {
+    let saved = config::saved().map_err(say)?;
+    let form = config::Form {
+        url: form.url.clone(),
+        username: form.user.clone(),
+        password: form.password.clone(),
+    };
+    let settings = config::settle(form, &saved).map_err(say)?;
+    let account = config::resolve(&settings).map_err(say)?;
+    Ok((settings, account))
+}
 
-impl ExchangeAccounts {
-    /// The form against the saved file: what to write, and the account it signs in as.
-    fn settle(form: &ServerForm) -> Result<(config::Settings, config::Account), Failure> {
-        let saved = config::saved().map_err(say)?;
-        let form = config::Form {
-            url: form.url.clone(),
-            username: form.user.clone(),
-            password: form.password.clone(),
-        };
-        let settings = config::settle(form, &saved).map_err(say)?;
-        let account = config::resolve(&settings).map_err(say)?;
-        Ok((settings, account))
+/// What the server settings show of the saved account file.
+#[must_use]
+pub fn shown() -> Server {
+    let saved = config::saved().unwrap_or_default();
+    let shown = config::shown(&saved, &config::secrets(&saved));
+    Server {
+        url: shown.url,
+        user: shown.username,
+        has_password: shown.has_password,
     }
 }
 
-impl Accounts for ExchangeAccounts {
-    fn shown(&self) -> Server {
-        let saved = config::saved().unwrap_or_default();
-        let shown = config::shown(&saved, &config::secrets(&saved));
-        Server {
-            url: shown.url,
-            user: shown.username,
-            has_password: shown.has_password,
-        }
-    }
-
-    fn check(&self, form: &ServerForm) -> Result<(), Failure> {
-        let (_, account) = Self::settle(form)?;
-        Client::new(account).check().map_err(say)
-    }
-
-    fn save(&self, form: &ServerForm) -> Result<Arc<dyn Mailbox>, Failure> {
-        let (settings, account) = Self::settle(form)?;
-        Client::new(account).check().map_err(say)?;
-        config::save(&config::render(&settings).map_err(say)?).map_err(say)?;
-        Ok(Arc::new(Exchange::load().map_err(say)?))
-    }
+/// Signs in with the form.
+///
+/// # Errors
+/// Why the server or the form refused.
+pub fn check(form: &ServerForm) -> Result<(), Failure> {
+    let (_, account) = settle(form)?;
+    Client::new(account).check().map_err(say)
 }
 
-#[expect(clippy::needless_pass_by_value, reason = "it stands in for a closure in map_err")]
-fn say(error: pmail_ews::Error) -> Failure {
-    error.to_string()
+/// Signs in with the form, then writes it as the account file.
+///
+/// # Errors
+/// Why the server or the form refused, or the file would not write.
+pub fn save(form: &ServerForm) -> Result<(), Failure> {
+    let (settings, account) = settle(form)?;
+    Client::new(account).check().map_err(say)?;
+    config::save(&config::render(&settings).map_err(say)?).map_err(say)
 }
 
 /// The `pmail-ews` folder a place lists, or none for a place with no messages.
@@ -224,6 +215,7 @@ pub fn message(m: Mail, account: &str) -> Message {
         body: m.body,
         time: m.time,
         date: m.date,
+        received: m.received,
         section,
         category: Category::Primary,
         group: None,
@@ -232,6 +224,7 @@ pub fn message(m: Mail, account: &str) -> Message {
         flagged: m.flagged,
         summary: None,
         replies: Vec::new(),
+        reply_to: String::new(),
         attachment,
     }
 }
@@ -298,11 +291,7 @@ fn local(at: &str) -> Result<NaiveDateTime, Failure> {
 }
 
 fn utc(at: NaiveDateTime) -> Result<DateTime<Utc>, Failure> {
-    Local
-        .from_local_datetime(&at)
-        .earliest()
-        .map(|at| at.with_timezone(&Utc))
-        .ok_or_else(|| format!("{at} não existe no fuso local"))
+    local_time(at).map(|at| at.with_timezone(&Utc))
 }
 
 #[cfg(test)]

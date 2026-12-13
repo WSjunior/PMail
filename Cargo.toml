@@ -11,6 +11,7 @@ publish = false
 [workspace.dependencies]
 pmail-core = { path = "crates/core" }
 pmail-ews = { path = "crates/ews" }
+pmail-google = { path = "crates/google" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

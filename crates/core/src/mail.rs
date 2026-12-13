@@ -89,3 +89,14 @@ pub fn addresses(list: &str) -> Vec<String> {
         .filter(|a| !a.is_empty())
         .collect()
 }
+
+/// A one-line preview: invisible characters dropped, runs of whitespace one space. Newsletters pad the text a client
+/// previews with zero-width joiners and soft hyphens so it stops at their teaser.
+#[must_use]
+pub fn tidy(text: &str) -> String {
+    let visible: String = text
+        .chars()
+        .filter(|c| !matches!(c, '\u{ad}' | '\u{34f}' | '\u{200b}'..='\u{200f}' | '\u{2060}'..='\u{2064}' | '\u{feff}'))
+        .collect();
+    visible.split_whitespace().collect::<Vec<_>>().join(" ")
+}

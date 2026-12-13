@@ -284,6 +284,8 @@ pub fn inbox() -> Vec<Message> {
             body: m.body.into(),
             time: m.time.into(),
             date: m.date.into(),
+            // The sample lists in its own order.
+            received: 0,
             section: m.section,
             category: m.category,
             group: non_empty(m.group),
@@ -292,6 +294,7 @@ pub fn inbox() -> Vec<Message> {
             flagged: m.flagged,
             summary: non_empty(m.summary),
             replies: m.replies.iter().map(|&r| r.into()).collect(),
+            reply_to: String::new(),
             attachment: non_empty(m.attachment.0).map(|name| Attachment {
                 id: name.clone(),
                 name,

@@ -3,9 +3,11 @@
 //! Two answer it: [`Sample`], an in-memory mailbox the app shows with no account (and the UI tests drive), and the
 //! Exchange account (`crate::exchange`). Every call blocks; the window runs it on the background executor.
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
-use chrono::{Duration, NaiveDate, NaiveDateTime, NaiveTime};
+use chrono::{DateTime, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone as _};
 use pmail_core::{Message, Section, Sender};
 
 use crate::sample;
@@ -24,6 +26,18 @@ pub enum Place {
     /// One of the account's own folders, by its id.
     Folder(String),
     Calendar,
+}
+
+impl Place {
+    /// Whether a message of the inbox this place lists shows in it: the VIPs and flagged messages are the inbox's.
+    #[must_use]
+    pub fn shows(&self, message: &Message) -> bool {
+        match self {
+            Self::Vip => message.vip,
+            Self::Flagged => message.flagged,
+            _ => true,
+        }
+    }
 }
 
 /// One of the account's own folders, in the sidebar's order.
@@ -108,6 +122,22 @@ pub struct NewEvent {
 /// What went wrong, in words the window can show.
 pub type Failure = String;
 
+/// An account's error, in the words its crate gives it.
+pub fn say(error: impl std::fmt::Display) -> Failure {
+    error.to_string()
+}
+
+/// A time the window gives, on this computer's clock; the earlier one when the clock goes back.
+///
+/// # Errors
+/// When the time is skipped by the clock going forward.
+pub fn local_time(at: NaiveDateTime) -> Result<DateTime<Local>, Failure> {
+    Local
+        .from_local_datetime(&at)
+        .earliest()
+        .ok_or_else(|| format!("{at} não existe no fuso local"))
+}
+
 /// The mail and calendar the window shows and changes.
 ///
 /// Every call that can fail answers a [`Failure`], the words the window shows as they are.
@@ -155,8 +185,21 @@ pub struct Server {
     pub has_password: bool,
 }
 
-/// The account file behind the server settings: Thunderbird tests a server's address, user and password by signing
-/// in before it keeps them.
+/// What a sign-in ends with: every account's mail.
+pub type Opened = Pin<Box<dyn Future<Output = Result<Arc<dyn Mailbox>, Failure>> + Send>>;
+
+/// A Google sign-in waiting for the browser.
+pub struct GoogleSignIn {
+    /// Google's sign-in page, for the browser.
+    pub url: String,
+    /// Ends when the browser comes back: every account's mail, the new one with them.
+    pub done: Opened,
+    /// Stops the wait: `done` then ends with the cancellation.
+    pub cancel: Box<dyn Fn() + Send + Sync>,
+}
+
+/// The accounts kept on this computer, behind the settings: Thunderbird tests a server's address, user and password
+/// by signing in before it keeps them, and adds a Google account through Google's sign-in in the browser.
 pub trait Accounts: Send + Sync + 'static {
     /// The saved account, or an empty form when there is none.
     fn shown(&self) -> Server;
@@ -170,6 +213,18 @@ pub trait Accounts: Send + Sync + 'static {
     /// # Errors
     /// Why the server or the form refused, or the file would not write.
     fn save(&self, form: &ServerForm) -> Result<Arc<dyn Mailbox>, Failure>;
+    /// The Google account kept, by its address.
+    fn google(&self) -> Option<String>;
+    /// Starts signing in to Google as `address`, by the person named `name`.
+    ///
+    /// # Errors
+    /// Why the sign-in could not start: this build has no OAuth client, or no local port is free.
+    fn google_begin(&self, name: &str, address: &str) -> Result<GoogleSignIn, Failure>;
+    /// Forgets the Google account; every other account's mail.
+    ///
+    /// # Errors
+    /// Why the keyring or the account file refused.
+    fn google_disconnect(&self) -> Result<Arc<dyn Mailbox>, Failure>;
 }
 
 /// The sample mailbox: the fixed inbox, mail moved and sent while the app runs, and a week of events around `today`.
@@ -339,6 +394,7 @@ impl Mailbox for Sample {
                 body: draft.body.clone(),
                 time: "Agora".into(),
                 date: "Agora".into(),
+                received: 0,
                 section: Section::Today,
                 category: pmail_core::Category::Primary,
                 group: None,
@@ -347,6 +403,7 @@ impl Mailbox for Sample {
                 flagged: false,
                 summary: None,
                 replies: Vec::new(),
+                reply_to: String::new(),
                 attachment: None,
             },
         );

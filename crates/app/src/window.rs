@@ -282,9 +282,15 @@ impl MailWindow {
         }));
     }
 
-    /// The account's name as Thunderbird gives it: the one set, else its address, else the server's user.
+    /// The account's name as Thunderbird gives it: the one set, else its address, else the server's user. The name
+    /// set in the settings is the first account's, the one its pages edit.
     pub(crate) fn account_label(&self, name: &str) -> String {
-        let mine = self.source.live() || name == SAMPLE_OWN;
+        let own = if self.source.live() {
+            self.accounts.first().map_or("", String::as_str)
+        } else {
+            SAMPLE_OWN
+        };
+        let mine = name == own;
         let set = [self.prefs.name.trim(), self.prefs.email.trim()]
             .into_iter()
             .find(|s| !s.is_empty());
@@ -1066,7 +1072,11 @@ fn answer(m: &Message, respond: Respond, live: bool) -> Draft {
     };
     match respond {
         Respond::Reply | Respond::ReplyAll => Draft {
-            to: m.from.address.clone(),
+            to: if m.reply_to.is_empty() {
+                m.from.address.clone()
+            } else {
+                m.reply_to.clone()
+            },
             subject: format!("Re: {}", strip(&m.subject, &["Re:", "RE:", "re:"])),
             answers: Some((m.id.clone(), respond)),
             ..Draft::default()
@@ -1256,5 +1266,39 @@ impl PaintedBody {
             height,
             links: painted.links,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pmail_core::{Message, Sender};
+
+    use super::answer;
+    use crate::source::Respond;
+
+    fn from_list() -> Message {
+        Message {
+            from: Sender {
+                name: "Ana".into(),
+                address: "ana@example.com".into(),
+            },
+            reply_to: "lista@example.com".into(),
+            ..Message::default()
+        }
+    }
+
+    #[test]
+    fn a_reply_goes_to_the_address_the_message_asks_for() {
+        assert_eq!(answer(&from_list(), Respond::Reply, true).to, "lista@example.com");
+    }
+
+    #[test]
+    fn a_reply_goes_to_the_sender_when_the_message_names_no_other() {
+        let m = Message {
+            reply_to: String::new(),
+            ..from_list()
+        };
+
+        assert_eq!(answer(&m, Respond::Reply, true).to, "ana@example.com");
     }
 }

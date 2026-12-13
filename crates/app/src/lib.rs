@@ -8,10 +8,13 @@
     reason = "colours are written as 0xRRGGBB, the way design tools show them"
 )]
 
+pub mod accounts;
 pub mod body;
 pub mod calendar;
+pub mod combined;
 pub mod compose;
 pub mod exchange;
+pub mod google;
 pub mod icons;
 pub mod inbox;
 pub mod look;

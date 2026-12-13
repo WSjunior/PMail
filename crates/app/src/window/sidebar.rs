@@ -233,6 +233,8 @@ impl MailWindow {
         let active = &self.inbox.place == place;
         let place = place.clone();
         side_row(SharedString::from(format!("box-{key}")), active)
+            .test_support()
+            .aria_label(label.to_owned())
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.go(place.clone(), cx)))
             .child(match mark {
                 Mark::Icon(name, ink) => icon(name, ink, 17.).into_any_element(),

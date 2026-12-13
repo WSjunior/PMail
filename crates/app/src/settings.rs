@@ -1,6 +1,10 @@
 //! Settings, laid out as Thunderbird's: General, then the account with its pages (the account's own, Server
 //! settings, Composition & Addressing), each field with Thunderbird's pt-BR label and default. A setting applies as
 //! it changes; the server's address, user and password are signed in with before "Salvar" writes them.
+//!
+//! A Google account is added as Thunderbird adds one ("Adicionar conta de email"): the name and address, the
+//! settings found for Gmail, then Google's sign-in in the browser. Its server page shows what it connects to and
+//! removes it.
 
 use std::sync::Arc;
 
@@ -13,6 +17,8 @@ use gpui_kit::{
     IntoElement, KeyBinding, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, TestSupportExt as _, Window, actions, div, px, rgb, rgba,
 };
+
+use pmail_google::{gmail, send};
 
 use crate::icons::icon;
 use crate::look;
@@ -32,6 +38,21 @@ pub enum Pane {
     Account,
     Server,
     Composition,
+    /// "Adicionar conta de email".
+    AddAccount,
+    /// The Google account's server settings.
+    Google,
+}
+
+/// Where adding an account stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Adding {
+    /// The name and address are typed.
+    Typing,
+    /// Gmail's settings were found for the address.
+    Found,
+    /// Google's sign-in is open in the browser.
+    Waiting,
 }
 
 pub enum SettingsEvent {
@@ -63,6 +84,15 @@ pub struct SettingsView {
     busy: bool,
     /// What the last sign-in said, and whether it went through.
     note: Option<(String, bool)>,
+    /// The Google account kept, by its address.
+    google: Option<String>,
+    add_name: Entity<InputState>,
+    add_email: Entity<InputState>,
+    adding: Adding,
+    /// What adding the account last said, and whether it went well.
+    add_note: Option<(String, bool)>,
+    /// Stops the Google sign-in under way.
+    cancel: Option<Box<dyn Fn() + Send + Sync>>,
     focus: gpui_kit::FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -93,6 +123,8 @@ impl SettingsView {
         let password = cx.new(|cx| InputState::new(window, cx).masked(true));
         let minutes = field(&prefs.minutes.to_string(), "", window, cx);
         let read_seconds = field(&prefs.read_seconds.to_string(), "", window, cx);
+        let add_name = field(&prefs.full_name, "Seu nome, como os outros o verão", window, cx);
+        let add_email = field("", "seu.nome@gmail.com", window, cx);
         let text = |this: &mut Self, f: fn(&mut Prefs, String), input: &Entity<InputState>, cx: &mut Context<Self>| {
             let value = input.read(cx).value().to_string();
             this.change(|p| f(p, value), cx);
@@ -139,6 +171,12 @@ impl SettingsView {
             read_seconds,
             busy: false,
             note: None,
+            google: None,
+            add_name,
+            add_email,
+            adding: Adding::Typing,
+            add_note: None,
+            cancel: None,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         };
@@ -156,8 +194,11 @@ impl SettingsView {
     fn load_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let accounts = self.accounts.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let shown = cx.background_spawn(async move { accounts.shown() }).await;
+            let (shown, google) = cx
+                .background_spawn(async move { (accounts.shown(), accounts.google()) })
+                .await;
             this.update_in(cx, |this, window, cx| {
+                this.google = google;
                 this.url.update(cx, |f, cx| f.set_value(shown.url, window, cx));
                 this.user.update(cx, |f, cx| f.set_value(shown.user, window, cx));
                 if shown.has_password {
@@ -227,6 +268,122 @@ impl SettingsView {
         cx.notify();
     }
 
+    /// "Continuar": finds the settings for the address typed, as Thunderbird looks them up by its domain.
+    fn find_settings(&mut self, cx: &mut Context<Self>) {
+        let address = self.add_email.read(cx).value().trim().to_owned();
+        self.add_note = None;
+        let domain = address
+            .rsplit_once('@')
+            .filter(|(user, _)| !user.is_empty())
+            .map(|(_, domain)| domain.to_ascii_lowercase());
+        match domain {
+            // One Google account is kept: another would take its place and leave its token behind.
+            Some(domain)
+                if is_google(&domain)
+                    && let Some(kept) = self.google.as_ref().filter(|kept| !kept.eq_ignore_ascii_case(&address)) =>
+            {
+                self.add_note = Some((
+                    format!(
+                        "O PMail guarda uma conta Google por vez. Remova {kept} em Contas antes de adicionar outra."
+                    ),
+                    false,
+                ));
+            }
+            Some(domain) if is_google(&domain) => self.adding = Adding::Found,
+            Some(domain) if !domain.is_empty() => {
+                self.add_note = Some((
+                    format!(
+                        "O PMail não encontrou a configuração de {domain}. Por enquanto ele adiciona aqui contas Google; a conta Exchange se configura em Configurações do servidor."
+                    ),
+                    false,
+                ));
+            }
+            _ => self.add_note = Some(("Informe um endereço de email válido.".into(), false)),
+        }
+        cx.notify();
+    }
+
+    /// "Concluído": opens Google's sign-in in the browser and waits for it to come back.
+    fn add_google(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.adding == Adding::Waiting {
+            return;
+        }
+        let name = self.add_name.read(cx).value().trim().to_owned();
+        let address = self.add_email.read(cx).value().trim().to_owned();
+        let sign_in = match self.accounts.google_begin(&name, &address) {
+            Ok(sign_in) => sign_in,
+            Err(error) => {
+                self.add_note = Some((error, false));
+                cx.notify();
+                return;
+            }
+        };
+        cx.open_url(&sign_in.url);
+        self.cancel = Some(sign_in.cancel);
+        self.adding = Adding::Waiting;
+        self.add_note = Some(("Aguardando o login no navegador…".into(), true));
+        let (done, accounts) = (sign_in.done, self.accounts.clone());
+        cx.spawn_in(window, async move |this, cx| {
+            let done = cx
+                .background_spawn(async move { done.await.map(|mailbox| (mailbox, accounts.google())) })
+                .await;
+            this.update_in(cx, |this, _, cx| {
+                this.cancel = None;
+                match done {
+                    Ok((mailbox, google)) => {
+                        this.google = google;
+                        this.adding = Adding::Typing;
+                        this.add_note = None;
+                        this.pane = Pane::Google;
+                        cx.emit(SettingsEvent::Saved(mailbox));
+                    }
+                    Err(error) => {
+                        this.adding = Adding::Found;
+                        this.add_note = Some((error, false));
+                    }
+                }
+                cx.notify();
+            })
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// "Cancelar" while the browser is open: the wait ends with the cancellation.
+    fn cancel_google(&mut self, cx: &mut Context<Self>) {
+        if let Some(cancel) = &self.cancel {
+            cancel();
+        }
+        cx.notify();
+    }
+
+    /// "Remover conta": forgets the Google account and reads the others.
+    fn remove_google(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        let accounts = self.accounts.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let done = cx.background_spawn(async move { accounts.google_disconnect() }).await;
+            this.update_in(cx, |this, _, cx| {
+                this.busy = false;
+                match done {
+                    Ok(mailbox) => {
+                        this.google = None;
+                        this.pane = Pane::General;
+                        this.note = None;
+                        cx.emit(SettingsEvent::Saved(mailbox));
+                    }
+                    Err(error) => this.note = Some((error, false)),
+                }
+                cx.notify();
+            })
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn pick(&mut self, pane: Pane, cx: &mut Context<Self>) {
         self.pane = pane;
         cx.notify();
@@ -238,6 +395,11 @@ impl SettingsView {
             Pane::Server => "Configurações do servidor".into(),
             Pane::Composition => "Redação e endereçamento".into(),
             Pane::Account => format!("Configurações da conta - {}", self.account),
+            Pane::AddAccount => "Configurar uma conta de email existente".into(),
+            Pane::Google => format!(
+                "Configurações do servidor - {}",
+                self.google.as_deref().unwrap_or_default()
+            ),
         }
     }
 
@@ -310,6 +472,21 @@ impl SettingsView {
                     .pl(px(34.))
                     .text_size(px(13.))
                     .child("Redação e endereçamento"),
+            )
+            .when_some(self.google.clone(), |tree, google| {
+                tree.child(
+                    item("settings-google", Pane::Google, cx)
+                        .aria_label(google.clone())
+                        .child(div().size(px(10.)).rounded_full().bg(rgb(0xea4335)))
+                        .child(div().flex_1().min_w_0().truncate().child(google)),
+                )
+            })
+            .child(
+                item("settings-add-account", Pane::AddAccount, cx)
+                    .mt(px(8.))
+                    .text_color(rgb(0x475569))
+                    .child(icon("plus", 0x64748b, 14.))
+                    .child("Adicionar conta de email"),
             )
     }
 
@@ -395,7 +572,7 @@ impl SettingsView {
 
     fn server(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = &self.prefs;
-        let note = if self.busy {
+        let said = if self.busy {
             Some(("Conectando ao servidor…".to_owned(), true))
         } else {
             self.note.clone()
@@ -412,12 +589,7 @@ impl SettingsView {
             .child(line("Senha:", field(&self.password, "account-password")))
             .child(line("Método de autenticação:", div().child("NTLM")))
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .pt(px(10.))
-                    .pl(px(224.))
+                buttons()
                     .child(
                         look::plain_button("account-check", "Testar conexão")
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.sign_in(false, window, cx))),
@@ -427,24 +599,8 @@ impl SettingsView {
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.sign_in(true, window, cx))),
                     ),
             )
-            .when_some(note, |d, (text, good)| {
-                d.child(
-                    div()
-                        .id("account-note")
-                        .test_support()
-                        .aria_label(text.clone())
-                        .pt(px(8.))
-                        .pl(px(224.))
-                        .text_size(px(12.5))
-                        .text_color(rgb(if self.busy {
-                            0x475569
-                        } else if good {
-                            0x15803d
-                        } else {
-                            0xb91c1c
-                        }))
-                        .child(text),
-                )
+            .when_some(said, |d, (text, good)| {
+                d.child(note("account-note", text, good, self.busy))
             })
             .child(section("Verificação de mensagens"))
             .child(
@@ -492,6 +648,92 @@ impl SettingsView {
             .into_any_element()
     }
 
+    fn add_account(&self, cx: &mut Context<Self>) -> AnyElement {
+        let address = self.add_email.read(cx).value().trim().to_owned();
+        let waiting = self.adding == Adding::Waiting;
+        div()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .pb(px(10.))
+                    .text_size(px(12.5))
+                    .text_color(rgb(look::MUTED))
+                    .child("Para usar o seu endereço de email atual, preencha o seu nome e o endereço."),
+            )
+            .child(line("Seu nome completo:", field(&self.add_name, "add-name")))
+            .child(line("Endereço de email:", field(&self.add_email, "add-email")))
+            .when(self.adding == Adding::Typing, |page| {
+                page.child(
+                    buttons().child(
+                        look::accent_button("add-continue", "Continuar")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.find_settings(cx))),
+                    ),
+                )
+            })
+            .when(self.adding != Adding::Typing, |page| {
+                page.child(found(&address)).child(buttons().map(|row| {
+                    if waiting {
+                        row.child(
+                            look::plain_button("add-cancel", "Cancelar")
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.cancel_google(cx))),
+                        )
+                    } else {
+                        row.child(look::plain_button("add-back", "Voltar").on_click(cx.listener(
+                            |this, _: &ClickEvent, _, cx| {
+                                this.adding = Adding::Typing;
+                                this.add_note = None;
+                                cx.notify();
+                            },
+                        )))
+                        .child(
+                            look::accent_button("add-done", "Concluído")
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.add_google(window, cx))),
+                        )
+                    }
+                }))
+            })
+            .when_some(self.add_note.clone(), |page, (text, good)| {
+                page.child(note("add-note", text, good, waiting))
+            })
+            .into_any_element()
+    }
+
+    fn google_server(&self, cx: &mut Context<Self>) -> AnyElement {
+        let user = self.google.clone().unwrap_or_default();
+        div()
+            .flex()
+            .flex_col()
+            .child(line("Tipo de servidor:", div().child("Servidor de email IMAP")))
+            .child(line("Nome do servidor:", text("google-incoming", gmail::HOST)))
+            .child(line("Porta:", div().child(gmail::PORT.to_string())))
+            .child(line("Nome de usuário:", div().child(user.clone())))
+            .child(line("Segurança da conexão:", div().child("SSL/TLS")))
+            .child(line("Método de autenticação:", div().child("OAuth2")))
+            .child(section("Servidor de envio (SMTP)"))
+            .child(line("Nome do servidor:", text("google-outgoing", send::HOST)))
+            .child(line("Porta:", div().child(send::PORT.to_string())))
+            .child(line("Nome de usuário:", div().child(user)))
+            .child(line("Segurança da conexão:", div().child("SSL/TLS")))
+            .child(line("Método de autenticação:", div().child("OAuth2")))
+            .child(section("Agenda"))
+            .child(line(
+                "Agendas:",
+                div().child("Google Agenda, as que aparecem no Google Agenda"),
+            ))
+            .child(section("Ações de conta"))
+            .child(
+                div().child(
+                    look::plain_button("google-remove", "Remover conta")
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.remove_google(window, cx))),
+                ),
+            )
+            .when_some(self.note.clone(), |page, (text, good)| {
+                page.child(note("google-note", text, good, false))
+            })
+            .into_any_element()
+    }
+
     fn composition(&self, cx: &mut Context<Self>) -> AnyElement {
         div()
             .flex()
@@ -520,6 +762,8 @@ impl Render for SettingsView {
             Pane::Account => self.account(),
             Pane::Server => self.server(cx),
             Pane::Composition => self.composition(cx),
+            Pane::AddAccount => self.add_account(cx),
+            Pane::Google => self.google_server(cx),
         };
         let title = self.title();
         div()
@@ -590,6 +834,107 @@ impl Render for SettingsView {
                     ),
             )
     }
+}
+
+/// Whether an address's domain is Google's mail.
+fn is_google(domain: &str) -> bool {
+    matches!(domain, "gmail.com" | "googlemail.com")
+}
+
+/// The row of buttons under a form, lined up with its fields.
+fn buttons() -> gpui_kit::Div {
+    div().flex().items_center().gap(px(8.)).pt(px(10.)).pl(px(224.))
+}
+
+/// A value the tests read by its id.
+fn text(id: &'static str, value: &'static str) -> impl IntoElement {
+    div().id(id).test_support().aria_label(value).child(value)
+}
+
+/// What adding an account says, under its buttons: grey while it waits, green when it went through, red when not.
+fn note(id: &'static str, text: String, good: bool, waiting: bool) -> impl IntoElement {
+    div()
+        .id(id)
+        .test_support()
+        .aria_label(text.clone())
+        .pt(px(8.))
+        .pl(px(224.))
+        .text_size(px(12.5))
+        .text_color(rgb(if waiting {
+            0x475569
+        } else if good {
+            0x15803d
+        } else {
+            0xb91c1c
+        }))
+        .child(text)
+}
+
+/// Thunderbird's "Configuração encontrada no provedor de email" box, for Gmail.
+fn found(address: &str) -> impl IntoElement {
+    let row = |id: &'static str, label: &'static str, value: String| {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(14.))
+            .py(px(4.))
+            .child(
+                div()
+                    .w(px(90.))
+                    .flex_none()
+                    .text_size(px(12.5))
+                    .text_color(rgb(0x475569))
+                    .child(label),
+            )
+            .child(
+                div()
+                    .id(id)
+                    .test_support()
+                    .aria_label(value.clone())
+                    .font_family(look::MONO)
+                    .text_size(px(12.5))
+                    .child(value),
+            )
+    };
+    div()
+        .mt(px(12.))
+        .ml(px(224.))
+        .p(px(14.))
+        .rounded(px(12.))
+        .bg(rgb(0xf0fdf4))
+        .border_1()
+        .border_color(rgba(0x15803d40))
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .child(
+            div()
+                .id("add-found")
+                .test_support()
+                .aria_label("Configuração encontrada no provedor de email")
+                .pb(px(6.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(0x15803d))
+                .child("Configuração encontrada no provedor de email"),
+        )
+        .child(row(
+            "add-incoming",
+            "Recebimento",
+            format!("IMAP {} {} SSL/TLS OAuth2", gmail::HOST, gmail::PORT),
+        ))
+        .child(row(
+            "add-outgoing",
+            "Envio",
+            format!("SMTP {} {} SSL/TLS OAuth2", send::HOST, send::PORT),
+        ))
+        .child(row("add-user", "Usuário", address.to_owned()))
+        .child(
+            div()
+                .pt(px(6.))
+                .text_size(px(12.))
+                .text_color(rgb(look::MUTED))
+                .child("Ao concluir, o login do Google abre no navegador, e o PMail não vê a sua senha."),
+        )
 }
 
 /// A whole number typed in a field, if it is one above zero.

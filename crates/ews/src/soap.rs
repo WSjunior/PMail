@@ -220,9 +220,9 @@ fn item(node: &Node) -> Item {
             .find(|n| is(n, TYPES, "FileAttachment") && child(n, "IsInline").is_none_or(|i| text(&i) != "true"))
     });
     let body = clip(field(Some(*node), "Body").replace("\r\n", "\n").trim());
-    let preview = Some(tidy(&field(Some(*node), "Preview")))
+    let preview = Some(pmail_core::mail::tidy(&field(Some(*node), "Preview")))
         .filter(|p| !p.is_empty())
-        .unwrap_or_else(|| tidy(&body.chars().take(PREVIEW_FROM_BODY).collect::<String>()));
+        .unwrap_or_else(|| pmail_core::mail::tidy(&body.chars().take(PREVIEW_FROM_BODY).collect::<String>()));
     Item {
         id: child(node, "ItemId")
             .and_then(|n| n.attribute("Id"))
@@ -856,14 +856,4 @@ fn clip(body: &str) -> String {
         Some((at, _)) => format!("{}…", &body[..at]),
         None => body.to_owned(),
     }
-}
-
-/// A one-line preview: invisible characters dropped, runs of whitespace one space. Newsletters pad the text a client
-/// previews with zero-width joiners and soft hyphens so it stops at their teaser.
-fn tidy(text: &str) -> String {
-    let visible: String = text
-        .chars()
-        .filter(|c| !matches!(c, '\u{ad}' | '\u{34f}' | '\u{200b}'..='\u{200f}' | '\u{2060}'..='\u{2064}' | '\u{feff}'))
-        .collect();
-    visible.split_whitespace().collect::<Vec<_>>().join(" ")
 }

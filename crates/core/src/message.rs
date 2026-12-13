@@ -1,5 +1,5 @@
 /// One email as the inbox shows it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Message {
     pub id: String,
     pub from: Sender,
@@ -12,6 +12,8 @@ pub struct Message {
     /// When it arrived, already formatted for the list ("09:42") and for the open message.
     pub time: String,
     pub date: String,
+    /// When it arrived, in Unix seconds, so lists from several accounts merge in order; 0 when unknown.
+    pub received: i64,
     pub section: Section,
     pub category: Category,
     /// The id of the collapsed [`Group`](crate::Group) it belongs to, if any.
@@ -24,9 +26,12 @@ pub struct Message {
     /// Quick replies offered under the summary.
     pub replies: Vec<String>,
     pub attachment: Option<Attachment>,
+    /// Where an answer goes when it is not the sender, comma-separated: the `Reply-To`, or the recipients of a
+    /// message the account sent. Empty for the sender.
+    pub reply_to: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Sender {
     pub name: String,
     pub address: String,
@@ -42,12 +47,13 @@ pub struct Attachment {
 }
 
 /// Where a message sits in the list, top to bottom.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Section {
     Priority,
     Today,
     Yesterday,
     /// Before yesterday.
+    #[default]
     Earlier,
 }
 
@@ -65,8 +71,9 @@ impl Section {
 }
 
 /// The inbox tab a message belongs to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Category {
+    #[default]
     Primary,
     Shopping,
     Transactions,

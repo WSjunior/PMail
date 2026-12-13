@@ -52,6 +52,7 @@ mod tests {
             body: String::new(),
             time: String::new(),
             date: String::new(),
+            received: 0,
             section: Section::Today,
             category: Category::Primary,
             group: group.map(Into::into),
@@ -61,6 +62,7 @@ mod tests {
             summary: None,
             replies: Vec::new(),
             attachment: None,
+            reply_to: String::new(),
         }
     }
 

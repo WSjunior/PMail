@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 pmail-core.workspace = true
 pmail-ews.workspace = true
+pmail-google.workspace = true
 # The error type GPUI's AssetSource returns.
 anyhow = "1"
 # The settings file.
@@ -39,6 +40,8 @@ parley = "0.14.0"
 
 [dev-dependencies]
 gpui-kit = { version = "0.13.0", features = ["test-support"] }
+# The fake Google sign-in's wait, ended by the test.
+futures = "0.3.34"
 
 [lints]
 workspace = true

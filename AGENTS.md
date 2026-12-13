@@ -15,10 +15,12 @@ A virtual workspace, one crate per folder in `crates/`:
 - `app/` (`pmail-app`, binary `pmail`): the window. `window.rs` holds the state and actions, with the panes in
   `window/` (sidebar, list, reader); `compose.rs` is the compose sheet, `calendar.rs` the week calendar,
   `settings.rs` the settings screen and `prefs.rs` the settings it writes (`settings.json` under the XDG config
-  folder). The server page signs in through the `Accounts` trait in `source.rs` (`ExchangeAccounts` in
-  `exchange.rs` for the real file, a fake in the tests).
+  folder). The settings sign in through the `Accounts` trait in `source.rs` (`LocalAccounts` in `accounts.rs` for
+  the real files, a fake in the tests); a Google sign-in hands back the URL to open, a wait that ends when the
+  browser comes back, and a cancel. `accounts::open` loads every kept account: one is the mailbox itself, two are
+  merged by `combined.rs`, which prefixes every id with its account's place (`0:`, `1:`) and routes calls back by it.
   `source.rs` is the `Mailbox` trait the window calls off the UI thread, with `Sample` (in memory, the inbox shown
-  with no account and the one the UI tests drive); `exchange.rs` maps it onto `pmail-ews`. `inbox.rs` builds the
+  with no account and the one the UI tests drive); `exchange.rs` maps it onto `pmail-ews` and `google.rs` onto `pmail-google`. `inbox.rs` builds the
   list's sections, groups, tabs and search, `body.rs` paints a message's HTML, `look.rs` the colours, fonts,
   avatars and capsules, `icons.rs` serves `assets/icons`. `main.rs` only picks the mailbox and opens the window, so
   the UI tests drive the same view.
@@ -28,6 +30,14 @@ A virtual workspace, one crate per folder in `crates/`:
 - `ews/` (`pmail-ews`): Exchange over EWS with NTLM, as a library and as a command that prints JSON. Its account
   file and commands are in `ews/src/config.rs` and `ews/src/main.rs`; `body` cleans a message's HTML with ammonia
   and inlines its `cid:` pictures (`ews/src/html.rs`).
+- `google/` (`pmail-google`): a Google account. `oauth.rs` is the installed-app sign-in (PKCE, a loopback port the
+  browser returns to); the client comes from `~/.config/pmail/google-client.json` or `PMAIL_GOOGLE_CLIENT_ID` and
+  `PMAIL_GOOGLE_CLIENT_SECRET` at build time, never the repository. `auth.rs` refreshes the access token, `store.rs`
+  keeps the address in `google.json` and the refresh token in the keyring. `gmail.rs` is IMAP with XOAUTH2: folders
+  are labels, found by their special use whatever their language; a message's id is its `Message-ID`, found again
+  with `X-GM-RAW "rfc822msgid:…"`, and `steps` plans the commands each action sends from where the message sits.
+  `mime.rs` reads heads, pages and attachments with mail-parser, `send.rs` composes replies and forwards as
+  Thunderbird quotes them and sends over SMTP, `calendar.rs` maps the Calendar API.
 - `tray/` (`pmail-tray`): the Linux tray companion, which watches mail with the window closed. It follows PDesk's
   tray: `tray-icon` on a tao loop, the left click through libayatana-appindicator's `activate` signal
   (`tray/src/indicator.rs`, the workspace's only `unsafe`), no icon when that library is missing. A worker thread

@@ -27,6 +27,8 @@ pub struct Mail {
     pub date: String,
     /// `today`, `yesterday` or `earlier`, in the person's time zone.
     pub day: String,
+    /// When it arrived, in Unix seconds; 0 when the server's instant does not read.
+    pub received: i64,
 }
 
 impl Mail {
@@ -36,6 +38,7 @@ impl Mail {
         Tz::Offset: Display,
     {
         let Stamp { time, date, day } = stamp(&item.received, now);
+        let received = DateTime::parse_from_rfc3339(&item.received).map_or(0, |at| at.timestamp());
         Self {
             id: item.id,
             from_name: item.from_name,
@@ -51,6 +54,7 @@ impl Mail {
             time,
             date,
             day,
+            received,
         }
     }
 }
