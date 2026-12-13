@@ -1,21 +1,31 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
   <defs>
-    <linearGradient id="background" x1="180" y1="0" x2="850" y2="1024" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#427DFF"/>
-      <stop offset=".5" stop-color="#2F6BFF"/>
-      <stop offset="1" stop-color="#2155D9"/>
+    <linearGradient id="azul" x1="30%" y1="0%" x2="66%" y2="100%">
+      <stop stop-color="#4197FF"/>
+      <stop offset=".53" stop-color="#2F6BFF"/>
+      <stop offset="1" stop-color="#234DE1"/>
     </linearGradient>
-    <linearGradient id="fold" x1="360" y1="300" x2="640" y2="560" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#FFFFFF"/>
-      <stop offset="1" stop-color="#B9E9FF"/>
+    <linearGradient id="laterais" x2="0" y2="1">
+      <stop stop-color="#F0FCFF"/>
+      <stop offset="1" stop-color="#ACD7FF"/>
     </linearGradient>
-    <linearGradient id="paper" x1="512" y1="420" x2="512" y2="710" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#FFFFFF"/>
-      <stop offset="1" stop-color="#EFF5FF"/>
+    <linearGradient id="frente" x2="0" y2="1">
+      <stop stop-color="#DAEFFF"/>
+      <stop offset="1" stop-color="#F8FCFF"/>
+    </linearGradient>
+    <linearGradient id="dobra" x1="30%" y1="10%" x2="55%" y2="65%">
+      <stop stop-color="#B1F4FF"/>
+      <stop offset="1" stop-color="#55C9FF"/>
     </linearGradient>
   </defs>
-  <rect width="1024" height="1024" fill="url(#background)"/>
-  <path d="M232 437 477 600Q512 624 547 600L792 437V680Q792 724 748 724H276Q232 724 232 680Z" fill="#173B9A" opacity=".14"/>
-  <path d="M232 423 477 586Q512 610 547 586L792 423V666Q792 710 748 710H276Q232 710 232 666Z" fill="url(#paper)"/>
-  <path d="M249 350 754 290Q792 285 792 323V355L536 527Q512 543 488 527L239 360Q231 354 249 350Z" fill="url(#fold)"/>
+  <rect width="1024" height="1024" fill="url(#azul)"/>
+  <path fill="url(#laterais)" d="M174 418 Q174 392 195 408 L419 576
+    C476 619 548 618 605 572 L829 390 Q850 373 850 400
+    V632 C850 728 814 764 718 764
+    H306 C210 764 174 728 174 632Z"/>
+  <path fill="url(#frente)" d="M204.5 733.5 L419 576 C476 619 548 618 605 572 L819.5 733.5
+    C799 755 766 764 718 764 H306 C258 764 225 755 204 734Z"/>
+  <path fill="url(#dobra)" d="M213 333 Q194 319 213 303 C234 285 264 278 306 278 H700 L475 480 L381 459Z"/>
+  <path fill="#FFF" d="M381 459 L768 236 C800 218 826 254 798 280
+    L563 495 C527 528 486 538 445 507Z"/>
 </svg>
