@@ -1,14 +1,34 @@
 //! PMail's desktop app.
 
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use gpui_kit::component::Theme;
-use gpui_kit::{AppContext as _, Bounds, WindowBounds, WindowOptions, px, size};
-use pmail_app::{MailWindow, look, sample};
+use gpui_kit::{AppContext as _, Bounds, Focusable as _, WindowBounds, WindowOptions, px, size};
+use pmail_app::exchange::Exchange;
+use pmail_app::source::{Mailbox, Sample};
+use pmail_app::{MailWindow, bind_keys, icons, look};
 
 fn main() {
-    gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(|cx| {
+    let today = chrono::Local::now().date_naive();
+    // The Exchange account in the account file, else the sample inbox: a missing file is the normal first run.
+    // `--sample` opens the sample even with an account, to try the app without touching the mailbox.
+    let sample = std::env::args().any(|arg| arg == "--sample");
+    let source: Arc<dyn Mailbox> = match if sample {
+        Err(pmail_ews::Error::Unconfigured(String::new()))
+    } else {
+        Exchange::load()
+    } {
+        Ok(exchange) => Arc::new(exchange),
+        Err(pmail_ews::Error::Unconfigured(_)) => Arc::new(Sample::new(today)),
+        Err(error) => {
+            eprintln!("pmail: a conta não carregou ({error}); abrindo a amostra");
+            Arc::new(Sample::new(today))
+        }
+    };
+    gpui_kit::application().with_assets(icons::Assets).run(move |cx| {
         gpui_kit::init(cx);
+        bind_keys(cx);
         if let Err(error) = cx
             .text_system()
             .add_fonts(look::FONTS.iter().map(|&font| Cow::Borrowed(font)).collect())
@@ -25,8 +45,10 @@ fn main() {
             app_id: Some("dev.wsjunior.pmail".into()),
             ..Default::default()
         };
-        let opening = gpui_kit::open_window(options, cx, |window, cx| {
-            cx.new(|cx| MailWindow::new(sample::inbox(), window, cx))
+        let opening = gpui_kit::open_window(options, cx, move |window, cx| {
+            let view = cx.new(|cx| MailWindow::new(source, today, window, cx));
+            window.focus(&view.focus_handle(cx), cx);
+            view
         });
         // No logger is installed: a window that failed to open says so on stderr and ends the app.
         cx.spawn(async move |cx| {

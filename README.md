@@ -6,17 +6,26 @@ An email client with what I use: a unified inbox (personal and work), rules and 
 
 ## Status
 
-Moving from [Exact](https://github.com/expo/exact), Expo's Rust app framework, to GPUI. The GPUI window shows the sample inbox in three panes (folders, the list in Spark's sections, the open message); a message's HTML body is laid out with [Blitz](https://github.com/DioxusLabs/blitz) and painted into the reader. Next come the Exchange account, the actions and shortcuts, settings and compose, which the Exact version already had: its last state is in the history before this move.
+Moved from [Exact](https://github.com/expo/exact), Expo's Rust app framework, to GPUI, keeping the Exact version's layout. What works on the desktop:
+
+- Mail from an Exchange account (or the sample inbox with none): the unified inbox in Spark's sections, VIPs, Flagged, Sent, Archive, Trash and the account's own folders. A message's HTML body is laid out with [Blitz](https://github.com/DioxusLabs/blitz) and painted into the reader.
+- Archive, delete, flag, mark read or unread, move back to the inbox; search (accents and case ignored), the category pills, the unread filter and the collapsed groups.
+- Compose, reply, reply all and forward, sent through the account.
+- A week calendar: the account's events, a new event (title, date, start, end, all day, place, notes) and deleting one.
+- Thunderbird's keyboard shortcuts: Ctrl+N new message, Ctrl+R reply, Ctrl+Shift+R reply all, Ctrl+L forward, Ctrl+K search, F5 refresh, A archive, Delete, S flag, M read/unread, F/B or the arrows for the next and previous message, N/P for the next and previous unread, Ctrl+Enter send, Escape close.
+
+Settings and the account's own setup screen, which the Exact version had, are still to come over: its last state is in the history before this move.
 
 ## Running
 
 ```sh
-cargo run --release -p pmail-app
+cargo run --release -p pmail-app            # the account in ~/.config/pmail/exchange.env, else the sample
+cargo run --release -p pmail-app -- --sample # the sample even with an account, to try it without touching the mailbox
 ```
 
 ## Connecting an Exchange account
 
-The app does not read the account yet; `pmail-ews` and the tray do.
+The app, `pmail-ews` and the tray read the same account file.
 
 1. Build and install the helper: `cargo build --release -p pmail-ews`, then copy `target/release/pmail-ews` to a folder on your `PATH`, such as `~/.local/bin`.
 2. Write `~/.config/pmail/exchange.env` (mode 600) with the Exchange endpoint URL (the EWS address), the user (`DOMAIN\user` or an e-mail address) and the password, or a command that prints them, for a password manager:

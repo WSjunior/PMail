@@ -12,6 +12,10 @@ path = "src/main.rs"
 
 [dependencies]
 pmail-core.workspace = true
+pmail-ews.workspace = true
+# The error type GPUI's AssetSource returns.
+anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 gpui-kit = "0.13.0"
 # A message's HTML body, laid out with its CSS and painted on the CPU: wry embeds a child webview only under X11 on
 # Linux, and the app runs on Wayland.

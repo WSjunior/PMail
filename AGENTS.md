@@ -12,9 +12,13 @@ source). Only the app's user-facing text and its sample data are Brazilian Portu
 
 A virtual workspace, one crate per folder in `crates/`:
 
-- `app/` (`pmail-app`, binary `pmail`): the window. `window.rs` holds the three panes (sidebar, list, reader),
-  `body.rs` paints a message's HTML, `look.rs` the colours, fonts and avatars, `sample.rs` the inbox shown with no
-  account. `main.rs` only loads the fonts and opens the window, so the UI tests drive the same view.
+- `app/` (`pmail-app`, binary `pmail`): the window. `window.rs` holds the state and actions, with the panes in
+  `window/` (sidebar, list, reader); `compose.rs` is the compose sheet, `calendar.rs` the week calendar.
+  `source.rs` is the `Mailbox` trait the window calls off the UI thread, with `Sample` (in memory, the inbox shown
+  with no account and the one the UI tests drive); `exchange.rs` maps it onto `pmail-ews`. `inbox.rs` builds the
+  list's sections, groups, tabs and search, `body.rs` paints a message's HTML, `look.rs` the colours, fonts,
+  avatars and capsules, `icons.rs` serves `assets/icons`. `main.rs` only picks the mailbox and opens the window, so
+  the UI tests drive the same view.
 - `core/` (`pmail-core`): the mail model, with no I/O. A mail source (the sample, an Exchange account) builds its
   types; the app depends on it, never the other way.
 - `ews/` (`pmail-ews`): Exchange over EWS with NTLM, as a library and as a command that prints JSON. Its account
@@ -62,7 +66,11 @@ cargo nextest run -p <changed crate>
 
 UI tests use gpui-kit's harness (`gpui-kit` with `test-support` in `[dev-dependencies]`, `#[gpui_kit::test]`): give
 the element an id, `.test_support()` and an `aria_label`, then `window.click(id, cx)` and
-`window.find(id).label()`. They run headless (`DISPLAY= WAYLAND_DISPLAY=`).
+`window.find(id).label()`. They run headless (`DISPLAY= WAYLAND_DISPLAY=`). The battery in `app/tests/` (`mail.rs`,
+`compose.rs`, `calendar.rs`) opens the window over a `Sample` on a fixed day through `tests/common`, acts by clicks,
+keys and typing, and checks the mailbox itself. With `test-support`, `.test_support()` changes the element's type:
+a helper that returns one names it `gpui_kit::base::ObservedElement<Stateful<Div>>`. GPUI hands a click to every
+element under the pointer, so an element drawn over clickable ones calls `.occlude()`.
 
 On Linux only Wayland on Hyprland matters: no X11 and no Xvfb. To see the real window without touching the desktop,
 start a headless sway (`WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 sway`), run `pmail` with its

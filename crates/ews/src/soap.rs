@@ -1,10 +1,13 @@
 //! The EWS SOAP the helper sends (Exchange 2013 schema, which Exchange 2016 and later answer) and what it reads
 //! back: `FindItem` for a folder's ids, `GetItem` for their text, `CreateItem` to send, reply and forward,
-//! `UpdateItem` to mark read or flag, `MoveItem` to archive or delete, `FindFolder` for the Archive.
+//! `UpdateItem` to mark read or flag, `MoveItem` to archive or delete, `FindFolder` for the Archive; and the
+//! calendar's: `FindItem` over a `CalendarView`, `CreateItem` and `DeleteItem` for an event.
 
 use std::fmt::Write;
 
+use chrono::{DateTime, SecondsFormat, Utc};
 use roxmltree::{Document, Node};
+use serde::Serialize;
 
 use crate::{Error, mail};
 
@@ -113,6 +116,36 @@ pub struct Picture {
     pub content_id: String,
     pub content_type: String,
     pub content: String,
+}
+
+/// One calendar event as `FindItem` over a calendar view answered it. A recurring meeting is one event per
+/// occurrence in the range, each with its own id.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Event {
+    pub id: String,
+    pub change_key: String,
+    pub subject: String,
+    /// The instant it starts, as the server wrote it: RFC 3339 in UTC (`2026-12-14T13:00:00Z`).
+    pub start: String,
+    pub end: String,
+    pub location: String,
+    pub all_day: bool,
+    /// The organiser's name, else the address.
+    pub organizer: String,
+}
+
+/// An event to save in the calendar, with no attendees: nobody is invited.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewEvent {
+    pub subject: String,
+    pub start: DateTime<Utc>,
+    pub end: DateTime<Utc>,
+    pub location: String,
+    /// An all-day event spans whole days: `start` and `end` are midnights, `end` the one after its last day.
+    pub all_day: bool,
+    /// Plain text.
+    pub body: String,
 }
 
 /// The folder's newest `limit` item ids.
@@ -548,6 +581,93 @@ pub fn delete_folder(id: &str) -> String {
     ))
 }
 
+/// The calendar's events that overlap `start..end`, recurring ones expanded into their occurrences.
+#[must_use]
+pub fn calendar(start: &DateTime<Utc>, end: &DateTime<Utc>) -> String {
+    envelope(&format!(
+        r#"<m:FindItem Traversal="Shallow"><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties><t:FieldURI FieldURI="item:Subject"/><t:FieldURI FieldURI="calendar:Start"/><t:FieldURI FieldURI="calendar:End"/><t:FieldURI FieldURI="calendar:Location"/><t:FieldURI FieldURI="calendar:IsAllDayEvent"/><t:FieldURI FieldURI="calendar:Organizer"/></t:AdditionalProperties></m:ItemShape><m:CalendarView MaxEntriesReturned="500" StartDate="{}" EndDate="{}"/><m:ParentFolderIds><t:DistinguishedFolderId Id="calendar"/></m:ParentFolderIds></m:FindItem>"#,
+        instant(start),
+        instant(end)
+    ))
+}
+
+/// The events `FindItem` answered for a calendar view, in its order (by start).
+///
+/// # Errors
+/// [`Error::Server`] for a fault or a refused request, [`Error::Xml`] for a reply that is no EWS.
+pub fn parse_calendar(xml: &str) -> Result<Vec<Event>, Error> {
+    let doc = parse(xml)?;
+    let message = single(&doc, "FindItemResponseMessage")?;
+    Ok(message
+        .descendants()
+        .filter(|n| is(n, TYPES, "Items"))
+        .flat_map(|items| items.children().filter(Node::is_element))
+        .map(|n| {
+            let field = |name| child(&n, name).map_or_default(|c| text(&c));
+            let id = child(&n, "ItemId");
+            let attribute = |name| id.and_then(|i| i.attribute(name)).unwrap_or_default().to_owned();
+            let mailbox = child(&n, "Organizer").and_then(|o| child(&o, "Mailbox"));
+            let organizer = |name| mailbox.and_then(|m| child(&m, name)).map_or_default(|c| text(&c));
+            Event {
+                id: attribute("Id"),
+                change_key: attribute("ChangeKey"),
+                subject: field("Subject"),
+                start: field("Start"),
+                end: field("End"),
+                location: field("Location"),
+                all_day: field("IsAllDayEvent") == "true",
+                organizer: Some(organizer("Name"))
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or_else(|| organizer("EmailAddress")),
+            }
+        })
+        .collect())
+}
+
+/// Saves the event in the calendar without inviting anyone.
+#[must_use]
+pub fn create_event(event: &NewEvent) -> String {
+    // The schema's order: the item's fields (Subject, Body), then the calendar's (Start, End, IsAllDayEvent,
+    // Location).
+    let location = if event.location.is_empty() {
+        String::new()
+    } else {
+        format!("<t:Location>{}</t:Location>", escape(&event.location))
+    };
+    envelope(&format!(
+        r#"<m:CreateItem SendMeetingInvitations="SendToNone"><m:SavedItemFolderId><t:DistinguishedFolderId Id="calendar"/></m:SavedItemFolderId><m:Items><t:CalendarItem><t:Subject>{}</t:Subject><t:Body BodyType="Text">{}</t:Body><t:Start>{}</t:Start><t:End>{}</t:End><t:IsAllDayEvent>{}</t:IsAllDayEvent>{location}</t:CalendarItem></m:Items></m:CreateItem>"#,
+        escape(&event.subject),
+        escape(&event.body),
+        instant(&event.start),
+        instant(&event.end),
+        event.all_day
+    ))
+}
+
+/// The id of the event `CreateItem` saved.
+///
+/// # Errors
+/// [`Error::Server`] with the reason the server refused it, [`Error::Xml`] for a reply that is no EWS.
+pub fn parse_created_event(xml: &str) -> Result<String, Error> {
+    let doc = parse(xml)?;
+    let message = single(&doc, "CreateItemResponseMessage")?;
+    message
+        .descendants()
+        .find(|n| is(n, TYPES, "ItemId"))
+        .and_then(|n| n.attribute("Id"))
+        .map(str::to_owned)
+        .ok_or_else(|| Error::Xml("sem ItemId".into()))
+}
+
+/// Moves the event to Deleted Items without telling its attendees; [`parse_done`] reads the reply.
+#[must_use]
+pub fn delete_event(id: &str) -> String {
+    envelope(&format!(
+        r#"<m:DeleteItem DeleteType="MoveToDeletedItems" SendMeetingCancellations="SendToNone"><m:ItemIds>{}</m:ItemIds></m:DeleteItem>"#,
+        item_ids(&[id.to_owned()])
+    ))
+}
+
 /// Whether the server did each change it answers with a `name` message.
 ///
 /// # Errors
@@ -576,6 +696,11 @@ fn item_ids(ids: &[String]) -> String {
         let _ = write!(all, r#"<t:ItemId Id="{}"/>"#, escape(id));
         all
     })
+}
+
+/// An instant as `xs:dateTime` in UTC, to the second: `2026-12-14T13:00:00Z`.
+fn instant(at: &DateTime<Utc>) -> String {
+    at.to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
 fn envelope(body: &str) -> String {
@@ -608,8 +733,12 @@ fn refusal(message: &Node) -> Error {
         .find(|n| is(n, MESSAGES, "ResponseCode"))
         .map(|n| text(&n));
     // The refusals a person causes from the app read in its language; the rest keep the server's words.
-    if code.as_deref() == Some("ErrorFolderExists") {
-        return Error::Server("já existe uma pasta com esse nome".into());
+    match code.as_deref() {
+        Some("ErrorFolderExists") => return Error::Server("já existe uma pasta com esse nome".into()),
+        Some("ErrorCalendarEndDateIsEarlierThanStartDate") => {
+            return Error::Server("o evento termina antes de começar".into());
+        }
+        _ => {}
     }
     Error::Server(
         message

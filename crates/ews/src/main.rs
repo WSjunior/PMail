@@ -18,24 +18,25 @@
 //!   account file.
 //! - `pmail-ews send`: sends the JSON on stdin, `{"to", "cc", "subject", "html"}`, the addresses comma-separated;
 //!   with `"reply"`, `"replyAll"` or `"forward"` set to a message id, it answers or forwards that message.
+//! - `pmail-ews calendar START END`: the calendar's events overlapping the two RFC 3339 instants, `events`, each
+//!   with its start and end in UTC as the server wrote them.
+//!
+//! Each command is a [`Client`] call; this file only reads the arguments and prints the answer.
 
 use std::io::Read;
 use std::process::ExitCode;
 
-use pmail_ews::mail::{Mail, addresses};
-use pmail_ews::soap::{self, Change, Outgoing, Place, Reference, Respond};
-use pmail_ews::transport::Session;
-use pmail_ews::{Error, config, folders, html};
+use chrono::{DateTime, Utc};
+use pmail_ews::client::{self, Action, Client, Draft};
+use pmail_ews::soap::Respond;
+use pmail_ews::{Error, config, html};
 use serde::Deserialize;
 use serde_json::{Value, json};
-
-/// The folder Outlook archives to, a top folder beside the inbox rather than one Exchange names.
-const ARCHIVE: &str = "Archive";
 
 /// What `send` reads from stdin.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Draft {
+struct Compose {
     to: String,
     #[serde(default)]
     cc: String,
@@ -62,8 +63,9 @@ fn main() -> ExitCode {
         (Some("body"), Some(id), _) => body(id),
         (Some("folder"), Some(verb), Some(target)) => folder(verb, target, arg(3)),
         (Some("account"), Some(verb), _) => account(verb),
+        (Some("calendar"), Some(start), Some(end)) => calendar(start, end),
         _ => Err(Error::Config(
-            "uso: pmail-ews list PASTA [LIMITE] | pmail-ews folders | pmail-ews body ID | pmail-ews act AÇÃO IDS | pmail-ews folder new|rename|delete … | pmail-ews account show|test|save < conta.json | pmail-ews send < rascunho.json".into(),
+            "uso: pmail-ews list PASTA [LIMITE] | pmail-ews folders | pmail-ews body ID | pmail-ews act AÇÃO IDS | pmail-ews folder new|rename|delete … | pmail-ews account show|test|save < conta.json | pmail-ews send < rascunho.json | pmail-ews calendar INÍCIO FIM".into(),
         )),
     };
     let (value, code) = match reply {
@@ -81,129 +83,34 @@ fn main() -> ExitCode {
 }
 
 fn list(folder: &str, limit: u32) -> Result<Value, Error> {
-    let session = Session::new(config::load()?);
-    let archive;
-    let place = match folder {
-        "inbox" | "sentitems" | "drafts" | "deleteditems" | "junkemail" => Place::Known(folder),
-        "archive" => match archive_id(&session)? {
-            Some(id) => {
-                archive = id;
-                Place::Id(&archive)
-            }
-            // A mailbox nobody archived from yet has no Archive: an empty folder, not an error.
-            None => return Ok(json!({ "messages": [], "more": false })),
-        },
-        _ => match folder.strip_prefix("id:") {
-            Some(id) if !id.is_empty() => Place::Id(id),
-            _ => return Err(Error::Config(format!("pasta desconhecida: {folder}"))),
-        },
-    };
-    let page = soap::parse_find(&session.post(&soap::find(&place, limit))?)?;
-    let items = if page.ids.is_empty() {
-        Vec::new()
-    } else {
-        soap::parse_items(&session.post(&soap::get_items(&page.ids))?)?
-    };
-    let now = chrono::Local::now();
-    let messages: Vec<Mail> = items
-        .into_iter()
-        .map(|mut item| {
-            // The Sent folder lists whom each message went to.
-            if folder == "sentitems" {
-                item.from_name = std::mem::take(&mut item.to_name);
-                item.from_address = std::mem::take(&mut item.to_address);
-            }
-            Mail::new(item, &now)
-        })
-        .collect();
-    Ok(json!({ "messages": messages, "more": page.more }))
+    to_json(&Client::load()?.list(folder, limit)?)
 }
 
 fn act(verb: &str, ids: &str) -> Result<Value, Error> {
     let ids: Vec<String> = ids.split(',').filter(|id| !id.is_empty()).map(str::to_owned).collect();
+    // The arguments are checked before the account is read, so a wrong call says so even with no account.
     if ids.is_empty() {
         return Err(Error::Config("nenhuma mensagem".into()));
     }
-    let change = match verb {
-        "read" => Some(Change::Read(true)),
-        "unread" => Some(Change::Read(false)),
-        "flag" => Some(Change::Flag(true)),
-        "unflag" => Some(Change::Flag(false)),
-        "archive" | "trash" | "inbox" | "delete" => None,
-        _ if verb.strip_prefix("move:").is_some_and(|id| !id.is_empty()) => None,
-        _ => return Err(Error::Config(format!("ação desconhecida: {verb}"))),
-    };
-    let session = Session::new(config::load()?);
-    if let Some(change) = change {
-        soap::parse_done(&session.post(&soap::update(&ids, change))?, "UpdateItemResponseMessage")?;
-        return Ok(json!({}));
-    }
-    if verb == "delete" {
-        soap::parse_done(&session.post(&soap::delete_items(&ids))?, "DeleteItemResponseMessage")?;
-        return Ok(json!({}));
-    }
-    let archive;
-    let to = match verb {
-        "trash" => Place::Known("deleteditems"),
-        "inbox" => Place::Known("inbox"),
-        _ if verb.starts_with("move:") => Place::Id(&verb["move:".len()..]),
-        _ => {
-            archive =
-                archive_id(&session)?.ok_or_else(|| Error::Server(format!("a caixa não tem a pasta {ARCHIVE}")))?;
-            Place::Id(&archive)
-        }
-    };
-    soap::parse_done(&session.post(&soap::move_items(&ids, &to))?, "MoveItemResponseMessage")?;
+    verb.parse::<Action>()?;
+    Client::load()?.act(verb, &ids)?;
     Ok(json!({}))
 }
 
 fn folders() -> Result<Value, Error> {
-    let session = Session::new(config::load()?);
-    // Deleted Items comes first: every mailbox has it, so it is the first id answered.
-    let mut hidden = soap::parse_known(&session.post(&soap::known_folders(&[
-        "deleteditems",
-        "inbox",
-        "sentitems",
-        "drafts",
-        "junkemail",
-        "outbox",
-    ]))?)?;
-    hidden.extend(archive_id(&session)?);
-    let all = soap::parse_folders(&session.post(&soap::folders())?)?;
-    let gone: Vec<String> = hidden.first().cloned().into_iter().collect();
-    Ok(json!({ "folders": folders::tree(all, &hidden, &gone) }))
+    Ok(json!({ "folders": Client::load()?.folders()? }))
 }
 
 fn folder(verb: &str, target: &str, name: Option<&str>) -> Result<Value, Error> {
-    let name = name.map_or_default(str::trim);
-    if verb != "delete" && name.is_empty() {
-        return Err(Error::Config("a pasta precisa de um nome".into()));
+    let name = name.unwrap_or_default();
+    if verb != "delete" {
+        client::folder_name(name)?;
     }
-    let session = Session::new(config::load()?);
+    let client = Client::load()?;
     match verb {
-        "new" => {
-            let parent = if target == "root" {
-                Place::Known("msgfolderroot")
-            } else {
-                Place::Id(target)
-            };
-            let id = soap::parse_created_folder(&session.post(&soap::create_folder(&parent, name))?)?;
-            Ok(json!({ "id": id }))
-        }
-        "rename" => {
-            soap::parse_done(
-                &session.post(&soap::rename_folder(target, name))?,
-                "UpdateFolderResponseMessage",
-            )?;
-            Ok(json!({}))
-        }
-        "delete" => {
-            soap::parse_done(
-                &session.post(&soap::delete_folder(target))?,
-                "DeleteFolderResponseMessage",
-            )?;
-            Ok(json!({}))
-        }
+        "new" => Ok(json!({ "id": client.folder_new(target, name)? })),
+        "rename" => client.folder_rename(target, name).map(|()| json!({})),
+        "delete" => client.folder_delete(target).map(|()| json!({})),
         _ => Err(Error::Config(format!("ação de pasta desconhecida: {verb}"))),
     }
 }
@@ -211,8 +118,7 @@ fn folder(verb: &str, target: &str, name: Option<&str>) -> Result<Value, Error> 
 fn account(verb: &str) -> Result<Value, Error> {
     let saved = config::saved()?;
     if verb == "show" {
-        return serde_json::to_value(config::shown(&saved, &config::secrets(&saved)))
-            .map_err(|e| Error::Config(e.to_string()));
+        return to_json(&config::shown(&saved, &config::secrets(&saved)));
     }
     if verb != "test" && verb != "save" {
         return Err(Error::Config(format!("ação de conta desconhecida: {verb}")));
@@ -220,13 +126,53 @@ fn account(verb: &str) -> Result<Value, Error> {
     let form: config::Form =
         serde_json::from_str(&stdin()?).map_err(|e| Error::Config(format!("conta inválida: {e}")))?;
     let settings = config::settle(form, &saved)?;
-    // Signing in reads the inbox's newest message: the cheapest call that needs the user, the password and the mailbox.
-    let session = Session::new(config::resolve(&settings)?);
-    soap::parse_find(&session.post(&soap::find(&Place::Known("inbox"), 1))?)?;
+    Client::new(config::resolve(&settings)?).check()?;
     if verb == "save" {
         config::save(&config::render(&settings)?)?;
     }
     Ok(json!({}))
+}
+
+fn body(id: &str) -> Result<Value, Error> {
+    Ok(json!({ "url": html::data_url(&Client::load()?.body(id)?) }))
+}
+
+fn send() -> Result<Value, Error> {
+    let compose: Compose =
+        serde_json::from_str(&stdin()?).map_err(|e| Error::Config(format!("rascunho inválido: {e}")))?;
+    let reply = [
+        (compose.reply, Respond::Reply),
+        (compose.reply_all, Respond::ReplyAll),
+        (compose.forward, Respond::Forward),
+    ]
+    .into_iter()
+    .find(|(id, _)| !id.is_empty());
+    let draft = Draft {
+        to: compose.to,
+        cc: compose.cc,
+        subject: compose.subject,
+        html: compose.html,
+        reply,
+    };
+    draft.check()?;
+    Client::load()?.send(draft)?;
+    Ok(json!({}))
+}
+
+fn calendar(start: &str, end: &str) -> Result<Value, Error> {
+    let (start, end) = (instant(start)?, instant(end)?);
+    Ok(json!({ "events": Client::load()?.calendar(&start, &end)? }))
+}
+
+/// An RFC 3339 instant from the command line.
+fn instant(text: &str) -> Result<DateTime<Utc>, Error> {
+    DateTime::parse_from_rfc3339(text)
+        .map(|at| at.with_timezone(&Utc))
+        .map_err(|_| Error::Config(format!("data inválida: {text}")))
+}
+
+fn to_json(value: &impl serde::Serialize) -> Result<Value, Error> {
+    serde_json::to_value(value).map_err(|e| Error::Config(e.to_string()))
 }
 
 fn stdin() -> Result<String, Error> {
@@ -235,51 +181,4 @@ fn stdin() -> Result<String, Error> {
         .read_to_string(&mut input)
         .map_err(|e| Error::Config(format!("stdin: {e}")))?;
     Ok(input)
-}
-
-fn body(id: &str) -> Result<Value, Error> {
-    let session = Session::new(config::load()?);
-    let body = soap::parse_body(&session.post(&soap::get_body(id))?)?;
-    let pictures = if body.inline.is_empty() {
-        Vec::new()
-    } else {
-        soap::parse_attachments(&session.post(&soap::get_attachments(&body.inline))?)?
-    };
-    Ok(json!({ "url": html::data_url(&html::page(&body.html, &pictures)) }))
-}
-
-fn archive_id(session: &Session) -> Result<Option<String>, Error> {
-    soap::parse_folder(&session.post(&soap::find_folder(ARCHIVE))?)
-}
-
-fn send() -> Result<Value, Error> {
-    let draft: Draft = serde_json::from_str(&stdin()?).map_err(|e| Error::Config(format!("rascunho inválido: {e}")))?;
-    if addresses(&draft.to).is_empty() {
-        return Err(Error::Config("o rascunho não tem destinatário".into()));
-    }
-    let respond = [
-        (draft.reply, Respond::Reply),
-        (draft.reply_all, Respond::ReplyAll),
-        (draft.forward, Respond::Forward),
-    ]
-    .into_iter()
-    .find(|(id, _)| !id.is_empty());
-    let session = Session::new(config::load()?);
-    let reference = match respond {
-        Some((id, respond)) => Some(Reference {
-            change_key: soap::parse_change_key(&session.post(&soap::change_key(&id))?)?,
-            respond,
-            id,
-        }),
-        None => None,
-    };
-    let message = Outgoing {
-        to: addresses(&draft.to),
-        cc: addresses(&draft.cc),
-        subject: draft.subject,
-        html: draft.html,
-        reference,
-    };
-    soap::parse_created(&session.post(&soap::send(&message))?)?;
-    Ok(json!({}))
 }

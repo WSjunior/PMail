@@ -8,7 +8,7 @@ use serde::Serialize;
 use crate::soap::Item;
 
 /// One message, the JSON `list` prints (field names as the app's `Message` shape writes them).
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Mail {
     pub id: String,

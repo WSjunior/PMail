@@ -1,6 +1,7 @@
-//! What PMail's EWS helper does, as a library its tests reach: the account file, the SOAP it sends and reads, and
-//! the NTLM-authenticated transport.
+//! What PMail's EWS helper does, as a library its tests reach: the account file, the SOAP it sends and reads, the
+//! NTLM-authenticated transport, and the [`client::Client`] the app reaches a mailbox through.
 
+pub mod client;
 pub mod config;
 pub mod folders;
 pub mod html;

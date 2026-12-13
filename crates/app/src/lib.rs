@@ -1,7 +1,7 @@
 //! PMail's desktop window, drawn with GPUI through gpui-kit.
 //!
-//! The binary (`pmail`) only loads the fonts and opens [`MailWindow`]; the library holds the window so the UI tests
-//! drive the same view the app shows.
+//! The binary (`pmail`) loads the fonts, picks the mailbox (the Exchange account, else the sample) and opens
+//! [`MailWindow`]; the library holds the window so the UI tests drive the same view the app shows.
 
 #![expect(
     clippy::unreadable_literal,
@@ -9,8 +9,14 @@
 )]
 
 pub mod body;
+pub mod calendar;
+pub mod compose;
+pub mod exchange;
+pub mod icons;
+pub mod inbox;
 pub mod look;
 pub mod sample;
+pub mod source;
 mod window;
 
-pub use window::MailWindow;
+pub use window::{MailWindow, bind_keys};

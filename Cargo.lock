@@ -6595,16 +6595,19 @@ dependencies = [
 name = "pmail-app"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "anyrender",
  "anyrender_vello_cpu",
  "blitz-dom",
  "blitz-html",
  "blitz-paint",
  "blitz-traits",
+ "chrono",
  "gpui-kit",
  "image",
  "parley",
  "pmail-core",
+ "pmail-ews",
  "smallvec",
 ]
 
