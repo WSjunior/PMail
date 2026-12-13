@@ -9,28 +9,44 @@ use serde_json::{Value as Json, json};
 /// The helper, as the grant names it: the first `pmail-ews` on the login shell's `PATH`.
 pub const HELPER: &str = "path:pmail-ews";
 
-/// How many messages the inbox reads.
-const PAGE: &str = "50";
-
 /// What the account the list shows is.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Mailbox {
     /// No helper or no account configured: the list shows the sample.
     Sample,
-    Live(Vec<Message>),
+    /// A folder's newest messages, and whether older ones are left.
+    Live { messages: Vec<Message>, more: bool },
     /// The account is configured but could not be read; the text says why.
     Failed(String),
 }
 
-/// Starts the helper for the inbox.
-pub fn inbox() -> Request {
-    process::exec_file(HELPER, &["inbox", PAGE], &options(None))
+/// A message to send, its body the compose editor's HTML.
+pub struct Draft<'a> {
+    pub to: &'a str,
+    pub subject: &'a str,
+    pub html: &'a str,
+    /// `reply`, `replyAll` or `forward` when the message answers `original`, else empty.
+    pub respond: &'a str,
+    pub original: &'a str,
 }
 
-/// Starts the helper to send a message whose body is the compose editor's HTML.
-pub fn send(to: &str, subject: &str, html: &str) -> Request {
-    let draft = json!({ "to": to, "subject": subject, "html": html });
-    process::exec_file(HELPER, &["send"], &options(Some(draft.to_string().into_bytes())))
+/// Starts the helper for a folder's newest `limit` messages.
+pub fn list(folder: &str, limit: u32) -> Request {
+    process::exec_file(HELPER, &["list", folder, &limit.to_string()], &options(None))
+}
+
+/// Starts the helper to mark, flag or move the comma-separated messages.
+pub fn act(verb: &str, ids: &str) -> Request {
+    process::exec_file(HELPER, &["act", verb, ids], &options(None))
+}
+
+/// Starts the helper to send the draft.
+pub fn send(draft: &Draft) -> Request {
+    let mut input = json!({ "to": draft.to, "subject": draft.subject, "html": draft.html });
+    if matches!(draft.respond, "reply" | "replyAll" | "forward") && !draft.original.is_empty() {
+        input[draft.respond] = draft.original.into();
+    }
+    process::exec_file(HELPER, &["send"], &options(Some(input.to_string().into_bytes())))
 }
 
 fn options(input: Option<Vec<u8>>) -> ExecFile {
@@ -54,7 +70,10 @@ pub fn read(outcome: &Outcome) -> Mailbox {
     };
     if reply["ok"].as_bool() == Some(true) {
         let messages = reply["messages"].as_array().map_or_default(Vec::as_slice);
-        return Mailbox::Live(messages.iter().map(message).collect());
+        return Mailbox::Live {
+            messages: messages.iter().map(message).collect(),
+            more: reply["more"].as_bool().unwrap_or(false),
+        };
     }
     match reply["kind"].as_str() {
         Some("unconfigured") => Mailbox::Sample,
@@ -69,9 +88,21 @@ pub fn sent(outcome: &Outcome) -> String {
         Run::Replied(reply) => error(&reply),
         Run::Broken(why) if why == LATE => format!("{LATE}; ela pode ter saído, confira os Enviados"),
         Run::Broken(why) => why,
-        Run::Absent => "o PMail não achou o pmail-ews".into(),
+        Run::Absent => ABSENT.into(),
     }
 }
+
+/// `""` once the helper changed the messages, else why not.
+pub fn done(outcome: &Outcome) -> String {
+    match reply(outcome) {
+        Run::Replied(reply) if reply["ok"].as_bool() == Some(true) => String::new(),
+        Run::Replied(reply) => error(&reply),
+        Run::Broken(why) => why,
+        Run::Absent => ABSENT.into(),
+    }
+}
+
+const ABSENT: &str = "o PMail não achou o pmail-ews";
 
 const LATE: &str = "o pmail-ews passou do prazo";
 
@@ -133,7 +164,7 @@ fn message(m: &Json) -> Message {
         group: None,
         unread: m["unread"].as_bool().unwrap_or(false),
         vip: false,
-        flagged: false,
+        flagged: m["flagged"].as_bool().unwrap_or(false),
         summary: None,
         replies: Vec::new(),
         attachment,
@@ -156,13 +187,68 @@ mod tests {
         })
     }
 
-    const ONE: &str = r#"{"ok":true,"messages":[{"id":"AAMk","fromName":"Marina Costa","fromAddress":"marina@example.com","subject":"Proposta","preview":"","body":"\nOlá, Waldir.\nSegue.","unread":true,"attachment":"a.pdf","attachmentSize":"284 KB","time":"09:42","date":"12/12/2026 · 09:42","day":"today"}]}"#;
+    const ONE: &str = r#"{"ok":true,"more":true,"messages":[{"id":"AAMk","flagged":true,"fromName":"Marina Costa","fromAddress":"marina@example.com","subject":"Proposta","preview":"","body":"\nOlá, Waldir.\nSegue.","unread":true,"attachment":"a.pdf","attachmentSize":"284 KB","time":"09:42","date":"12/12/2026 · 09:42","day":"today"}]}"#;
 
     fn live(outcome: &Outcome) -> Vec<Message> {
         match read(outcome) {
-            Mailbox::Live(messages) => messages,
+            Mailbox::Live { messages, .. } => messages,
             other => panic!("not live: {other:?}"),
         }
+    }
+
+    fn args(request: &Request) -> Json {
+        serde_json::from_slice::<Json>(&request.body).unwrap()["args"].clone()
+    }
+
+    #[test]
+    fn a_folder_is_listed_up_to_the_limit() {
+        assert_eq!(args(&list("sentitems", 100)), json!(["list", "sentitems", "100"]));
+    }
+
+    #[test]
+    fn a_read_folder_says_whether_older_messages_are_left() {
+        assert!(matches!(read(&ran(ONE)), Mailbox::Live { more: true, .. }));
+    }
+
+    #[test]
+    fn a_read_message_keeps_its_flag() {
+        assert!(live(&ran(ONE))[0].flagged);
+    }
+
+    #[test]
+    fn an_action_names_its_verb_and_the_ids() {
+        assert_eq!(
+            args(&act("archive", "AAMk-one,AAMk-two")),
+            json!(["act", "archive", "AAMk-one,AAMk-two"])
+        );
+    }
+
+    #[test]
+    fn a_done_action_answers_empty() {
+        assert_eq!(done(&ran(r#"{"ok":true}"#)), "");
+    }
+
+    #[test]
+    fn a_refused_action_answers_the_reason() {
+        assert_eq!(
+            done(&ran(r#"{"ok":false,"kind":"server","error":"Exchange: sem acesso"}"#)),
+            "Exchange: sem acesso"
+        );
+    }
+
+    #[test]
+    fn a_reply_names_the_message_it_answers() {
+        let request = send(&Draft {
+            to: "ana@example.com",
+            subject: "Re: Oi",
+            html: "<p>Sim</p>",
+            respond: "replyAll",
+            original: "AAMk-one",
+        });
+        let body: Json = serde_json::from_slice(&request.body).unwrap();
+        let input = exact_runner::agent::unbase64(body["input"].as_str().unwrap()).unwrap();
+        let draft: Json = serde_json::from_slice(&input).unwrap();
+        assert_eq!(draft["replyAll"], "AAMk-one");
     }
 
     #[test]
@@ -265,7 +351,13 @@ mod tests {
 
     #[test]
     fn send_hands_the_draft_to_the_helper_on_stdin() {
-        let request = send("ana@example.com", "Oi", "<div>Olá</div>");
+        let request = send(&Draft {
+            to: "ana@example.com",
+            subject: "Oi",
+            html: "<div>Olá</div>",
+            respond: "",
+            original: "",
+        });
         let body: Json = serde_json::from_slice(&request.body).unwrap();
         let input = exact_runner::agent::unbase64(body["input"].as_str().unwrap()).unwrap();
         let draft: Json = serde_json::from_slice(&input).unwrap();

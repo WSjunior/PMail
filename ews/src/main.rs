@@ -1,21 +1,29 @@
 //! `pmail-ews`: PMail's EWS helper. Each command prints one JSON object on stdout, `{"ok": true, …}` or
 //! `{"ok": false, "kind": "…", "error": "…"}`, which the app's data source reads.
 //!
-//! - `pmail-ews inbox [LIMIT]`: the newest messages, `messages` (default 50).
-//! - `pmail-ews send`: sends the JSON on stdin, `{"to", "cc", "subject", "html"}`, the addresses comma-separated.
+//! - `pmail-ews list FOLDER [LIMIT]`: a folder's newest messages, `messages` (default 50), and `more` when older
+//!   ones are left. FOLDER is `inbox`, `sentitems`, `drafts`, `deleteditems`, `junkemail` or `archive`.
+//! - `pmail-ews act VERB IDS`: `read`, `unread`, `flag`, `unflag`, or a move, `archive`, `trash` or `inbox`, on
+//!   the comma-separated message ids.
+//! - `pmail-ews send`: sends the JSON on stdin, `{"to", "cc", "subject", "html"}`, the addresses comma-separated;
+//!   with `"reply"`, `"replyAll"` or `"forward"` set to a message id, it answers or forwards that message.
 
 use std::io::Read;
 use std::process::ExitCode;
 
 use pmail_ews::mail::{Mail, addresses};
-use pmail_ews::soap::{self, Outgoing};
+use pmail_ews::soap::{self, Change, Outgoing, Place, Reference, Respond};
 use pmail_ews::transport::Session;
 use pmail_ews::{Error, config};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+/// The folder Outlook archives to, a top folder beside the inbox rather than one Exchange names.
+const ARCHIVE: &str = "Archive";
+
 /// What `send` reads from stdin.
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Draft {
     to: String,
     #[serde(default)]
@@ -24,15 +32,23 @@ struct Draft {
     subject: String,
     #[serde(default)]
     html: String,
+    #[serde(default)]
+    reply: String,
+    #[serde(default)]
+    reply_all: String,
+    #[serde(default)]
+    forward: String,
 }
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let reply = match args.first().map(String::as_str) {
-        Some("inbox") => inbox(args.get(1).and_then(|n| n.parse().ok()).unwrap_or(50)),
-        Some("send") => send(),
+    let arg = |i: usize| args.get(i).map(String::as_str);
+    let reply = match (arg(0), arg(1), arg(2)) {
+        (Some("list"), Some(folder), limit) => list(folder, limit.and_then(|n| n.parse().ok()).unwrap_or(50)),
+        (Some("act"), Some(verb), Some(ids)) => act(verb, ids),
+        (Some("send"), ..) => send(),
         _ => Err(Error::Config(
-            "uso: pmail-ews inbox [LIMITE] | pmail-ews send < rascunho.json".into(),
+            "uso: pmail-ews list PASTA [LIMITE] | pmail-ews act AÇÃO IDS | pmail-ews send < rascunho.json".into(),
         )),
     };
     let (value, code) = match reply {
@@ -49,17 +65,76 @@ fn main() -> ExitCode {
     code
 }
 
-fn inbox(limit: u32) -> Result<Value, Error> {
+fn list(folder: &str, limit: u32) -> Result<Value, Error> {
     let session = Session::new(config::load()?);
-    let ids = soap::parse_find(&session.post(&soap::find_inbox(limit))?)?;
-    let items = if ids.is_empty() {
+    let archive;
+    let place = match folder {
+        "inbox" | "sentitems" | "drafts" | "deleteditems" | "junkemail" => Place::Known(folder),
+        "archive" => match archive_id(&session)? {
+            Some(id) => {
+                archive = id;
+                Place::Id(&archive)
+            }
+            // A mailbox nobody archived from yet has no Archive: an empty folder, not an error.
+            None => return Ok(json!({ "messages": [], "more": false })),
+        },
+        _ => return Err(Error::Config(format!("pasta desconhecida: {folder}"))),
+    };
+    let page = soap::parse_find(&session.post(&soap::find(&place, limit))?)?;
+    let items = if page.ids.is_empty() {
         Vec::new()
     } else {
-        soap::parse_items(&session.post(&soap::get_items(&ids))?)?
+        soap::parse_items(&session.post(&soap::get_items(&page.ids))?)?
     };
     let now = chrono::Local::now();
-    let messages: Vec<Mail> = items.into_iter().map(|item| Mail::new(item, &now)).collect();
-    Ok(json!({ "messages": messages }))
+    let messages: Vec<Mail> = items
+        .into_iter()
+        .map(|mut item| {
+            // The Sent folder lists whom each message went to.
+            if folder == "sentitems" {
+                item.from_name = std::mem::take(&mut item.to_name);
+                item.from_address = std::mem::take(&mut item.to_address);
+            }
+            Mail::new(item, &now)
+        })
+        .collect();
+    Ok(json!({ "messages": messages, "more": page.more }))
+}
+
+fn act(verb: &str, ids: &str) -> Result<Value, Error> {
+    let ids: Vec<String> = ids.split(',').filter(|id| !id.is_empty()).map(str::to_owned).collect();
+    if ids.is_empty() {
+        return Err(Error::Config("nenhuma mensagem".into()));
+    }
+    let change = match verb {
+        "read" => Some(Change::Read(true)),
+        "unread" => Some(Change::Read(false)),
+        "flag" => Some(Change::Flag(true)),
+        "unflag" => Some(Change::Flag(false)),
+        "archive" | "trash" | "inbox" => None,
+        _ => return Err(Error::Config(format!("ação desconhecida: {verb}"))),
+    };
+    let session = Session::new(config::load()?);
+    if let Some(change) = change {
+        soap::parse_done(&session.post(&soap::update(&ids, change))?, "UpdateItemResponseMessage")?;
+        return Ok(json!({}));
+    }
+    let archive;
+    let to = match verb {
+        "trash" => Place::Known("deleteditems"),
+        "inbox" => Place::Known("inbox"),
+        _ => {
+            archive =
+                archive_id(&session)?.ok_or_else(|| Error::Server(format!("a caixa não tem a pasta {ARCHIVE}")))?;
+            Place::Id(&archive)
+        }
+    };
+    soap::parse_done(&session.post(&soap::move_items(&ids, &to))?, "MoveItemResponseMessage")?;
+    Ok(json!({}))
+}
+
+fn archive_id(session: &Session) -> Result<Option<String>, Error> {
+    soap::parse_folder(&session.post(&soap::find_folder(ARCHIVE))?)
 }
 
 fn send() -> Result<Value, Error> {
@@ -68,16 +143,32 @@ fn send() -> Result<Value, Error> {
         .read_to_string(&mut input)
         .map_err(|e| Error::Config(format!("stdin: {e}")))?;
     let draft: Draft = serde_json::from_str(&input).map_err(|e| Error::Config(format!("rascunho inválido: {e}")))?;
+    if addresses(&draft.to).is_empty() {
+        return Err(Error::Config("o rascunho não tem destinatário".into()));
+    }
+    let respond = [
+        (draft.reply, Respond::Reply),
+        (draft.reply_all, Respond::ReplyAll),
+        (draft.forward, Respond::Forward),
+    ]
+    .into_iter()
+    .find(|(id, _)| !id.is_empty());
+    let session = Session::new(config::load()?);
+    let reference = match respond {
+        Some((id, respond)) => Some(Reference {
+            change_key: soap::parse_change_key(&session.post(&soap::change_key(&id))?)?,
+            respond,
+            id,
+        }),
+        None => None,
+    };
     let message = Outgoing {
         to: addresses(&draft.to),
         cc: addresses(&draft.cc),
         subject: draft.subject,
         html: draft.html,
+        reference,
     };
-    if message.to.is_empty() {
-        return Err(Error::Config("o rascunho não tem destinatário".into()));
-    }
-    let session = Session::new(config::load()?);
     soap::parse_created(&session.post(&soap::send(&message))?)?;
     Ok(json!({}))
 }

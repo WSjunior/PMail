@@ -9,7 +9,7 @@ The project has two goals:
 
 ## Status
 
-Prototype. On Linux it reads the inbox of a Microsoft Exchange account and sends mail through it (EWS with NTLM, by the `pmail-ews` helper); without an account it shows sample data.
+Prototype. On Linux it works with a Microsoft Exchange account (EWS with NTLM, by the `pmail-ews` helper): the Inbox, Sent, Archive and Deleted Items folders with paging; reading, flagging, archiving and deleting with undo, saved on the server; sending, replying and forwarding in the original's conversation. Without an account it shows sample data.
 
 ## Connecting an Exchange account
 
@@ -25,7 +25,7 @@ Prototype. On Linux it reads the inbox of a Microsoft Exchange account and sends
    # SECRETS_COMMAND=gopass cat mail/exchange.env
    ```
 
-3. Check it: `pmail-ews inbox 5` prints the newest messages as JSON.
+3. Check it: `pmail-ews list inbox 5` prints the newest messages as JSON.
 
 ## Supported accounts (planned)
 

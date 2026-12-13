@@ -24,11 +24,14 @@ shape Message
   attachment: string
   attachmentSize: string
 
-// The account the list reads (data/src/mail.rs): `live` once a configured account answered, with its messages or
-// why it could not be read. Not live, the list shows the sample inbox.
+// The account the list reads (data/src/mail.rs): `live` once a configured account answered, with the folder's
+// newest messages (`more` when older ones are left) or why it could not be read. Not live, the list shows the sample
+// inbox. `folder` is the folder asked, so a list still showing another folder's answer can tell.
 shape Account
   live: bool
   error: string
+  folder: string
+  more: bool
   messages: Message[]
 
 shape Group
@@ -48,12 +51,13 @@ fn fold(text: string): string = foldAccents(text.trim().toLowerCase())
 
 fn matches(m: Message, q: string): bool = fold(m.subject).includes(fold(q)) or fold(m.fromName).includes(fold(q)) or fold(m.fromAddress).includes(fold(q)) or fold(m.preview).includes(fold(q))
 
-// The sample's flag, flipped by the person while the app runs.
-fn isFlagged(m: Message, flips: string[]): bool = (m.flagged and not flips.includes(m.id)) or (not m.flagged and flips.includes(m.id))
+// The message's flag, unless the person set it while the app runs: `on` and `off` hold the ids set each way, so the
+// server's answer, once it has the change, agrees with them.
+fn isFlagged(m: Message, on: string[], off: string[]): bool = on.includes(m.id) or (m.flagged and not off.includes(m.id))
 
 fn isUnread(m: Message, seen: string[]): bool = m.unread and not seen.includes(m.id)
 
-fn passes(m: Message, f: string, flips: string[], seen: string[]): bool = f == "" or (f == "unread" and isUnread(m, seen)) or (f == "attachment" and m.attachment != "") or (f == "flagged" and isFlagged(m, flips)) or (f == "vip" and m.vip)
+fn passes(m: Message, f: string, on: string[], off: string[], seen: string[]): bool = f == "" or (f == "unread" and isUnread(m, seen)) or (f == "attachment" and m.attachment != "") or (f == "flagged" and isFlagged(m, on, off)) or (f == "vip" and m.vip)
 
 fn filterLabel(f: string): string = f == "unread" ? "Não lidas" : f == "attachment" ? "Com anexo" : f == "flagged" ? "Sinalizadas" : f == "vip" ? "VIPs" : ""
 

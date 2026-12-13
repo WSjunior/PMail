@@ -1,5 +1,6 @@
-//! PMail's data: what `app.contract`'s sources answer. `mail` reads the Exchange account through the `pmail-ews`
-//! helper and `deliver` sends through it; `inbox` and `groups` are the sample shown without an account. Guide:
+//! PMail's data: what `app.contract`'s sources answer. `mail` reads a folder of the Exchange account through the
+//! `pmail-ews` helper, `act` marks, flags and moves its messages and `deliver` sends; `inbox` and `groups` are the
+//! sample shown without an account. Guide:
 //! Exact's docs/reference.md, "Rust data sources".
 
 use exact_runner::{Answer, DataError, DataSource, Outcome, Store, Value};
@@ -32,8 +33,8 @@ impl DataSource for PMail {
     fn query(&mut self, source: &str, args: &[Value]) -> Result<Value, DataError> {
         // Storage and the helper are absent at build: these are read only at run time.
         match source {
-            "picture" | "deliver" => return Ok("".into()),
-            "mail" => return Ok(account(Mailbox::Sample)),
+            "picture" | "deliver" | "act" => return Ok("".into()),
+            "mail" => return Ok(account(Mailbox::Sample, mail_args(args)?.0)),
             _ => {}
         }
         if !matches!(source, "inbox" | "groups") {
@@ -56,10 +57,23 @@ impl DataSource for PMail {
                 let (path, kind) = picture_args(args)?;
                 Ok(picture::request(path, kind).map_or_else(picture::none, Answer::Later))
             }
-            "mail" => Ok(Answer::Later(mail::inbox())),
+            "mail" => {
+                let (folder, limit) = mail_args(args)?;
+                Ok(Answer::Later(mail::list(folder, limit)))
+            }
+            "act" => {
+                let [verb, ids] = texts(args, "act")?;
+                Ok(Answer::Later(mail::act(verb, ids)))
+            }
             "deliver" => {
-                let [to, subject, html] = deliver_args(args)?;
-                Ok(Answer::Later(mail::send(to, subject, html)))
+                let [to, subject, html, respond, original] = texts(args, "deliver")?;
+                Ok(Answer::Later(mail::send(&mail::Draft {
+                    to,
+                    subject,
+                    html,
+                    respond,
+                    original,
+                })))
             }
             _ => self.query(source, args).map(Answer::Now),
         }
@@ -68,7 +82,8 @@ impl DataSource for PMail {
     fn parse(&mut self, _: &mut Store, source: &str, args: &[Value], outcome: Outcome) -> Result<Answer, DataError> {
         let value = match source {
             "picture" => picture::data_url(picture_args(args)?.1, outcome).into(),
-            "mail" => account(mail::read(&outcome)),
+            "mail" => account(mail::read(&outcome), mail_args(args)?.0),
+            "act" => mail::done(&outcome).into(),
             "deliver" => mail::sent(&outcome).into(),
             _ => return Err(DataError::UnknownSource(source.into())),
         };
@@ -87,23 +102,45 @@ fn picture_args(args: &[Value]) -> Result<(&str, &str), DataError> {
     }
 }
 
-/// `deliver(to, subject, html, seq)`'s text arguments; the number only makes each send a new ask.
-fn deliver_args(args: &[Value]) -> Result<[&str; 3], DataError> {
+/// `mail(folder, limit)`: the folder's name for the helper and how many of its newest messages to read.
+fn mail_args(args: &[Value]) -> Result<(&str, u32), DataError> {
     match args {
-        [to, subject, html, _] => match (to.as_str(), subject.as_str(), html.as_str()) {
-            (Some(to), Some(subject), Some(html)) => Ok([to, subject, html]),
-            _ => Err(DataError::BadArguments("deliver".into())),
+        [folder, limit] => match (folder.as_str(), limit.as_number()) {
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "the view asks a page of 50 at a time, clamped to what EWS answers in one request"
+            )]
+            (Some(folder), Some(limit)) => Ok((folder, limit.clamp(1.0, 1000.0) as u32)),
+            _ => Err(DataError::BadArguments("mail".into())),
         },
-        _ => Err(DataError::BadArguments("deliver".into())),
+        _ => Err(DataError::BadArguments("mail".into())),
     }
 }
 
-/// The `Account` the view reads.
-fn account(mailbox: Mailbox) -> Value {
-    let (live, error, messages) = match mailbox {
-        Mailbox::Sample => (false, String::new(), Vec::new()),
-        Mailbox::Live(messages) => (true, String::new(), view::messages(&messages)),
-        Mailbox::Failed(error) => (true, error, Vec::new()),
+/// A source's text arguments, all `N` of them.
+fn texts<'a, const N: usize>(args: &'a [Value], source: &str) -> Result<[&'a str; N], DataError> {
+    let bad = || DataError::BadArguments(source.into());
+    let texts: Vec<&str> = args
+        .iter()
+        .map(|a| a.as_str().ok_or_else(bad))
+        .collect::<Result<_, _>>()?;
+    texts.try_into().map_err(|_| bad())
+}
+
+/// The `Account` the view reads, for the folder it asked.
+fn account(mailbox: Mailbox, folder: &str) -> Value {
+    let (live, error, messages, more) = match mailbox {
+        Mailbox::Sample => (false, String::new(), Vec::new(), false),
+        Mailbox::Live { messages, more } => (true, String::new(), view::messages(&messages), more),
+        Mailbox::Failed(error) => (true, error, Vec::new(), false),
     };
-    Account { live, error, messages }.to_value()
+    Account {
+        live,
+        error,
+        folder: folder.into(),
+        more,
+        messages,
+    }
+    .to_value()
 }

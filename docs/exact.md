@@ -62,6 +62,10 @@ when worth fixing, an issue or pull request upstream (in English).
   a blur could only ever blur the app's own background. This is a pull request candidate.
 - A visible window paints with the GPU (vello over Vulkan) and still presents through `softbuffer`: every frame is
   read back from the GPU and copied into the window's shared-memory buffer (about 3 ms at 2553x1376).
+- The `.desktop` file `bun exact.mjs linux` writes has no `Icon=` line, though `app.json` lists the icons: on
+  Wayland the dock and the launcher take the icon only from that file, so the app shows a generic one. Install
+  `assets/icon/` into `~/.local/share/icons/hicolor/<size>/apps/dev.wsjunior.pmail.png` and add
+  `Icon=dev.wsjunior.pmail`. This is a pull request candidate.
 
 ## Clipboard and files
 
@@ -86,6 +90,10 @@ when worth fixing, an issue or pull request upstream (in English).
   `script:` JSON. Unnamed, the request is refused and `parse` sees a failed outcome.
 - The agent sets `TZ` to its own time zone (UTC by default), and a child inherits it: times a child formats come out
   in UTC under a drive, in the system's zone in a real launch.
+- A write is a `mutation` (`send m = source(args)`): `queue` keeps the order of writes made one after the other,
+  `refreshes res` asks a resource again when the reply lands, and its `then` action may not send the same mutation
+  (`analyze-then-self-send`), not even through an action it calls. A test reads what was sent with
+  `expect sent <source>.<index>`, and `refresh res` in an action asks a resource again.
 - Every crate beside `app.json` joins a generated workspace, a helper binary too; a crate that adds dependencies
   exact2's lock lacks needs the app's own `Cargo.lock`, written by `bun exact.mjs lock`.
 

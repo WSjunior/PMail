@@ -13,7 +13,8 @@ component GroupRow
     open: bool
     selected: string
     seen: string[]
-    flips: string[]
+    flagOn: string[]
+    flagOff: string[]
     delay: number
     still: bool
     toggle: action
@@ -45,4 +46,4 @@ component GroupRow
         opacity=(open ? 1 : 0) transition=(still ? "none" : "opacity 260ms ease")
         -exact-layout-transition=(still ? "none" : "360ms cubic-bezier(0.2, 0.8, 0.2, 1)")
         for m in items key=m.id
-          MessageRow(m=m, active=(m.id == selected), unread=isUnread(m, seen), flagged=isFlagged(m, flips), delay=0, still=still, pick=pick)
+          MessageRow(m=m, active=(m.id == selected), unread=isUnread(m, seen), flagged=isFlagged(m, flagOn, flagOff), delay=0, still=still, pick=pick)

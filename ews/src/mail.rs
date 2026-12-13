@@ -7,7 +7,7 @@ use serde::Serialize;
 
 use crate::soap::Item;
 
-/// One inbox message, the JSON `inbox` prints (field names as the app's `Message` shape writes them).
+/// One message, the JSON `list` prints (field names as the app's `Message` shape writes them).
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Mail {
@@ -18,6 +18,7 @@ pub struct Mail {
     pub preview: String,
     pub body: String,
     pub unread: bool,
+    pub flagged: bool,
     pub attachment: String,
     pub attachment_size: String,
     pub time: String,
@@ -41,6 +42,7 @@ impl Mail {
             preview: item.preview,
             body: item.body,
             unread: item.unread,
+            flagged: item.flagged,
             attachment: item.attachment,
             attachment_size: item.attachment_size,
             time,

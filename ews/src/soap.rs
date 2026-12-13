@@ -1,5 +1,6 @@
 //! The EWS SOAP the helper sends (Exchange 2013 schema, which Exchange 2016 and later answer) and what it reads
-//! back: `FindItem` for the inbox's ids, `GetItem` for their text, `CreateItem` to send.
+//! back: `FindItem` for a folder's ids, `GetItem` for their text, `CreateItem` to send, reply and forward,
+//! `UpdateItem` to mark read or flag, `MoveItem` to archive or delete, `FindFolder` for the Archive.
 
 use std::fmt::Write;
 
@@ -24,6 +25,45 @@ pub struct Outgoing {
     pub cc: Vec<String>,
     pub subject: String,
     pub html: String,
+    /// The message this one answers or forwards, which keeps it in that conversation.
+    pub reference: Option<Reference>,
+}
+
+/// The message a reply or forward answers, at its current version: Exchange refuses a stale or missing change key.
+#[derive(Debug, Clone)]
+pub struct Reference {
+    pub respond: Respond,
+    pub id: String,
+    pub change_key: String,
+}
+
+/// How a message answers the one it references.
+#[derive(Debug, Clone, Copy)]
+pub enum Respond {
+    Reply,
+    ReplyAll,
+    Forward,
+}
+
+/// A folder: one Exchange names (`inbox`, `sentitems`, `deleteditems`) or one found by its id.
+#[derive(Debug, Clone, Copy)]
+pub enum Place<'a> {
+    Known(&'a str),
+    Id(&'a str),
+}
+
+/// A change to messages' state.
+#[derive(Debug, Clone, Copy)]
+pub enum Change {
+    Read(bool),
+    Flag(bool),
+}
+
+/// One page of a folder's ids, and whether older ones are left.
+#[derive(Debug, Clone, Default)]
+pub struct Page {
+    pub ids: Vec<String>,
+    pub more: bool,
 }
 
 /// One message as `GetItem` returned it.
@@ -39,16 +79,21 @@ pub struct Item {
     /// RFC 3339, as the server wrote it.
     pub received: String,
     pub unread: bool,
+    pub flagged: bool,
+    /// The first recipient, whom the Sent folder lists.
+    pub to_name: String,
+    pub to_address: String,
     /// The first file attachment's name and size, or empty.
     pub attachment: String,
     pub attachment_size: String,
 }
 
-/// The inbox's newest `limit` item ids.
+/// The folder's newest `limit` item ids.
 #[must_use]
-pub fn find_inbox(limit: u32) -> String {
+pub fn find(folder: &Place, limit: u32) -> String {
     envelope(&format!(
-        r#"<m:FindItem Traversal="Shallow"><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape></m:ItemShape><m:IndexedPageItemView MaxEntriesReturned="{limit}" Offset="0" BasePoint="Beginning"/><m:SortOrder><t:FieldOrder Order="Descending"><t:FieldURI FieldURI="item:DateTimeReceived"/></t:FieldOrder></m:SortOrder><m:ParentFolderIds><t:DistinguishedFolderId Id="inbox"/></m:ParentFolderIds></m:FindItem>"#
+        r#"<m:FindItem Traversal="Shallow"><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape></m:ItemShape><m:IndexedPageItemView MaxEntriesReturned="{limit}" Offset="0" BasePoint="Beginning"/><m:SortOrder><t:FieldOrder Order="Descending"><t:FieldURI FieldURI="item:DateTimeReceived"/></t:FieldOrder></m:SortOrder><m:ParentFolderIds>{}</m:ParentFolderIds></m:FindItem>"#,
+        folder_id(folder)
     ))
 }
 
@@ -56,26 +101,31 @@ pub fn find_inbox(limit: u32) -> String {
 ///
 /// # Errors
 /// [`Error::Server`] for a fault or a refused request, [`Error::Xml`] for a reply that is no EWS.
-pub fn parse_find(xml: &str) -> Result<Vec<String>, Error> {
+pub fn parse_find(xml: &str) -> Result<Page, Error> {
     let doc = parse(xml)?;
     let message = single(&doc, "FindItemResponseMessage")?;
-    Ok(message
-        .descendants()
-        .filter(|n| is(n, TYPES, "ItemId"))
-        .filter_map(|n| n.attribute("Id"))
-        .map(str::to_owned)
-        .collect())
+    Ok(Page {
+        ids: message
+            .descendants()
+            .filter(|n| is(n, TYPES, "ItemId"))
+            .filter_map(|n| n.attribute("Id"))
+            .map(str::to_owned)
+            .collect(),
+        // Exchange says whether this page reached the folder's oldest item.
+        more: message
+            .descendants()
+            .find(|n| is(n, MESSAGES, "RootFolder"))
+            .and_then(|n| n.attribute("IncludesLastItemInRange"))
+            == Some("false"),
+    })
 }
 
 /// Each item's sender, subject, text body, flags and attachments.
 #[must_use]
 pub fn get_items(ids: &[String]) -> String {
-    let ids = ids.iter().fold(String::new(), |mut all, id| {
-        let _ = write!(all, r#"<t:ItemId Id="{}"/>"#, escape(id));
-        all
-    });
+    let ids = item_ids(ids);
     envelope(&format!(
-        r#"<m:GetItem><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:BodyType>Text</t:BodyType><t:AdditionalProperties><t:FieldURI FieldURI="item:Subject"/><t:FieldURI FieldURI="item:Body"/><t:FieldURI FieldURI="item:Attachments"/><t:FieldURI FieldURI="item:DateTimeReceived"/><t:FieldURI FieldURI="item:HasAttachments"/><t:FieldURI FieldURI="message:From"/><t:FieldURI FieldURI="message:IsRead"/><t:FieldURI FieldURI="item:Preview"/></t:AdditionalProperties></m:ItemShape><m:ItemIds>{ids}</m:ItemIds></m:GetItem>"#
+        r#"<m:GetItem><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:BodyType>Text</t:BodyType><t:AdditionalProperties><t:FieldURI FieldURI="item:Subject"/><t:FieldURI FieldURI="item:Body"/><t:FieldURI FieldURI="item:Attachments"/><t:FieldURI FieldURI="item:DateTimeReceived"/><t:FieldURI FieldURI="item:HasAttachments"/><t:FieldURI FieldURI="message:From"/><t:FieldURI FieldURI="message:IsRead"/><t:FieldURI FieldURI="item:Flag"/><t:FieldURI FieldURI="message:ToRecipients"/><t:FieldURI FieldURI="item:Preview"/></t:AdditionalProperties></m:ItemShape><m:ItemIds>{ids}</m:ItemIds></m:GetItem>"#
     ))
 }
 
@@ -102,6 +152,7 @@ pub fn parse_items(xml: &str) -> Result<Vec<Item>, Error> {
 
 fn item(node: &Node) -> Item {
     let mailbox = child(node, "From").and_then(|from| child(&from, "Mailbox"));
+    let recipient = child(node, "ToRecipients").and_then(|to| child(&to, "Mailbox"));
     let field = |parent: Option<Node>, name| parent.and_then(|p| child(&p, name)).map_or_default(|n| text(&n));
     let routing = field(mailbox, "RoutingType");
     // A signature's logo is an inline picture, not something the person was sent.
@@ -129,6 +180,9 @@ fn item(node: &Node) -> Item {
         body,
         received: field(Some(*node), "DateTimeReceived"),
         unread: field(Some(*node), "IsRead") == "false",
+        flagged: field(child(node, "Flag"), "FlagStatus") == "Flagged",
+        to_name: field(recipient, "Name"),
+        to_address: field(recipient, "EmailAddress"),
         attachment: field(attachment, "Name"),
         attachment_size: field(attachment, "Size").parse().map_or_default(mail::size),
     }
@@ -151,12 +205,33 @@ pub fn send(message: &Outgoing) -> String {
         });
         format!("<t:{tag}>{boxes}</t:{tag}>")
     };
-    envelope(&format!(
-        r#"<m:CreateItem MessageDisposition="SendAndSaveCopy"><m:SavedItemFolderId><t:DistinguishedFolderId Id="sentitems"/></m:SavedItemFolderId><m:Items><t:Message><t:Subject>{}</t:Subject><t:Body BodyType="HTML">{}</t:Body>{}{}</t:Message></m:Items></m:CreateItem>"#,
+    let (subject, to, cc) = (
         escape(&message.subject),
-        escape(&message.html),
         recipients("ToRecipients", &message.to),
         recipients("CcRecipients", &message.cc),
+    );
+    let html = escape(&message.html);
+    // A reply or forward is a response object: Exchange quotes the original (a forward also carries its
+    // attachments) below the new text and files it in the original's conversation.
+    let item = match &message.reference {
+        None => format!(
+            r#"<t:Message><t:Subject>{subject}</t:Subject><t:Body BodyType="HTML">{html}</t:Body>{to}{cc}</t:Message>"#
+        ),
+        Some(reference) => {
+            let tag = match reference.respond {
+                Respond::Reply => "ReplyToItem",
+                Respond::ReplyAll => "ReplyAllToItem",
+                Respond::Forward => "ForwardItem",
+            };
+            format!(
+                r#"<t:{tag}><t:Subject>{subject}</t:Subject>{to}{cc}<t:ReferenceItemId Id="{}" ChangeKey="{}"/><t:NewBodyContent BodyType="HTML">{html}</t:NewBodyContent></t:{tag}>"#,
+                escape(&reference.id),
+                escape(&reference.change_key)
+            )
+        }
+    };
+    envelope(&format!(
+        r#"<m:CreateItem MessageDisposition="SendAndSaveCopy"><m:SavedItemFolderId><t:DistinguishedFolderId Id="sentitems"/></m:SavedItemFolderId><m:Items>{item}</m:Items></m:CreateItem>"#
     ))
 }
 
@@ -167,6 +242,120 @@ pub fn send(message: &Outgoing) -> String {
 pub fn parse_created(xml: &str) -> Result<(), Error> {
     let doc = parse(xml)?;
     single(&doc, "CreateItemResponseMessage").map(|_| ())
+}
+
+/// The message's current change key, which a reply or forward names.
+#[must_use]
+pub fn change_key(id: &str) -> String {
+    envelope(&format!(
+        r"<m:GetItem><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape></m:ItemShape><m:ItemIds>{}</m:ItemIds></m:GetItem>",
+        item_ids(&[id.to_owned()])
+    ))
+}
+
+/// The change key `GetItem` answered for the first item.
+///
+/// # Errors
+/// [`Error::Server`] when the message is gone or the request refused, [`Error::Xml`] for a reply that is no EWS.
+pub fn parse_change_key(xml: &str) -> Result<String, Error> {
+    let doc = parse(xml)?;
+    let message = single(&doc, "GetItemResponseMessage")?;
+    message
+        .descendants()
+        .find(|n| is(n, TYPES, "ItemId"))
+        .and_then(|n| n.attribute("ChangeKey"))
+        .map(str::to_owned)
+        .ok_or_else(|| Error::Xml("sem ChangeKey".into()))
+}
+
+/// The top folder named `name`, such as the Archive Outlook keeps beside the inbox.
+#[must_use]
+pub fn find_folder(name: &str) -> String {
+    envelope(&format!(
+        r#"<m:FindFolder Traversal="Shallow"><m:FolderShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties><t:FieldURI FieldURI="folder:DisplayName"/></t:AdditionalProperties></m:FolderShape><m:Restriction><t:IsEqualTo><t:FieldURI FieldURI="folder:DisplayName"/><t:FieldURIOrConstant><t:Constant Value="{}"/></t:FieldURIOrConstant></t:IsEqualTo></m:Restriction><m:ParentFolderIds><t:DistinguishedFolderId Id="msgfolderroot"/></m:ParentFolderIds></m:FindFolder>"#,
+        escape(name)
+    ))
+}
+
+/// The id of the folder `FindFolder` found, if any.
+///
+/// # Errors
+/// [`Error::Server`] for a fault or a refused request, [`Error::Xml`] for a reply that is no EWS.
+pub fn parse_folder(xml: &str) -> Result<Option<String>, Error> {
+    let doc = parse(xml)?;
+    let message = single(&doc, "FindFolderResponseMessage")?;
+    Ok(message
+        .descendants()
+        .find(|n| is(n, TYPES, "FolderId"))
+        .and_then(|n| n.attribute("Id"))
+        .map(str::to_owned))
+}
+
+/// Sets one field on each message.
+#[must_use]
+pub fn update(ids: &[String], change: Change) -> String {
+    let (uri, value) = match change {
+        Change::Read(read) => ("message:IsRead", format!("<t:IsRead>{read}</t:IsRead>")),
+        Change::Flag(on) => (
+            "item:Flag",
+            format!(
+                "<t:Flag><t:FlagStatus>{}</t:FlagStatus></t:Flag>",
+                if on { "Flagged" } else { "NotFlagged" }
+            ),
+        ),
+    };
+    let changes = ids.iter().fold(String::new(), |mut all, id| {
+        let _ = write!(
+            all,
+            r#"<t:ItemChange><t:ItemId Id="{}"/><t:Updates><t:SetItemField><t:FieldURI FieldURI="{uri}"/><t:Message>{value}</t:Message></t:SetItemField></t:Updates></t:ItemChange>"#,
+            escape(id)
+        );
+        all
+    });
+    // A meeting request answers to the same change; SendToNone keeps Exchange from writing to its organiser.
+    envelope(&format!(
+        r#"<m:UpdateItem MessageDisposition="SaveOnly" ConflictResolution="AlwaysOverwrite" SendMeetingInvitationsOrCancellations="SendToNone"><m:ItemChanges>{changes}</m:ItemChanges></m:UpdateItem>"#
+    ))
+}
+
+/// Moves the messages to another folder.
+#[must_use]
+pub fn move_items(ids: &[String], to: &Place) -> String {
+    envelope(&format!(
+        r"<m:MoveItem><m:ToFolderId>{}</m:ToFolderId><m:ItemIds>{}</m:ItemIds></m:MoveItem>",
+        folder_id(to),
+        item_ids(ids)
+    ))
+}
+
+/// Whether the server did each change it answers with a `name` message.
+///
+/// # Errors
+/// [`Error::Server`] with the first refused change's reason, [`Error::Xml`] for a reply that is no EWS.
+pub fn parse_done(xml: &str, name: &str) -> Result<(), Error> {
+    let doc = parse(xml)?;
+    fault(&doc)?;
+    let mut answered = doc.descendants().filter(|n| is(n, MESSAGES, name)).peekable();
+    if answered.peek().is_none() {
+        return Err(Error::Xml(format!("sem {name}")));
+    }
+    answered
+        .find(|m| m.attribute("ResponseClass") != Some("Success"))
+        .map_or(Ok(()), |m| Err(refusal(&m)))
+}
+
+fn folder_id(folder: &Place) -> String {
+    match folder {
+        Place::Known(name) => format!(r#"<t:DistinguishedFolderId Id="{}"/>"#, escape(name)),
+        Place::Id(id) => format!(r#"<t:FolderId Id="{}"/>"#, escape(id)),
+    }
+}
+
+fn item_ids(ids: &[String]) -> String {
+    ids.iter().fold(String::new(), |mut all, id| {
+        let _ = write!(all, r#"<t:ItemId Id="{}"/>"#, escape(id));
+        all
+    })
 }
 
 fn envelope(body: &str) -> String {
@@ -189,12 +378,18 @@ fn single<'a>(doc: &'a Document, name: &str) -> Result<Node<'a, 'a>, Error> {
     if message.attribute("ResponseClass") == Some("Success") {
         return Ok(message);
     }
-    let reason = message
-        .children()
-        .find(|n| is(n, MESSAGES, "MessageText"))
-        .or_else(|| message.children().find(|n| is(n, MESSAGES, "ResponseCode")))
-        .map_or_else(|| "pedido recusado".into(), |n| text(&n));
-    Err(Error::Server(reason))
+    Err(refusal(&message))
+}
+
+/// Why the server refused a response message's request.
+fn refusal(message: &Node) -> Error {
+    Error::Server(
+        message
+            .children()
+            .find(|n| is(n, MESSAGES, "MessageText"))
+            .or_else(|| message.children().find(|n| is(n, MESSAGES, "ResponseCode")))
+            .map_or_else(|| "pedido recusado".into(), |n| text(&n)),
+    )
 }
 
 fn fault(doc: &Document) -> Result<(), Error> {

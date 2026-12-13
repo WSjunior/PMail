@@ -110,7 +110,7 @@ test "an image dropped on the compose body goes into the message"
 
 test "a configured account lists its messages and opens the newest"
   pass source mail
-  answer source mail with {"live": true, "error": "", "messages": [{"id": "AAMk-1", "fromName": "Ana Souza", "fromAddress": "ana@example.com", "initials": "AS", "tintFrom": "#5ab0ff", "tintTo": "#2f6bff", "subject": "Relatório de dezembro", "preview": "Segue o relatório.", "time": "09:42", "date": "12/12/2026 · 09:42", "unread": true, "section": "today", "account": "Trabalho", "category": "primary", "group": "", "vip": false, "flagged": false, "body": "Segue o relatório.", "summary": "", "replies": [], "attachment": "", "attachmentSize": ""}, {"id": "AAMk-2", "fromName": "Bia Lima", "fromAddress": "bia@example.com", "initials": "BL", "tintFrom": "#5ab0ff", "tintTo": "#2f6bff", "subject": "Ata antiga", "preview": "A ata.", "time": "01/12", "date": "01/12/2026 · 10:00", "unread": false, "section": "earlier", "account": "Trabalho", "category": "primary", "group": "", "vip": false, "flagged": false, "body": "A ata.", "summary": "", "replies": [], "attachment": "", "attachmentSize": ""}]}
+  answer source mail with {"live": true, "error": "", "folder": "inbox", "more": false, "messages": [{"id": "AAMk-1", "fromName": "Ana Souza", "fromAddress": "ana@example.com", "initials": "AS", "tintFrom": "#5ab0ff", "tintTo": "#2f6bff", "subject": "Relatório de dezembro", "preview": "Segue o relatório.", "time": "09:42", "date": "12/12/2026 · 09:42", "unread": true, "section": "today", "account": "Trabalho", "category": "primary", "group": "", "vip": false, "flagged": false, "body": "Segue o relatório.", "summary": "", "replies": [], "attachment": "", "attachmentSize": ""}, {"id": "AAMk-2", "fromName": "Bia Lima", "fromAddress": "bia@example.com", "initials": "BL", "tintFrom": "#5ab0ff", "tintTo": "#2f6bff", "subject": "Ata antiga", "preview": "A ata.", "time": "01/12", "date": "01/12/2026 · 10:00", "unread": false, "section": "earlier", "account": "Trabalho", "category": "primary", "group": "", "vip": false, "flagged": false, "body": "A ata.", "summary": "", "replies": [], "attachment": "", "attachmentSize": ""}]}
   clock data
   clock settle
   expect text "detail-subject" == "Relatório de dezembro"
@@ -119,7 +119,7 @@ test "a configured account lists its messages and opens the newest"
 
 test "sending from a configured account goes through the helper"
   pass source mail
-  answer source mail with {"live": true, "error": "", "messages": []}
+  answer source mail with {"live": true, "error": "", "folder": "inbox", "more": false, "messages": []}
   answer source deliver with ""
   clock data
   tap "act-compose"
@@ -132,7 +132,7 @@ test "sending from a configured account goes through the helper"
 
 test "a refused send says why and keeps the draft open"
   pass source mail
-  answer source mail with {"live": true, "error": "", "messages": []}
+  answer source mail with {"live": true, "error": "", "folder": "inbox", "more": false, "messages": []}
   answer source deliver with "Exchange: At least one recipient is not valid."
   clock data
   tap "act-compose"
@@ -147,8 +147,100 @@ test "a refused send says why and keeps the draft open"
 
 test "an account that cannot be read says why"
   pass source mail
-  answer source mail with {"live": true, "error": "o servidor recusou o usuário ou a senha", "messages": []}
+  answer source mail with {"live": true, "error": "o servidor recusou o usuário ou a senha", "folder": "inbox", "more": false, "messages": []}
   clock data
   clock settle
   expect text "toast-text" == "Não consegui ler a conta: o servidor recusou o usuário ou a senha"
   expect tree missing "msg-1"
+
+test "archiving on an account moves it on the server once the undo has passed"
+  pass source mail
+  answer source mail with {"live": true, "error": "", "folder": "inbox", "more": false, "messages": [{"id": "AAMk-1", "fromName": "Ana Souza", "fromAddress": "ana@example.com", "initials": "AS", "tintFrom": "#5ab0ff", "tintTo": "#2f6bff", "subject": "Relatório de dezembro", "preview": "Segue o relatório.", "time": "09:42", "date": "12/12/2026 · 09:42", "unread": true, "section": "today", "account": "Trabalho", "category": "primary", "group": "", "vip": false, "flagged": false, "body": "Segue o relatório.", "summary": "", "replies": [], "attachment": "", "attachmentSize": ""}, {"id": "AAMk-2", "fromName": "Bia Lima", "fromAddress": "bia@example.com", "initials": "BL", "tintFrom": "#5ab0ff", "tintTo": "#2f6bff", "subject": "Ata antiga", "preview": "A ata.", "time": "01/12", "date": "01/12/2026 · 10:00", "unread": false, "section": "earlier", "account": "Trabalho", "category": "primary", "group": "", "vip": false, "flagged": false, "body": "A ata.", "summary": "", "replies": [], "attachment": "", "attachmentSize": ""}]}
+  answer source act with ""
+  clock data
+  clock settle
+  tap "act-archive"
+  clock +600
+  expect tree missing "msg-AAMk-1"
+  expect sent act times == 0
+  clock +5000
+  expect sent act.0 == "archive"
+  expect sent act.1 == "AAMk-1"
+
+test "undoing an archive on an account leaves the server alone"
+  pass source mail
+  answer source mail with {"live": true, "error": "", "folder": "inbox", "more": false, "messages": [{"id": "AAMk-1", "fromName": "Ana Souza", "fromAddress": "ana@example.com", "initials": "AS", "tintFrom": "#5ab0ff", "tintTo": "#2f6bff", "subject": "Relatório de dezembro", "preview": "Segue o relatório.", "time": "09:42", "date": "12/12/2026 · 09:42", "unread": true, "section": "today", "account": "Trabalho", "category": "primary", "group": "", "vip": false, "flagged": false, "body": "Segue o relatório.", "summary": "", "replies": [], "attachment": "", "attachmentSize": ""}, {"id": "AAMk-2", "fromName": "Bia Lima", "fromAddress": "bia@example.com", "initials": "BL", "tintFrom": "#5ab0ff", "tintTo": "#2f6bff", "subject": "Ata antiga", "preview": "A ata.", "time": "01/12", "date": "01/12/2026 · 10:00", "unread": false, "section": "earlier", "account": "Trabalho", "category": "primary", "group": "", "vip": false, "flagged": false, "body": "A ata.", "summary": "", "replies": [], "attachment": "", "attachmentSize": ""}]}
+  answer source act with ""
+  clock data
+  clock settle
+  tap "act-archive"
+  clock +600
+  tap "toast-undo"
+  clock +5000
+  expect tree has "msg-AAMk-1"
+  expect sent act times == 0
+
+test "opening an unread message marks it read on the server"
+  pass source mail
+  answer source mail with {"live": true, "error": "", "folder": "inbox", "more": false, "messages": [{"id": "AAMk-1", "fromName": "Ana Souza", "fromAddress": "ana@example.com", "initials": "AS", "tintFrom": "#5ab0ff", "tintTo": "#2f6bff", "subject": "Relatório de dezembro", "preview": "Segue o relatório.", "time": "09:42", "date": "12/12/2026 · 09:42", "unread": true, "section": "today", "account": "Trabalho", "category": "primary", "group": "", "vip": false, "flagged": false, "body": "Segue o relatório.", "summary": "", "replies": [], "attachment": "", "attachmentSize": ""}, {"id": "AAMk-2", "fromName": "Bia Lima", "fromAddress": "bia@example.com", "initials": "BL", "tintFrom": "#5ab0ff", "tintTo": "#2f6bff", "subject": "Ata antiga", "preview": "A ata.", "time": "01/12", "date": "01/12/2026 · 10:00", "unread": false, "section": "earlier", "account": "Trabalho", "category": "primary", "group": "", "vip": false, "flagged": false, "body": "A ata.", "summary": "", "replies": [], "attachment": "", "attachmentSize": ""}]}
+  answer source act with ""
+  clock data
+  clock settle
+  tap "msg-AAMk-1"
+  clock settle
+  expect sent act.0 == "read"
+  expect sent act.1 == "AAMk-1"
+
+test "flagging on an account flags it on the server"
+  pass source mail
+  answer source mail with {"live": true, "error": "", "folder": "inbox", "more": false, "messages": [{"id": "AAMk-1", "fromName": "Ana Souza", "fromAddress": "ana@example.com", "initials": "AS", "tintFrom": "#5ab0ff", "tintTo": "#2f6bff", "subject": "Relatório de dezembro", "preview": "Segue o relatório.", "time": "09:42", "date": "12/12/2026 · 09:42", "unread": true, "section": "today", "account": "Trabalho", "category": "primary", "group": "", "vip": false, "flagged": false, "body": "Segue o relatório.", "summary": "", "replies": [], "attachment": "", "attachmentSize": ""}, {"id": "AAMk-2", "fromName": "Bia Lima", "fromAddress": "bia@example.com", "initials": "BL", "tintFrom": "#5ab0ff", "tintTo": "#2f6bff", "subject": "Ata antiga", "preview": "A ata.", "time": "01/12", "date": "01/12/2026 · 10:00", "unread": false, "section": "earlier", "account": "Trabalho", "category": "primary", "group": "", "vip": false, "flagged": false, "body": "A ata.", "summary": "", "replies": [], "attachment": "", "attachmentSize": ""}]}
+  answer source act with ""
+  clock data
+  clock settle
+  tap "act-flag"
+  clock settle
+  expect sent act.0 == "flag"
+  expect sent act.1 == "AAMk-1"
+
+test "a change the server refuses says so"
+  pass source mail
+  answer source mail with {"live": true, "error": "", "folder": "inbox", "more": false, "messages": [{"id": "AAMk-1", "fromName": "Ana Souza", "fromAddress": "ana@example.com", "initials": "AS", "tintFrom": "#5ab0ff", "tintTo": "#2f6bff", "subject": "Relatório de dezembro", "preview": "Segue o relatório.", "time": "09:42", "date": "12/12/2026 · 09:42", "unread": true, "section": "today", "account": "Trabalho", "category": "primary", "group": "", "vip": false, "flagged": false, "body": "Segue o relatório.", "summary": "", "replies": [], "attachment": "", "attachmentSize": ""}, {"id": "AAMk-2", "fromName": "Bia Lima", "fromAddress": "bia@example.com", "initials": "BL", "tintFrom": "#5ab0ff", "tintTo": "#2f6bff", "subject": "Ata antiga", "preview": "A ata.", "time": "01/12", "date": "01/12/2026 · 10:00", "unread": false, "section": "earlier", "account": "Trabalho", "category": "primary", "group": "", "vip": false, "flagged": false, "body": "A ata.", "summary": "", "replies": [], "attachment": "", "attachmentSize": ""}]}
+  answer source act with "Exchange: sem acesso"
+  clock data
+  clock settle
+  tap "act-flag"
+  clock data
+  clock settle
+  expect text "toast-text" == "O servidor não registrou a mudança: Exchange: sem acesso"
+
+test "the Sent box reads the account's sent folder"
+  pass source mail
+  answer source mail with {"live": true, "error": "", "folder": "inbox", "more": false, "messages": [{"id": "AAMk-1", "fromName": "Ana Souza", "fromAddress": "ana@example.com", "initials": "AS", "tintFrom": "#5ab0ff", "tintTo": "#2f6bff", "subject": "Relatório de dezembro", "preview": "Segue o relatório.", "time": "09:42", "date": "12/12/2026 · 09:42", "unread": true, "section": "today", "account": "Trabalho", "category": "primary", "group": "", "vip": false, "flagged": false, "body": "Segue o relatório.", "summary": "", "replies": [], "attachment": "", "attachmentSize": ""}, {"id": "AAMk-2", "fromName": "Bia Lima", "fromAddress": "bia@example.com", "initials": "BL", "tintFrom": "#5ab0ff", "tintTo": "#2f6bff", "subject": "Ata antiga", "preview": "A ata.", "time": "01/12", "date": "01/12/2026 · 10:00", "unread": false, "section": "earlier", "account": "Trabalho", "category": "primary", "group": "", "vip": false, "flagged": false, "body": "A ata.", "summary": "", "replies": [], "attachment": "", "attachmentSize": ""}]}
+  clock data
+  clock settle
+  tap "box-sent"
+  expect state folder == "sentitems"
+  expect text "list-title" == "Enviados"
+
+test "more messages are asked when the folder has older ones"
+  pass source mail
+  answer source mail with {"live": true, "error": "", "folder": "inbox", "more": true, "messages": [{"id": "AAMk-1", "fromName": "Ana Souza", "fromAddress": "ana@example.com", "initials": "AS", "tintFrom": "#5ab0ff", "tintTo": "#2f6bff", "subject": "Relatório de dezembro", "preview": "Segue o relatório.", "time": "09:42", "date": "12/12/2026 · 09:42", "unread": true, "section": "today", "account": "Trabalho", "category": "primary", "group": "", "vip": false, "flagged": false, "body": "Segue o relatório.", "summary": "", "replies": [], "attachment": "", "attachmentSize": ""}, {"id": "AAMk-2", "fromName": "Bia Lima", "fromAddress": "bia@example.com", "initials": "BL", "tintFrom": "#5ab0ff", "tintTo": "#2f6bff", "subject": "Ata antiga", "preview": "A ata.", "time": "01/12", "date": "01/12/2026 · 10:00", "unread": false, "section": "earlier", "account": "Trabalho", "category": "primary", "group": "", "vip": false, "flagged": false, "body": "A ata.", "summary": "", "replies": [], "attachment": "", "attachmentSize": ""}]}
+  clock data
+  clock settle
+  tap "load-more"
+  expect state limit == 100
+
+test "a reply goes out as an answer to the open message"
+  pass source mail
+  answer source mail with {"live": true, "error": "", "folder": "inbox", "more": false, "messages": [{"id": "AAMk-1", "fromName": "Ana Souza", "fromAddress": "ana@example.com", "initials": "AS", "tintFrom": "#5ab0ff", "tintTo": "#2f6bff", "subject": "Relatório de dezembro", "preview": "Segue o relatório.", "time": "09:42", "date": "12/12/2026 · 09:42", "unread": true, "section": "today", "account": "Trabalho", "category": "primary", "group": "", "vip": false, "flagged": false, "body": "Segue o relatório.", "summary": "", "replies": [], "attachment": "", "attachmentSize": ""}, {"id": "AAMk-2", "fromName": "Bia Lima", "fromAddress": "bia@example.com", "initials": "BL", "tintFrom": "#5ab0ff", "tintTo": "#2f6bff", "subject": "Ata antiga", "preview": "A ata.", "time": "01/12", "date": "01/12/2026 · 10:00", "unread": false, "section": "earlier", "account": "Trabalho", "category": "primary", "group": "", "vip": false, "flagged": false, "body": "A ata.", "summary": "", "replies": [], "attachment": "", "attachmentSize": ""}]}
+  answer source deliver with ""
+  clock data
+  clock settle
+  tap "act-reply"
+  tap "compose-send"
+  clock data
+  clock settle
+  expect sent deliver.0 == "ana@example.com"
+  expect sent deliver.3 == "reply"
+  expect sent deliver.4 == "AAMk-1"
+  expect text "toast-text" == "Mensagem enviada"

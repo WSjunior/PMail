@@ -3,7 +3,9 @@
 // Look: Apple Mail's frame (a loose glass sidebar, action capsules floating over the message, category pills) with
 // Spark's list (a raised Priority block, Today, Yesterday and Earlier sections, collapsed groups). Wide window,
 // light theme.
-// What the person does (read, flag, archive, delete, write) lives in this component's state until mail is real.
+// With an account, what the person does goes to the server: reading and flagging at once, archiving and deleting
+// once the toast's undo has passed, and the list asks the server again after each move and every two minutes.
+// Without one, it lives in this component's state over the sample.
 
 font "Rubik"
   300 900 = "assets/fonts/Rubik.ttf"
@@ -22,19 +24,23 @@ use ComposeSheet from "./ui/compose.contract"
 use Toast from "./ui/toast.contract"
 
 component PMail
-  // The configured Exchange account, read by the pmail-ews helper; without one, the sample inbox.
-  resource mail = mail() as shape Account else empty()
+  // The configured Exchange account's folder, read by the pmail-ews helper; without one, the sample inbox.
+  resource mail = mail(folder, limit) as shape Account else empty()
   resource sample = inbox() as shape Message[] else empty()
   resource groups = groups() as shape Group[] else empty()
   resource media = exactViewport() as shape Media
   resource editor = exactSurface("compose") as shape ComposeState else empty()
 
-  // Where the list looks: "inbox", "vip", "flagged", "archive", "trash" or an account's name.
+  // Where the list looks: "inbox", "vip", "flagged", "sent", "archive", "trash" or an account's name.
   state box = "inbox"
+  // How many of the folder's newest messages the list asks for; "Carregar mais" asks for more.
+  state limit = 50
   state category = "primary"
   state selected = "1"
   state seen: string[] = ["1"]
-  state flips: string[] = []
+  // Messages the person flagged or unflagged while the app runs.
+  state flagOn: string[] = []
+  state flagOff: string[] = []
   state archived: string[] = []
   state deleted: string[] = []
   state expanded: string[] = []
@@ -53,23 +59,30 @@ component PMail
   state draftBody = ""
   // Bumped for each new draft: the compose canvas starts over with draftBody when it changes.
   state draft = 0
-  // The send in flight, numbered so each one asks the helper anew; 0 while none is.
-  state sending = 0
-  state sends = 0
-  state sendTo = ""
-  state sendSubject = ""
-  state sendHtml = ""
+  // The message the draft answers ("reply", "replyAll" or "forward"), so the server threads it and quotes or
+  // attaches the original.
+  state replyMode = ""
+  state replyRef = ""
 
-  resource delivery = deliver(sendTo, sendSubject, sendHtml, sending) when sending > 0 as shape string else empty() transient
+  // Each answers "" once the server did it, else why not.
+  mutation delivery as shape string refreshes mail then settleSend
+  mutation marked as shape string queue then settleAct
+  mutation moved as shape string queue refreshes mail then settleAct
 
   derive still = media.prefersReducedMotion
-  derive inbox = (pending(mail) ? [] : mail.live ? mail.messages : sample)
+  // The server folder the box reads; VIPs, Sinalizados and the accounts filter the inbox.
+  derive folder = (box == "sent" ? "sentitems" : box == "archive" ? "archive" : box == "trash" ? "deleteditems" : "inbox")
+  // An answer for another folder is not this box's list: it waits for its own.
+  derive shownFolder = mail.live and mail.folder == folder
+  derive loading = pending(mail) and not shownFolder
+  derive inbox = (mail.live ? (shownFolder ? mail.messages : []) : pending(mail) ? [] : sample)
+  // Archived, deleted or moved back by the person: out of the list before the server has it.
   derive live = inbox.filter(m => not archived.includes(m.id) and not deleted.includes(m.id))
-  derive inBox = (box == "archive" ? inbox.filter(m => archived.includes(m.id)) : box == "trash" ? inbox.filter(m => deleted.includes(m.id)) : box == "vip" ? live.filter(m => m.vip) : box == "flagged" ? live.filter(m => isFlagged(m, flips)) : box == "inbox" ? live : live.filter(m => m.account == box))
+  derive inBox = (mail.live and (box == "sent" or box == "archive" or box == "trash") ? live : box == "sent" ? [] : box == "archive" ? inbox.filter(m => archived.includes(m.id)) : box == "trash" ? inbox.filter(m => deleted.includes(m.id)) : box == "vip" ? live.filter(m => m.vip) : box == "flagged" ? live.filter(m => isFlagged(m, flagOn, flagOff)) : box == "inbox" ? live : live.filter(m => m.account == box))
   derive searching = query.trim() != "" or filter != ""
   // Groups fold only the primary tab of the unified inbox; a search or another tab lists every message.
   derive grouping = box == "inbox" and category == "primary" and not searching
-  derive shown = (searching ? inBox.filter(m => matches(m, query) and passes(m, filter, flips, seen)) : box == "inbox" ? inBox.filter(m => (category == "primary" and m.group != "") or m.category == category) : inBox)
+  derive shown = (searching ? inBox.filter(m => matches(m, query) and passes(m, filter, flagOn, flagOff, seen)) : box == "inbox" ? inBox.filter(m => (category == "primary" and m.group != "") or m.category == category) : inBox)
   derive loose = shown.filter(m => not grouping or m.group == "")
   derive priority = loose.filter(m => m.section == "priority")
   derive today = loose.filter(m => m.section == "today")
@@ -85,32 +98,43 @@ component PMail
   derive open = inbox.filter(m => m.id == selected)
   derive hits = live.filter(m => matches(m, query)).slice(0, 5)
   derive unreadLive = live.filter(m => isUnread(m, seen))
-  derive selectedFlagged = open.filter(m => isFlagged(m, flips)).length > 0
-  derive title = (box == "inbox" ? "Entrada" : box == "vip" ? "VIPs" : box == "flagged" ? "Sinalizados" : box == "archive" ? "Arquivo" : box == "trash" ? "Lixeira" : box)
+  derive selectedFlagged = open.filter(m => isFlagged(m, flagOn, flagOff)).length > 0
+  derive title = (box == "inbox" ? "Entrada" : box == "vip" ? "VIPs" : box == "flagged" ? "Sinalizados" : box == "sent" ? "Enviados" : box == "archive" ? "Arquivo" : box == "trash" ? "Lixeira" : box)
   derive toastKeys = [toastSeq].filter(s => toast != "")
 
   task hideToast when toast != "" key=toastSeq
     after(4500, dismissToast)
-  task delivered when sending > 0 and current(delivery) key=sending
-    after(1, settleSend)
   task mailFailed when mail.error != "" key=mail.error
     after(1, sayMailError)
   // A read account opens on its newest message.
   task openNewest when mail.live and open.length == 0 and navIds.length > 0 key=navIds.length
     after(1, pickNewest)
+  // New mail, and what another client changed.
+  task poll when mail.live
+    every(120000, poll)
 
   action pick(id: string)
     selected = id
     if not seen.includes(id)
       seen = seen.concat([id])
+      if mail.live and inbox.filter(m => m.id == id and m.unread).length > 0
+        send marked = act("read", id)
   action pickBox(b: string)
     box = b
+    limit = 50
+  action loadMore
+    limit = limit + 50
+  action poll
+    refresh mail
   action pickCategory(c: string)
     category = c
   action toggleGroup(id: string)
     expanded = (expanded.includes(id) ? expanded.filter(x => x != id) : expanded.concat([id]))
   action markAllRead
-    seen = seen.concat(unreadLive.map(m => m.id))
+    let ids = unreadLive.map(m => m.id)
+    seen = seen.concat(ids)
+    if mail.live and ids.length > 0
+      send marked = act("read", ids.join(","))
   action step(by: number)
     let i = navIds.indexOf(selected)
     let n = (i < 0 ? 0 : min(max(i + by, 0), navIds.length - 1))
@@ -119,14 +143,23 @@ component PMail
       pick(id)
       scrollIntoView(`row-${id}`, block="nearest")
 
+  // A new toast ends the last one's undo, so its move goes to the server.
   action say(text: string, icon: string, id: string, kind: string)
+    commit()
     toast = text
     toastIcon = icon
     undoId = id
     undoKind = kind
     toastSeq = toastSeq + 1
   action dismissToast
+    commit()
     toast = ""
+  // Sends the move the toast could still undo.
+  action commit
+    if mail.live and undoId != "" and (undoKind == "archive" or undoKind == "trash" or undoKind == "inbox")
+      send moved = act(undoKind, undoId)
+    undoId = ""
+    undoKind = ""
   // Takes the open message out of the list and opens its neighbour below, else above.
   action leave(kind: string)
     let id = selected
@@ -136,13 +169,18 @@ component PMail
     if kind == "archive"
       archived = archived.concat([id])
       say("Mensagem arquivada", "archive", id, kind)
-    else
+    else if kind == "trash"
       deleted = deleted.concat([id])
       say("Mensagem na lixeira", "trash", id, kind)
+    else
+      archived = archived.concat([id])
+      say("De volta à Entrada", "inbox", id, kind)
     selected = (below != "" ? below : above)
   action archiveSelected
     if selected != ""
-      if box == "archive"
+      if mail.live and (box == "archive" or box == "trash")
+        leave("inbox")
+      else if box == "archive"
         archived = archived.filter(x => x != selected)
         say("De volta à Entrada", "inbox", "", "")
       else if box == "trash"
@@ -154,16 +192,33 @@ component PMail
     if selected != "" and box != "trash"
       leave("trash")
   action undo
-    if undoKind == "archive"
+    if undoKind == "archive" or undoKind == "inbox"
       archived = archived.filter(x => x != undoId)
     else if undoKind == "trash"
       deleted = deleted.filter(x => x != undoId)
     if undoId != ""
       selected = undoId
+    undoId = ""
+    undoKind = ""
     toast = ""
   action toggleFlag
     if selected != ""
-      flips = (flips.includes(selected) ? flips.filter(x => x != selected) : flips.concat([selected]))
+      let id = selected
+      let was = selectedFlagged
+      if was
+        flagOn = flagOn.filter(x => x != id)
+        flagOff = flagOff.concat([id])
+      else
+        flagOff = flagOff.filter(x => x != id)
+        flagOn = flagOn.concat([id])
+      if mail.live
+        send marked = act((was ? "unflag" : "flag"), id)
+  // Shown without say(): a move's answer may not send the next move, and an undo still open stays open.
+  action settleAct(reply: string)
+    if reply != ""
+      toast = `O servidor não registrou a mudança: ${reply}`
+      toastIcon = "send"
+      toastSeq = toastSeq + 1
 
   action search(v: string)
     query = v
@@ -205,6 +260,8 @@ component PMail
     draftTo = ""
     draftSubject = ""
     draftBody = ""
+    replyMode = ""
+    replyRef = ""
     draft = draft + 1
     composing = true
     focus("compose-to")
@@ -214,6 +271,8 @@ component PMail
         draftTo = m.fromAddress
         draftSubject = `Re: ${m.subject}`
         draftBody = text
+        replyMode = "reply"
+        replyRef = m.id
         draft = draft + 1
         composing = true
         focus("compose-typing")
@@ -221,13 +280,19 @@ component PMail
         compose()
   action reply
     replyWith("")
+  action replyAll
+    replyWith("")
+    replyMode = "replyAll"
   action forward
     match first(open)
       case some(m)
         draftTo = ""
         draftSubject = `Enc: ${m.subject}`
         draft = draft + 1
-        draftBody = `\n\n---------- Mensagem encaminhada ----------\nDe: ${m.fromName} <${m.fromAddress}>\nAssunto: ${m.subject}\n\n${m.body}`
+        replyMode = "forward"
+        replyRef = m.id
+        // The server puts the original, with its attachments, below what the person writes.
+        draftBody = (mail.live ? "" : `\n\n---------- Mensagem encaminhada ----------\nDe: ${m.fromName} <${m.fromAddress}>\nAssunto: ${m.subject}\n\n${m.body}`)
         composing = true
         focus("compose-to")
       case none
@@ -242,30 +307,25 @@ component PMail
     else if not mail.live
       composing = false
       say("Mensagem enviada", "send", "", "")
-    else if sending > 0
+    else if pending(delivery)
       say("Ainda enviando a mensagem…", "send", "", "")
     else
       // The sheet stays open until the server answers, so a refused message keeps everything typed.
-      sendTo = draftTo
-      sendSubject = draftSubject
-      sendHtml = editor.html
-      let next = sends + 1
-      sends = next
-      sending = next
+      send delivery = deliver(draftTo, draftSubject, editor.html, replyMode, replyRef)
       say("Enviando…", "send", "", "")
-  action settleSend
-    if delivery == ""
+  action settleSend(reply: string)
+    if reply == ""
       composing = false
       say("Mensagem enviada", "send", "", "")
     else
-      say(`Não foi enviada: ${delivery}`, "send", "", "")
-    sending = 0
+      say(`Não foi enviada: ${reply}`, "send", "", "")
   action sayMailError
     say(`Não consegui ler a conta: ${mail.error}`, "send", "", "")
+  // Opened for the person, not by them: it stays unread.
   action pickNewest
     match navIds.at(0)
       case some(id)
-        pick(id)
+        selected = id
       case none
         selected = selected
   action closeCompose
@@ -314,13 +374,17 @@ component PMail
         text "Favoritos" font-size=11 font-weight=600 color="#7c8798" padding="10px 10px 6px"
         SideButton(box="inbox", label="Entrada unificada", icon="inbox", ink="#2f6bff", dot="", count=unreadLive.length, active=(box == "inbox"), pick=pickBox)
         SideButton(box="vip", label="VIPs", icon="star", ink="#e3a21a", dot="", count=live.filter(m => m.vip).length, active=(box == "vip"), pick=pickBox)
-        SideButton(box="flagged", label="Sinalizados", icon="flag", ink="#f97316", dot="", count=live.filter(m => isFlagged(m, flips)).length, active=(box == "flagged"), pick=pickBox)
-        SideButton(box="archive", label="Arquivo", icon="archive", ink="#64748b", dot="", count=archived.length, active=(box == "archive"), pick=pickBox)
-        SideButton(box="trash", label="Lixeira", icon="trash", ink="#64748b", dot="", count=deleted.length, active=(box == "trash"), pick=pickBox)
+        SideButton(box="flagged", label="Sinalizados", icon="flag", ink="#f97316", dot="", count=live.filter(m => isFlagged(m, flagOn, flagOff)).length, active=(box == "flagged"), pick=pickBox)
+        if mail.live
+          SideButton(box="sent", label="Enviados", icon="send", ink="#64748b", dot="", count=0, active=(box == "sent"), pick=pickBox)
+        SideButton(box="archive", label="Arquivo", icon="archive", ink="#64748b", dot="", count=(mail.live ? 0 : archived.length), active=(box == "archive"), pick=pickBox)
+        SideButton(box="trash", label="Lixeira", icon="trash", ink="#64748b", dot="", count=(mail.live ? 0 : deleted.length), active=(box == "trash"), pick=pickBox)
         text "Contas" font-size=11 font-weight=600 color="#7c8798" padding="14px 10px 6px"
-        SideButton(box="Pessoal", label="Pessoal", icon="", ink="", dot="#ea4335", count=unreadLive.filter(m => m.account == "Pessoal").length, active=(box == "Pessoal"), pick=pickBox)
+        if not mail.live
+          SideButton(box="Pessoal", label="Pessoal", icon="", ink="", dot="#ea4335", count=unreadLive.filter(m => m.account == "Pessoal").length, active=(box == "Pessoal"), pick=pickBox)
         SideButton(box="Trabalho", label="Trabalho", icon="", ink="", dot="#2f6bff", count=unreadLive.filter(m => m.account == "Trabalho").length, active=(box == "Trabalho"), pick=pickBox)
-        SideButton(box="Projetos", label="Projetos", icon="", ink="", dot="#14b8a6", count=unreadLive.filter(m => m.account == "Projetos").length, active=(box == "Projetos"), pick=pickBox)
+        if not mail.live
+          SideButton(box="Projetos", label="Projetos", icon="", ink="", dot="#14b8a6", count=unreadLive.filter(m => m.account == "Projetos").length, active=(box == "Projetos"), pick=pickBox)
 
       // List: category pills, the Priority block, then Today and Yesterday.
       column width=420 flex-shrink=0 min-height=0 border-right-width=1 border-right-style="solid" border-right-color="rgba(20,40,80,0.06)"
@@ -358,7 +422,7 @@ component PMail
               Icon(name="megaphone", ink=(category == "updates" ? "#ffffff" : "#46536a"), size=15)
               if category == "updates"
                 text "Novidades" animation=(still ? "none" : "fadeIn 220ms ease both")
-        if pending(mail)
+        if loading
           column testId="loading" flex=1 min-height=0 align-items="center" justify-content="center" gap=6 padding=24
             text "Buscando mensagens…" font-size=13 color="#7c8798"
         else if shown.length == 0 and not pending(sample)
@@ -383,23 +447,27 @@ component PMail
                   text "Prioridade" font-size=12 font-weight=600 color="#1d4ed8"
                   text priority.length.toString() class=Mono font-size=12 color="#1d4ed8"
                 for m, i in priority key=m.id
-                  MessageRow(m=m, active=(m.id == selected), unread=isUnread(m, seen), flagged=isFlagged(m, flips), delay=(i * 40), still=still, pick=pick)
+                  MessageRow(m=m, active=(m.id == selected), unread=isUnread(m, seen), flagged=isFlagged(m, flagOn, flagOff), delay=(i * 40), still=still, pick=pick)
             if today.length > 0 or firstGroups.length > 0 or laterGroups.length > 0
               text "Hoje" font-size=12 font-weight=600 color="#6f7b8f" padding="12px 8px 6px"
             for g, i in firstGroups key=g.id
-              GroupRow(g=g, items=bundled.filter(m => m.group == g.id), open=expanded.includes(g.id), selected=selected, seen=seen, flips=flips, delay=((i + 3) * 40), still=still, toggle=toggleGroup, pick=pick)
+              GroupRow(g=g, items=bundled.filter(m => m.group == g.id), open=expanded.includes(g.id), selected=selected, seen=seen, flagOn=flagOn, flagOff=flagOff, delay=((i + 3) * 40), still=still, toggle=toggleGroup, pick=pick)
             for m, i in today key=m.id
-              MessageRow(m=m, active=(m.id == selected), unread=isUnread(m, seen), flagged=isFlagged(m, flips), delay=((i + 4) * 40), still=still, pick=pick)
+              MessageRow(m=m, active=(m.id == selected), unread=isUnread(m, seen), flagged=isFlagged(m, flagOn, flagOff), delay=((i + 4) * 40), still=still, pick=pick)
             for g, i in laterGroups key=g.id
-              GroupRow(g=g, items=bundled.filter(m => m.group == g.id), open=expanded.includes(g.id), selected=selected, seen=seen, flips=flips, delay=((i + 7) * 40), still=still, toggle=toggleGroup, pick=pick)
+              GroupRow(g=g, items=bundled.filter(m => m.group == g.id), open=expanded.includes(g.id), selected=selected, seen=seen, flagOn=flagOn, flagOff=flagOff, delay=((i + 7) * 40), still=still, toggle=toggleGroup, pick=pick)
             if yesterday.length > 0
               text "Ontem" font-size=12 font-weight=600 color="#6f7b8f" padding="12px 8px 6px"
             for m, i in yesterday key=m.id
-              MessageRow(m=m, active=(m.id == selected), unread=isUnread(m, seen), flagged=isFlagged(m, flips), delay=((i + 8) * 40), still=still, pick=pick)
+              MessageRow(m=m, active=(m.id == selected), unread=isUnread(m, seen), flagged=isFlagged(m, flagOn, flagOff), delay=((i + 8) * 40), still=still, pick=pick)
             if earlier.length > 0
               text "Anteriores" font-size=12 font-weight=600 color="#6f7b8f" padding="12px 8px 6px"
             for m, i in earlier key=m.id
-              MessageRow(m=m, active=(m.id == selected), unread=isUnread(m, seen), flagged=isFlagged(m, flips), delay=((min(i, 6) + 9) * 40), still=still, pick=pick)
+              MessageRow(m=m, active=(m.id == selected), unread=isUnread(m, seen), flagged=isFlagged(m, flagOn, flagOff), delay=((min(i, 6) + 9) * 40), still=still, pick=pick)
+            if shownFolder and mail.more and not searching
+              button appearance="none" press=loadMore disabled=pending(mail) testId="load-more" margin="14px 0 4px" padding="9px 14px"
+                border-radius=12 background-color="rgba(47,107,255,0.08)" align-self="center"
+                text (pending(mail) ? "Carregando…" : "Carregar mais") font-size=13 font-weight=500 color="#2f6bff"
 
       // Reading pane: the message scrolls under the action capsules.
       column flex=1 min-width=0 position="relative" background-color="#ffffff"
@@ -423,7 +491,7 @@ component PMail
                   text `Para: você · ${m.account}` font-size=12 color="#7c8798"
                 column align-items="flex-end" gap=6
                   text m.date class=Mono font-size=12 color="#7c8798"
-                  if isFlagged(m, flips)
+                  if isFlagged(m, flagOn, flagOff)
                     row gap=5 align-items="center" padding="2px 8px" border-radius=999 background-color="#fff1e6" testId="detail-flag"
                       animation=(still ? "none" : "pop 360ms cubic-bezier(0.34, 1.56, 0.64, 1) both")
                       Icon(name="flagfill", ink="#f97316", size=11)
@@ -436,7 +504,7 @@ component PMail
                   view width=1 height=16 background-color="rgba(20,40,80,0.12)"
                   button appearance="none" class=CapsuleButton press=reply aria-label="Responder"
                     Icon(name="reply", ink="#334155", size=14)
-                  button appearance="none" class=CapsuleButton press=reply aria-label="Responder a todos"
+                  button appearance="none" class=CapsuleButton press=replyAll aria-label="Responder a todos"
                     Icon(name="replyall", ink="#334155", size=14)
                   button appearance="none" class=CapsuleButton press=forward aria-label="Encaminhar"
                     Icon(name="forward", ink="#334155", size=14)
@@ -471,7 +539,7 @@ component PMail
           row class=Capsule
             button appearance="none" class=CapsuleButton press=reply aria-label="Responder" testId="act-reply"
               Icon(name="reply", ink="#334155", size=16)
-            button appearance="none" class=CapsuleButton press=reply aria-label="Responder a todos"
+            button appearance="none" class=CapsuleButton press=replyAll aria-label="Responder a todos"
               Icon(name="replyall", ink="#334155", size=16)
             button appearance="none" class=CapsuleButton press=forward aria-label="Encaminhar" testId="act-forward"
               Icon(name="forward", ink="#334155", size=16)
