@@ -6,6 +6,7 @@ use std::sync::Arc;
 use gpui_kit::component::Theme;
 use gpui_kit::{AppContext as _, Bounds, Focusable as _, WindowBounds, WindowOptions, px, size};
 use pmail_app::accounts::Profile;
+use pmail_app::instance::{self, Claim};
 use pmail_app::source::{Mailbox, Sample};
 use pmail_app::{MailWindow, Setup, bind_keys, icons, look};
 
@@ -13,6 +14,21 @@ fn main() {
     let today = chrono::Local::now().date_naive();
     // The profile in its folder; one that does not open runs on an empty one in memory, and says why.
     let sample = std::env::args().any(|arg| arg == "--sample");
+    // One PMail per profile: a second launch brings the first one's window forward and ends here, before it starts
+    // syncing the same store.
+    let primary = if sample {
+        None
+    } else {
+        match pmail_store::profile().map(|folder| instance::claim(&folder)) {
+            Some(Ok(Claim::Handed)) => return,
+            Some(Ok(Claim::First(primary))) => Some(primary),
+            Some(Err(error)) => {
+                eprintln!("pmail: o perfil não ficou reservado para este processo ({error})");
+                None
+            }
+            None => None,
+        }
+    };
     let profile = if sample {
         None
     } else {
@@ -76,9 +92,24 @@ fn main() {
         });
         // No logger is installed: a window that failed to open says so on stderr and ends the app.
         cx.spawn(async move |cx| {
-            if let Err(error) = opening.await {
-                eprintln!("pmail: the window did not open: {error}");
-                cx.update(|cx| cx.quit());
+            let window = match opening.await {
+                Ok((window, _)) => window,
+                Err(error) => {
+                    eprintln!("pmail: the window did not open: {error}");
+                    cx.update(|cx| cx.quit());
+                    return;
+                }
+            };
+            let Some(primary) = primary else {
+                return;
+            };
+            let (asked, asks) = async_channel::unbounded();
+            // Serves for as long as the app runs.
+            drop(primary.serve(move || {
+                let _ = asked.send_blocking(());
+            }));
+            while asks.recv().await.is_ok() {
+                let _ = cx.update_window(window, |_, window, _| window.activate_window());
             }
         })
         .detach();

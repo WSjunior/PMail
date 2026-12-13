@@ -1,7 +1,7 @@
 //! Opening PMail from the tray, its notifications and a left click.
 //!
-//! PMail does not yet serve `org.freedesktop.Application` (single instance, activatable): a second launch would open
-//! a second window. So opening tries, in order: `Activate` on the app's bus name when some process owns it (once
+//! PMail runs once per profile (a second launch brings the first one's window forward and ends), but does not serve
+//! `org.freedesktop.Application`. So opening tries, in order: `Activate` on the app's bus name when some process owns it (once
 //! PMail serves it); on Hyprland, focusing the window whose class is the app id (which also brings its workspace up);
 //! and else launching the installed desktop entry with `gtk-launch`, reaping the launcher so no zombie stays.
 

@@ -27,6 +27,11 @@ serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true
 gpui-kit = "0.13.0"
+# One PMail per profile: a later launch asks the running one, over a local socket (a named pipe on Windows), to
+# bring its window forward.
+interprocess = "2.4.11"
+# Hands the socket thread's requests to the window's thread.
+async-channel = "2.5.0"
 # A message's HTML body, laid out with its CSS and painted on the CPU: wry embeds a child webview only under X11 on
 # Linux, and the app runs on Wayland.
 blitz-dom = "0.3.0-beta.7"

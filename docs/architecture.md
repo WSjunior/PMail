@@ -31,15 +31,23 @@ Everything PMail keeps lives in one folder, the profile (Thunderbird's profile f
 - else `pmail` under the user's data folder: `$XDG_DATA_HOME/pmail`, or `~/.local/share/pmail` (Linux);
   `%APPDATA%\pmail` (Windows).
 
-It holds two files:
+It holds three files:
 
 | File | What | Thunderbird's |
 | --- | --- | --- |
 | `pmail.db` | The SQLite database, in WAL mode (with its `-wal` and `-shm` beside it). | `prefs.js`, the `.msf` summaries, the offline mbox files, `logins.json`, `abook.sqlite`, `history.sqlite`, gloda |
 | `key.bin` | 32 random bytes, mode 600: the key the logins are sealed with. | `key4.db` |
+| `pmail.lock` | Empty; the running PMail holds a lock on it (`app/src/instance.rs`). | `parent.lock` |
 
 Nothing else is written: no `.env`, no JSON settings file, no keyring entry. Copying the folder moves the whole
 profile; losing `key.bin` loses the passwords (the accounts ask for them again), not the mail.
+
+One PMail runs per profile, as Thunderbird's profile lock: the first launch locks `pmail.lock` and listens on a local
+socket named after the profile folder (an abstract Unix socket on Linux, a named pipe on Windows, `pmail.sock` in the
+profile elsewhere). A later launch finds the lock taken, connects to the socket, which brings the first one's window
+forward, and ends before opening the store. Two processes would otherwise run two sync engines over one database,
+and an account's turn (below) only orders the threads of one process. The lock goes with the process, so a crash
+leaves nothing to clean up.
 
 ## The database
 
@@ -115,7 +123,8 @@ Settings that belong to no account, as `key → value`. `app.settings` holds the
 ## Getting mail: the sync engine
 
 `app/src/engine.rs`, as Thunderbird's biff, folder updates and autosync. Each account has its own background
-thread; the window only reads the database.
+thread; the window only reads the database. A panic in a cycle (a bug, a message nothing expected) becomes that
+cycle's error in the account's status, and the worker carries on with the next one.
 
 One cycle:
 

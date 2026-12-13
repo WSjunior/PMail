@@ -19,6 +19,7 @@ pub mod exchange;
 pub mod icons;
 pub mod imap;
 pub mod inbox;
+pub mod instance;
 pub mod look;
 pub mod prefs;
 pub mod remote;
