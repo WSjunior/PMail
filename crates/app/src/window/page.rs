@@ -5,13 +5,15 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use gpui_kit::{
-    App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, FontStyle, FontWeight, Hitbox, HitboxBehavior, Hsla,
-    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point, SharedString,
-    Styled as _, TextAlign, TextRun, WeakEntity, Window, canvas, point, px, rgb, size,
+    Bounds, ClipboardItem, ContentMask, Context, Corners, CursorStyle, FontStyle, FontWeight, Hitbox, HitboxBehavior,
+    Hsla, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point,
+    RenderImage, ShapedLine, SharedString, Styled as _, TextRun, WeakEntity, Window, canvas, point, px, rgb, rgba,
+    size,
 };
+use smallvec::smallvec;
 
 use super::MailWindow;
-use crate::body::{Item, Page, Rect, Rgba, Shape};
+use crate::body::{Item, Page, Rect, Rgba, Shape, Text};
 
 /// The selection's color: the system's light blue, as browsers paint it.
 const HIGHLIGHT: u32 = 0xb4d5fe;
@@ -105,15 +107,20 @@ impl MailWindow {
 }
 
 /// The body as one element as tall as its page.
-pub(super) fn view(page: Arc<Page>, selection: Option<Selection>, cx: &mut Context<MailWindow>) -> impl IntoElement {
+pub(super) fn view(
+    page: Arc<Page>,
+    images: Arc<Vec<Arc<RenderImage>>>,
+    selection: Option<Selection>,
+    cx: &mut Context<MailWindow>,
+) -> impl IntoElement {
     let height = page.height;
     let window_view = cx.weak_entity();
     let lit = selection.map(Selection::range).filter(|range| !range.is_empty());
     canvas(
         |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
-        move |bounds, hitbox, window, cx| {
+        move |bounds, hitbox, window, _| {
             window.set_cursor_style(CursorStyle::IBeam, &hitbox);
-            draw(&page, bounds.origin, lit.as_ref(), window, cx);
+            draw(&page, &images, bounds.origin, lit.as_ref(), window);
             listen(&page, bounds.origin, &hitbox, &window_view, window);
         },
     )
@@ -164,7 +171,13 @@ fn listen(
 }
 
 /// Paints what of `page` shows in the window, in the page's order, the selection behind its words.
-fn draw(page: &Page, origin: Point<Pixels>, lit: Option<&Range<usize>>, window: &mut Window, cx: &mut App) {
+fn draw(
+    page: &Page,
+    images: &[Arc<RenderImage>],
+    origin: Point<Pixels>,
+    lit: Option<&Range<usize>>,
+    window: &mut Window,
+) {
     let shown = window.content_mask().bounds;
     let place = |r: &Rect| Bounds::new(origin + point(px(r.x), px(r.y)), size(px(r.width), px(r.height)));
     for item in &page.items {
@@ -206,47 +219,136 @@ fn draw(page: &Page, origin: Point<Pixels>, lit: Option<&Range<usize>>, window: 
                     }
                 });
             }
+            Item::Picture { index, place: at, clip } => {
+                let (Some(image), image_bounds) = (images.get(*index), place(at)) else {
+                    continue;
+                };
+                let bounds = clip.as_ref().map_or(image_bounds, place);
+                if bounds.intersects(&shown) {
+                    let _ = window.paint_image(bounds, image_bounds, Corners::default(), image.clone(), 0, false);
+                }
+            }
+            Item::Echo(e) => {
+                let Some((echo, text)) = page.echoes.get(*e).and_then(|e| Some((e, page.texts.get(e.text)?))) else {
+                    continue;
+                };
+                let mut moved = text.clone();
+                moved.x += echo.dx;
+                moved.baseline += echo.dy;
+                moved.top += echo.dy;
+                moved.bottom += echo.dy;
+                for edge in &mut moved.edges {
+                    edge.1 += echo.dx;
+                }
+                moved.color = echo.color;
+                moved.clip = echo.clip;
+                words(page, &moved, None, origin, window);
+            }
             Item::Text(i) => {
                 let Some(text) = page.texts.get(*i) else { continue };
-                let line = Bounds::new(
-                    origin + point(px(text.x), px(text.top)),
-                    size(shown.size.width + px(text.x.abs()), px(text.bottom - text.top)),
-                );
-                if line.bottom() < shown.top() || line.top() > shown.bottom() {
-                    continue;
-                }
-                clipped(text.clip.as_ref().map(place), window, |window| {
-                    if let Some(r) = lit.and_then(|range| page.highlight(text, range.clone())) {
-                        window.paint_quad(gpui_kit::fill(place(&r), rgb(HIGHLIGHT)));
-                    }
-                    let words = page.drawn(text);
-                    let mut font = gpui_kit::font(SharedString::from(text.family.clone()));
-                    font.weight = FontWeight(text.weight);
-                    font.style = if text.italic {
-                        FontStyle::Italic
-                    } else {
-                        FontStyle::Normal
-                    };
-                    let run = TextRun {
-                        len: words.len(),
-                        font,
-                        color: hsla(text.color),
-                        background_color: None,
-                        underline: None,
-                        strikethrough: None,
-                    };
-                    let shaped = window.text_system().shape_line(
-                        SharedString::from(words.into_owned()),
-                        px(text.size),
-                        &[run],
-                        None,
-                    );
-                    let top = origin + point(px(text.x), px(text.baseline) - shaped.ascent);
-                    let _ = shaped.paint(top, shaped.ascent + shaped.descent, TextAlign::Left, None, window, cx);
-                });
+                words(page, text, lit, origin, window);
             }
         }
     }
+    // Words painted into a picture (inside a filtered layer) are lit over it.
+    if let Some(range) = lit {
+        for text in page.texts.iter().filter(|t| !t.painted) {
+            if let Some(bounds) = page.highlight(text, range.clone()).map(|r| place(&r))
+                && bounds.intersects(&shown)
+            {
+                window.paint_quad(gpui_kit::fill(bounds, rgba(HIGHLIGHT << 8 | 0x80)));
+            }
+        }
+    }
+}
+
+/// Paints `text`'s words, over the highlight of the part of `lit` it holds.
+fn words(page: &Page, text: &Text, lit: Option<&Range<usize>>, origin: Point<Pixels>, window: &mut Window) {
+    let shown = window.content_mask().bounds;
+    let place = |r: &Rect| Bounds::new(origin + point(px(r.x), px(r.y)), size(px(r.width), px(r.height)));
+    let line = Bounds::new(
+        origin + point(px(text.x), px(text.top)),
+        size(shown.size.width + px(text.x.abs()), px(text.bottom - text.top)),
+    );
+    if line.bottom() < shown.top() || line.top() > shown.bottom() {
+        return;
+    }
+    clipped(text.clip.as_ref().map(place), window, |window| {
+        if let Some(r) = lit.and_then(|range| page.highlight(text, range.clone())) {
+            window.paint_quad(gpui_kit::fill(place(&r), rgb(HIGHLIGHT)));
+        }
+        let words = page.drawn(text);
+        let mut font = gpui_kit::font(SharedString::from(text.family.clone()));
+        font.weight = FontWeight(text.weight);
+        font.style = if text.italic {
+            FontStyle::Italic
+        } else {
+            FontStyle::Normal
+        };
+        let color = hsla(text.color);
+        let run = TextRun {
+            len: words.len(),
+            font,
+            color,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let shaped =
+            window
+                .text_system()
+                .shape_line(SharedString::from(words.into_owned()), px(text.size), &[run], None);
+        glyphs(text, &shaped, origin, color, window);
+    });
+}
+
+/// Paints the glyphs GPUI shaped for `text` where the body's layout put each cluster, so letter and word spacing,
+/// justified lines and the layout's own kerning show as laid out, and the selection lines up with the letters.
+fn glyphs(text: &Text, shaped: &ShapedLine, origin: Point<Pixels>, color: Hsla, window: &mut Window) {
+    let clusters = text.clusters();
+    // The cluster holding each byte of the run's words.
+    let mut owner = vec![None; text.range.len()];
+    for (c, (range, _)) in clusters.iter().enumerate() {
+        if let Some(bytes) = owner.get_mut(range.clone()) {
+            bytes.fill(Some(c));
+        }
+    }
+    let cluster_of = |index: usize| owner.get(index).copied().flatten();
+    // Where GPUI starts each cluster, to keep each glyph's place inside its cluster.
+    let mut shaped_left = vec![f32::MAX; clusters.len()];
+    for run in &shaped.runs {
+        for glyph in &run.glyphs {
+            if let Some(c) = cluster_of(glyph.index) {
+                shaped_left[c] = shaped_left[c].min(f32::from(glyph.position.x));
+            }
+        }
+    }
+    let size = px(text.size);
+    for run in &shaped.runs {
+        for glyph in &run.glyphs {
+            let x = match cluster_of(glyph.index) {
+                Some(c) => clusters[c].1 + f32::from(glyph.position.x) - shaped_left[c],
+                None => text.x + f32::from(glyph.position.x),
+            };
+            let at = origin + point(px(x), px(text.baseline) + glyph.position.y);
+            let _ = if glyph.is_emoji {
+                window.paint_emoji(at, run.font_id, glyph.id, size)
+            } else {
+                window.paint_glyph(at, run.font_id, glyph.id, size, color)
+            };
+        }
+    }
+}
+
+/// The page's pictures, taken out of it, as images the window draws.
+pub(super) fn images(page: &mut Page) -> Vec<Arc<RenderImage>> {
+    std::mem::take(&mut page.pictures)
+        .into_iter()
+        .filter_map(|picture| {
+            let frame = image::RgbaImage::from_raw(picture.width, picture.height, picture.bgra)?;
+            Some(Arc::new(RenderImage::new(smallvec![image::Frame::new(frame)])))
+        })
+        .collect()
 }
 
 /// Runs `paint` inside `clip` when there is one.
@@ -273,15 +375,22 @@ fn reach(lines: &[Vec<(f32, f32)>], width: f32, origin: Point<Pixels>) -> Bounds
     )
 }
 
-fn trace(path: &mut PathBuilder, lines: &[Vec<(f32, f32)>], origin: Point<Pixels>, close: bool) {
+/// Traces `lines` into `path`: a filled one is always closed, a stroked one when it ends where it starts.
+fn trace(path: &mut PathBuilder, lines: &[Vec<(f32, f32)>], origin: Point<Pixels>, fill: bool) {
     for line in lines {
-        let mut points = line.iter().map(|&(x, y)| origin + point(px(x), px(y)));
+        let closed = fill || (line.len() > 2 && line.first() == line.last());
+        let open = if closed && !fill {
+            &line[..line.len() - 1]
+        } else {
+            &line[..]
+        };
+        let mut points = open.iter().map(|&(x, y)| origin + point(px(x), px(y)));
         let Some(first) = points.next() else { continue };
         path.move_to(first);
         for p in points {
             path.line_to(p);
         }
-        if close {
+        if closed {
             path.close();
         }
     }

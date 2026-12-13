@@ -37,7 +37,15 @@ if(/^(https?|mailto|tel):/i.test(a.href))parent.postMessage('open:'+a.href,'*');
 static CLEANER: LazyLock<ammonia::Builder<'static>> = LazyLock::new(|| {
     let mut cleaner = ammonia::Builder::default();
     cleaner
-        .add_tags(["style", "font", "center", "big", "small", "u", "s", "strike"])
+        .add_tags([
+            "style", "font", "center", "big", "small", "u", "s", "strike", "picture", "source", "video",
+        ])
+        // What picks a picture's file (`srcset`, a `<picture>`'s sources), a video's still and an image map: the
+        // reading pane shows each as a browser does.
+        .add_tag_attributes("img", ["srcset", "usemap"])
+        .add_tag_attributes("source", ["srcset", "media", "type"])
+        .add_tag_attributes("video", ["poster"])
+        .add_tag_attributes("map", ["name"])
         .rm_clean_content_tags(["style"])
         // The title would read as the first line of the message.
         .add_clean_content_tags(["title"])

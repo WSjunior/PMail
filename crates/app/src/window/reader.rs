@@ -218,7 +218,12 @@ impl MailWindow {
                 .relative()
                 .w_full()
                 .h(px(body.page.height))
-                .child(super::page::view(body.page.clone(), self.selection, cx))
+                .child(super::page::view(
+                    body.page.clone(),
+                    body.images.clone(),
+                    self.selection,
+                    cx,
+                ))
                 .children(body.page.links.iter().enumerate().map(|(i, link)| {
                     let href = link.href.clone();
                     div()

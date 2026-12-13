@@ -67,3 +67,20 @@ fn escaped_text_carries_no_markup_and_no_control_characters() {
         "a &amp; &lt;b&gt; &quot;c&quot;\td"
     );
 }
+
+#[test]
+fn the_page_keeps_what_chooses_and_maps_a_picture() {
+    let page = html::page(
+        r##"<picture><source srcset="https://example.com/b.png 2x" media="(min-width:1px)" type="image/png"><img srcset="https://example.com/a.png 1x" usemap="#m"></picture><map name="m"><area shape="rect" coords="0,0,9,9" href="https://example.com/x"></map><video poster="https://example.com/p.png" width="20"></video>"##,
+        &[],
+    );
+    for kept in [
+        r#"<source srcset="https://example.com/b.png 2x" media="(min-width:1px)" type="image/png">"#,
+        r#"srcset="https://example.com/a.png 1x""#,
+        r##"usemap="#m""##,
+        r#"<map name="m">"#,
+        r#"poster="https://example.com/p.png""#,
+    ] {
+        assert!(page.contains(kept), "{kept} not in {page}");
+    }
+}

@@ -13,12 +13,12 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use anyrender::Paint;
 use anyrender::recording::{GlyphRunCommand, RenderCommand, Scene};
 use blitz_dom::node::{ListItemLayoutPosition, Marker, TextBrush};
-use blitz_dom::{BaseDocument, DocumentConfig, FontContext, local_name};
+use blitz_dom::{BaseDocument, DocumentConfig, FontContext, UserAgentStylesheet, local_name};
 use blitz_html::HtmlDocument;
 use blitz_traits::shell::{ColorScheme, Viewport};
 use kurbo::{Affine, BezPath, PathEl, Shape as _};
@@ -26,6 +26,13 @@ use parley::fontique::Blob;
 use parley::{Cluster, Layout, PositionedLayoutItem};
 
 use crate::look;
+
+mod markup;
+mod raster;
+mod web;
+
+use web::Watch;
+pub use web::Web;
 
 /// How far a wide body shrinks to fit the pane: below this its text is too small to read, so what is still wider is
 /// cut at the pane's edge.
@@ -44,6 +51,32 @@ pub struct Page {
     pub links: Vec<Link>,
     /// Every run's words, a line break between lines: what a selection copies from.
     pub text: String,
+    /// The shadows [`Item::Echo`] points to.
+    pub echoes: Vec<Echo>,
+    /// The pictures [`Item::Picture`] points to.
+    pub pictures: Vec<Picture>,
+    /// The addresses of what it loads that were still being fetched: laying it out again once [`Web::settle`] on
+    /// them shows them.
+    pub waiting: Vec<String>,
+}
+
+/// A text's words drawn again, moved and in another color: its `text-shadow`. Only the text itself is selected.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Echo {
+    /// The text in [`Page::texts`].
+    pub text: usize,
+    pub dx: f32,
+    pub dy: f32,
+    pub color: Rgba,
+    pub clip: Option<Rect>,
+}
+
+/// A picture to draw, as straight-alpha BGRA rows.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Picture {
+    pub width: u32,
+    pub height: u32,
+    pub bgra: Vec<u8>,
 }
 
 /// One thing to paint.
@@ -61,6 +94,14 @@ pub enum Item {
         clip: Option<Rect>,
     },
     Text(usize),
+    /// A shadow of a text: [`Page::echoes`] says which and where.
+    Echo(usize),
+    /// Picture `index`, stretched over `place`, of which only `clip` shows.
+    Picture {
+        index: usize,
+        place: Rect,
+        clip: Option<Rect>,
+    },
 }
 
 /// A filled area: a rectangle (most of a mail's boxes), else polygons (rounded corners, slanted borders).
@@ -115,6 +156,33 @@ pub struct Text {
     pub edges: Vec<(usize, f32)>,
     /// The paragraph it belongs to: runs of one paragraph share it.
     pub block: u64,
+    /// Whether the window draws it: a run inside a filtered layer is painted into that layer's picture, and kept
+    /// here only to be selected.
+    pub painted: bool,
+}
+
+impl Text {
+    /// Its clusters: the bytes of the run's words each holds, from the run's start, and where it starts on the
+    /// left.
+    #[must_use]
+    pub fn clusters(&self) -> Vec<(Range<usize>, f32)> {
+        self.edges
+            .windows(2)
+            .map(|w| {
+                let (from, to) = (w[0].0.min(w[1].0), w[0].0.max(w[1].0));
+                (from - self.range.start..to - self.range.start, w[0].1.min(w[1].1))
+            })
+            .collect()
+    }
+
+    /// Where the cluster holding byte `offset` of the run's words starts, on its left.
+    #[must_use]
+    pub fn cluster_left(&self, offset: usize) -> Option<f32> {
+        self.clusters()
+            .into_iter()
+            .find(|(range, _)| range.contains(&offset))
+            .map(|(_, left)| left)
+    }
 }
 
 /// Where a link sits in a laid-out body, in logical pixels from its top left, and where it goes.
@@ -133,15 +201,22 @@ pub struct Link {
 /// (a newsletter's fixed 700px table) is laid out at its own width and shrunk to fit, as Apple Mail and Thunderbird
 /// show it, instead of losing its right edge. Rules a mail keeps for phones never apply: see [`desktop_only`].
 #[must_use]
+pub fn page(html: &str, width: f32) -> Page {
+    render(html, width, 1., &Web::offline())
+}
+
+/// As [`page`], drawn for a screen of `scale` device pixels per logical pixel, with what it loads from `web`.
+#[must_use]
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
     reason = "pixel sizes are small and positive"
 )]
-pub fn page(html: &str, width: f32) -> Page {
-    let html = &desktop_only(html);
+pub fn render(html: &str, width: f32, scale: f32, web: &Web) -> Page {
+    let html = &with_legacy_rules(&desktop_only(html));
     let view_width = width.round().max(1.) as u32;
-    let mut document = lay_out(html, view_width, 1.);
+    let watch = Arc::new(Watch::default());
+    let mut document = lay_out(html, view_width, 1., scale, web, &watch);
     let wide = content_width(document.as_ref());
     // Logical pixels per CSS pixel. Half a pixel of slack: rounding alone must not shrink a body that fits.
     let fit = if wide > width + 0.5 {
@@ -150,7 +225,7 @@ pub fn page(html: &str, width: f32) -> Page {
         1.
     };
     if fit < 1. {
-        document = lay_out(html, view_width, fit);
+        document = lay_out(html, view_width, fit, scale * fit, web, &watch);
     }
     let links = links(document.as_ref(), fit);
     let height = document.as_ref().root_element().final_layout().size.height * fit;
@@ -169,9 +244,10 @@ pub fn page(html: &str, width: f32) -> Page {
         width,
         height,
         links,
+        waiting: watch.missed(),
         ..Page::default()
     };
-    Recorded::new(&runs).replay(scene.commands, &mut page);
+    Recorded::new(&runs, scale).replay(scene.commands, &mut page);
     page
 }
 
@@ -318,6 +394,8 @@ struct RunText {
     block: u64,
     /// Its clusters run right to left: the first one shown is its last in the text.
     rtl: bool,
+    /// Where it comes in its paragraph's text, in reading order: a list marker first, then the words by offset.
+    order: usize,
     /// Where its first glyph sits in the document, in layout units: tells apart runs with the same glyphs.
     at: (f32, f32),
 }
@@ -341,7 +419,12 @@ impl Runs {
                     (corner.x + frame.padding.left + frame.border.left) * scale,
                     (corner.y + frame.padding.top + frame.border.top + inline.block_offset) * scale,
                 );
-                runs.add(&inline.layout, &inline.text, (node.id.as_u64(), origin), &mut families);
+                runs.add(
+                    &inline.layout,
+                    &inline.text,
+                    (node.id.as_u64(), origin, 1),
+                    &mut families,
+                );
             }
             if let Some(item) = &element.list_item_data
                 && let ListItemLayoutPosition::Outside(layout) = &item.position
@@ -353,7 +436,7 @@ impl Runs {
                 runs.add(
                     layout,
                     &marker,
-                    (node.id.as_u64(), (corner.x * scale, corner.y * scale)),
+                    (node.id.as_u64(), (corner.x * scale, corner.y * scale), 0),
                     &mut families,
                 );
             }
@@ -367,7 +450,7 @@ impl Runs {
         &mut self,
         layout: &Layout<TextBrush>,
         text: &str,
-        (block, origin): (u64, (f32, f32)),
+        (block, origin, first): (u64, (f32, f32), usize),
         families: &mut HashMap<(u64, u32), String>,
     ) {
         for line in layout.lines() {
@@ -423,6 +506,7 @@ impl Runs {
                         below: metrics.block_max_coord - metrics.baseline,
                         block,
                         rtl: run.is_rtl(),
+                        order: first + lo,
                         at: (origin.0 + glyph_run.offset(), origin.1 + glyph_run.baseline()),
                     });
             }
@@ -438,88 +522,343 @@ fn family_name(data: &[u8], index: u32) -> Option<String> {
     read(StringId::TYPOGRAPHIC_FAMILY_NAME).or_else(|| read(StringId::FAMILY_NAME))
 }
 
-/// Turns Blitz's recorded scene into a page: layers into clips and alpha, shapes into rectangles and polygons,
-/// glyph runs into text.
+/// Turns Blitz's recorded scene into a page. What the window draws well itself (boxes and lines of one color,
+/// text, pictures) stays as it is; the rest (gradients, shadows, dashed lines, filtered or blended layers, and
+/// shapes and pictures inside a rounded clip) is painted into pictures.
 struct Recorded<'r> {
     runs: &'r Runs,
-    /// The open layers: each one's clip, already met with its parent's, and its opacity.
-    layers: Vec<(Option<Rect>, f32)>,
+    /// Device pixels per logical pixel: what the painted parts are painted at.
+    scale: f32,
+    layers: Vec<Layer>,
+    /// The layer being painted as one picture, while it is open.
+    group: Option<Group>,
+    /// The pictures already in the page, by the image they came from.
+    seen: HashMap<u64, usize>,
+    /// What is still to paint into the next picture, and over where: painted parts next to each other in the
+    /// page's order share one picture (the four sides of a dashed border, say).
+    batch: Option<(Vec<RenderCommand>, Rect)>,
+    /// For each of the page's texts, the line of a paragraph it is on (texts are drawn left to right, which on a
+    /// right-to-left line is against reading order) and where it comes in its paragraph's text.
+    lines: Vec<(usize, usize)>,
+    /// The page's text of each run of the layout drawn so far: a run drawn again is its words over their shadows.
+    taken: HashMap<*const RunText, usize>,
 }
+
+/// Where a run of text is drawn: its first glyph's start, its baseline and its line box.
+#[derive(Clone, Copy)]
+struct Place {
+    x: f32,
+    baseline: f32,
+    top: f32,
+    bottom: f32,
+}
+
+/// An open layer.
+struct Layer {
+    /// The command that opened it, for painting what is inside it.
+    opened: RenderCommand,
+    /// Its clip's bounds, met with its parent's.
+    clip: Option<Rect>,
+    /// Whether every clip so far is a rectangle along the axes, so the window clips exactly.
+    exact: bool,
+    alpha: f32,
+}
+
+/// A layer painted as one picture: a filter or a blend mode acts on everything inside it at once.
+struct Group {
+    /// How many layers were open around it.
+    depth: usize,
+    commands: Vec<RenderCommand>,
+}
+
+/// Empty room a picture may take in for sharing it with a neighbour, in square pixels: a 64-pixel square.
+const SLACK: f32 = 4096.;
 
 /// How finely curves become lines: a tenth of a pixel.
 const TOLERANCE: f64 = 0.1;
 
 impl<'r> Recorded<'r> {
-    fn new(runs: &'r Runs) -> Self {
+    fn new(runs: &'r Runs, scale: f32) -> Self {
         Self {
             runs,
+            scale,
             layers: Vec::new(),
+            group: None,
+            seen: HashMap::new(),
+            batch: None,
+            lines: Vec::new(),
+            taken: HashMap::new(),
         }
     }
 
     fn clip(&self) -> Option<Rect> {
-        self.layers.last().and_then(|l| l.0)
+        self.layers.last().and_then(|l| l.clip)
     }
 
     fn alpha(&self) -> f32 {
-        self.layers.last().map_or(1., |l| l.1)
+        self.layers.last().map_or(1., |l| l.alpha)
     }
 
-    fn push(&mut self, transform: Affine, clip: &BezPath, alpha: f32) {
-        let bounds = to_rect((transform * clip.clone()).bounding_box());
-        let clip = match self.clip() {
-            Some(outer) => Some(intersect(outer, bounds)),
-            None => Some(bounds),
+    fn exact(&self) -> bool {
+        self.layers.last().is_none_or(|l| l.exact)
+    }
+
+    fn push(&mut self, opened: RenderCommand) {
+        let (transform, path, alpha) = match &opened {
+            RenderCommand::PushLayer(l) => (l.transform, &l.clip, l.alpha),
+            RenderCommand::PushClipLayer(l) => (l.transform, &l.clip, 1.),
+            RenderCommand::PushMaskLayer(l) => (l.transform, &l.clip, 1.),
+            _ => return,
         };
+        let shape = transform * path.clone();
+        let bounds = to_rect(shape.bounding_box());
+        let clip = Some(self.clip().map_or(bounds, |outer| intersect(outer, bounds)));
+        let exact = self.exact() && as_rect(&shape).is_some();
         let alpha = self.alpha() * alpha;
-        self.layers.push((clip, alpha));
+        self.layers.push(Layer {
+            opened,
+            clip,
+            exact,
+            alpha,
+        });
     }
 
     fn replay(mut self, commands: Vec<RenderCommand>, page: &mut Page) {
         for command in commands {
+            if self.group.is_some() {
+                self.grouped(command, page);
+                continue;
+            }
             match command {
-                RenderCommand::PushLayer(layer) => self.push(layer.transform, &layer.clip, layer.alpha),
-                RenderCommand::PushClipLayer(layer) => self.push(layer.transform, &layer.clip, 1.),
-                RenderCommand::PushMaskLayer(layer) => self.push(layer.transform, &layer.clip, 1.),
+                // A filter, a blend mode or a mask acts on all the layer holds at once: it is painted whole.
+                RenderCommand::PushLayer(_) | RenderCommand::PushMaskLayer(_) if isolates(&command) => {
+                    self.group = Some(Group {
+                        depth: self.layers.len(),
+                        commands: vec![command.clone()],
+                    });
+                    self.push(command);
+                }
+                RenderCommand::PushLayer(_) | RenderCommand::PushClipLayer(_) | RenderCommand::PushMaskLayer(_) => {
+                    self.push(command);
+                }
                 RenderCommand::PopLayer => {
                     self.layers.pop();
                 }
-                RenderCommand::Fill(fill) => {
-                    let Some(color) = color_of(&fill.brush, self.alpha()) else {
-                        continue;
-                    };
-                    let path = fill.transform * fill.shape;
-                    let shape = match as_rect(&path) {
-                        Some(rect) => Shape::Rect(rect),
-                        None => Shape::Polygons(polylines(&path)),
-                    };
-                    page.items.push(Item::Fill {
-                        shape,
-                        color,
-                        clip: self.clip(),
-                    });
+                RenderCommand::Fill(fill) => self.fill(fill, page),
+                RenderCommand::Stroke(stroke) => self.stroke(stroke, page),
+                RenderCommand::GlyphRun(run) => {
+                    let solid = matches!(run.brush, Paint::Solid(_));
+                    self.text(&run, page, solid);
+                    if !solid {
+                        let area = run_area(&run);
+                        self.paint(RenderCommand::GlyphRun(run), area, page);
+                    }
                 }
-                RenderCommand::Stroke(stroke) => {
-                    let Some(color) = color_of(&stroke.brush, self.alpha()) else {
-                        continue;
-                    };
-                    #[expect(clippy::cast_possible_truncation, reason = "a line's width fits an f32")]
-                    let width = (stroke.style.width * stroke.transform.as_coeffs()[0].abs()) as f32;
-                    page.items.push(Item::Stroke {
-                        lines: polylines(&(stroke.transform * stroke.shape)),
+                RenderCommand::BoxShadow(shadow) => {
+                    let area = shadow_area(&shadow);
+                    self.paint(RenderCommand::BoxShadow(shadow), area, page);
+                }
+            }
+        }
+        self.flush(page);
+        self.reorder(page);
+    }
+
+    /// Puts the words of each line of a paragraph in reading order in the page's text, so a right-to-left line
+    /// (or a left-to-right one inside it) copies as it reads; the texts keep their places on screen.
+    fn reorder(&self, page: &mut Page) {
+        let mut end = page.texts.len();
+        while end > 0 {
+            let line = self.lines[end - 1].0;
+            let start = self.lines[..end].iter().rposition(|l| l.0 != line).map_or(0, |i| i + 1);
+            if !self.lines[start..end].is_sorted_by_key(|l| l.1) {
+                reorder_line(page, start..end, &self.lines[start..end]);
+            }
+            end = start;
+        }
+    }
+
+    /// Adds `item` over what is in the page so far, painted parts included.
+    fn add(&mut self, item: Item, page: &mut Page) {
+        self.flush(page);
+        page.items.push(item);
+    }
+
+    /// Paints what is batched into a picture.
+    fn flush(&mut self, page: &mut Page) {
+        let Some((commands, area)) = self.batch.take() else {
+            return;
+        };
+        if let Some((picture, place)) = raster::paint(commands, area, self.scale) {
+            page.pictures.push(picture);
+            page.items.push(Item::Picture {
+                index: page.pictures.len() - 1,
+                place,
+                clip: None,
+            });
+        }
+    }
+
+    /// Takes `command` into the open group; its closing paints the group.
+    fn grouped(&mut self, command: RenderCommand, page: &mut Page) {
+        match &command {
+            RenderCommand::PushLayer(_) | RenderCommand::PushClipLayer(_) | RenderCommand::PushMaskLayer(_) => {
+                if let Some(group) = &mut self.group {
+                    group.commands.push(command.clone());
+                }
+                self.push(command);
+                return;
+            }
+            RenderCommand::PopLayer => {
+                let closing = self.group.as_ref().is_some_and(|g| g.depth + 1 == self.layers.len());
+                let area = self.clip();
+                self.layers.pop();
+                if let Some(group) = &mut self.group {
+                    group.commands.push(command);
+                }
+                if closing && let Some(group) = self.group.take() {
+                    let mut commands = self.opened();
+                    commands.extend(group.commands);
+                    commands.extend((0..self.layers.len()).map(|_| RenderCommand::PopLayer));
+                    let area = area.unwrap_or(Rect {
+                        x: 0.,
+                        y: 0.,
+                        width: page.width,
+                        height: page.height,
+                    });
+                    self.picture(commands, area, page);
+                }
+                return;
+            }
+            RenderCommand::GlyphRun(run) => self.text(run, page, false),
+            _ => {}
+        }
+        if let Some(group) = &mut self.group {
+            group.commands.push(command);
+        }
+    }
+
+    /// The commands that open the layers open now, for painting something inside them.
+    fn opened(&self) -> Vec<RenderCommand> {
+        self.layers.iter().map(|l| l.opened.clone()).collect()
+    }
+
+    /// Paints `command` inside the open layers into a picture over `area`, met with the clip.
+    fn paint(&mut self, command: RenderCommand, area: Rect, page: &mut Page) {
+        let mut commands = self.opened();
+        let depth = commands.len();
+        commands.push(command);
+        commands.extend((0..depth).map(|_| RenderCommand::PopLayer));
+        self.picture(commands, area, page);
+    }
+
+    /// Batches `commands` to paint over `area`, met with the clip and the page; a batch far from it is painted
+    /// first, so one picture never spans a mostly empty stretch of the page.
+    fn picture(&mut self, commands: Vec<RenderCommand>, area: Rect, page: &mut Page) {
+        let bounds = Rect {
+            x: 0.,
+            y: 0.,
+            width: page.width,
+            height: page.height,
+        };
+        let area = intersect(self.clip().map_or(area, |clip| intersect(clip, area)), bounds);
+        if area.width <= 0. || area.height <= 0. {
+            return;
+        }
+        if let Some((batched, over)) = &mut self.batch {
+            let both = union(*over, area);
+            if both.width * both.height <= 2. * (over.width * over.height + area.width * area.height) + SLACK {
+                batched.extend(commands);
+                *over = both;
+                return;
+            }
+            self.flush(page);
+        }
+        self.batch = Some((commands, area));
+    }
+
+    fn fill(&mut self, fill: anyrender::recording::FillCommand, page: &mut Page) {
+        let path = fill.transform * fill.shape.clone();
+        let area = to_rect(path.bounding_box());
+        match &fill.brush {
+            Paint::Solid(color) if self.exact() => {
+                let Some(color) = rgba(*color, self.alpha()) else {
+                    return;
+                };
+                let shape = match as_rect(&path) {
+                    Some(rect) => Shape::Rect(rect),
+                    None => Shape::Polygons(polylines(&path)),
+                };
+                let clip = self.clip();
+                self.add(Item::Fill { shape, color, clip }, page);
+            }
+            Paint::Image(brush) if self.exact() && self.alpha() >= 1. && brush.sampler.alpha >= 1. => {
+                match placed(&fill, brush, &path) {
+                    Some((place, shown)) => {
+                        let index = self.picture_of(&brush.image, page);
+                        let clip = Some(self.clip().map_or(shown, |c| intersect(c, shown)));
+                        self.add(Item::Picture { index, place, clip }, page);
+                    }
+                    None => self.paint(RenderCommand::Fill(fill), area, page),
+                }
+            }
+            _ => self.paint(RenderCommand::Fill(fill), area, page),
+        }
+    }
+
+    /// The page's picture of `image`, added the first time.
+    fn picture_of(&mut self, image: &peniko::ImageData, page: &mut Page) -> usize {
+        *self.seen.entry(image.data.id()).or_insert_with(|| {
+            let premultiplied = image.alpha_type == peniko::ImageAlphaType::AlphaPremultiplied;
+            let rgba = image.format != peniko::ImageFormat::Bgra8;
+            let (bgra, _) = raster::straight_bgra(image.data.data().to_vec(), rgba, premultiplied);
+            page.pictures.push(Picture {
+                width: image.width,
+                height: image.height,
+                bgra,
+            });
+            page.pictures.len() - 1
+        })
+    }
+
+    fn stroke(&mut self, stroke: anyrender::recording::StrokeCommand, page: &mut Page) {
+        let scale = stroke.transform.as_coeffs()[0].abs();
+        let path = stroke.transform * stroke.shape.clone();
+        let half = stroke.style.width * scale / 2.;
+        let area = to_rect(path.bounding_box().inflate(half + 1., half + 1.));
+        let lines = polylines(&path);
+        // The window strokes with square ends and mitred corners: a closed line has no ends, a straight one no
+        // corners.
+        let style = &stroke.style;
+        let closed = lines.iter().all(|l| l.len() > 2 && l.first() == l.last());
+        let straight = lines.iter().all(|l| l.len() <= 2);
+        let plain = style.dash_pattern.is_empty()
+            && (closed || (style.start_cap == kurbo::Cap::Butt && style.end_cap == kurbo::Cap::Butt))
+            && (straight || (style.join == kurbo::Join::Miter && (style.miter_limit - 4.).abs() < 1e-6));
+        match &stroke.brush {
+            Paint::Solid(color) if self.exact() && plain => {
+                let Some(color) = rgba(*color, self.alpha()) else {
+                    return;
+                };
+                #[expect(clippy::cast_possible_truncation, reason = "a line's width fits an f32")]
+                let width = (stroke.style.width * scale) as f32;
+                let clip = self.clip();
+                self.add(
+                    Item::Stroke {
+                        lines,
                         width,
                         color,
-                        clip: self.clip(),
-                    });
-                }
-                RenderCommand::GlyphRun(run) => self.text(&run, page),
-                RenderCommand::BoxShadow(_) => {}
+                        clip,
+                    },
+                    page,
+                );
             }
+            _ => self.paint(RenderCommand::Stroke(stroke), area, page),
         }
     }
 
     #[expect(clippy::cast_possible_truncation, reason = "a body's coordinates fit an f32")]
-    fn text(&self, run: &GlyphRunCommand, page: &mut Page) {
+    fn text(&mut self, run: &GlyphRunCommand, page: &mut Page, painted: bool) {
         let key = RunKey {
             font: run.font_data.data.id(),
             index: run.font_data.index,
@@ -528,9 +867,13 @@ impl<'r> Recorded<'r> {
         let (Some(candidates), Some(first)) = (self.runs.0.get(&key), run.glyphs.first()) else {
             return;
         };
-        let Some(color) = color_of(&run.brush, self.alpha() * run.brush_alpha) else {
-            return;
+        let color = match run.brush {
+            Paint::Solid(color) => rgba(color, self.alpha() * run.brush_alpha),
+            _ => None,
         };
+        if painted && color.is_none() {
+            return;
+        }
         let origin = run.transform * kurbo::Point::new(f64::from(first.x), f64::from(first.y));
         let [scale, ..] = run.transform.as_coeffs();
         let scale = scale as f32;
@@ -540,12 +883,27 @@ impl<'r> Recorded<'r> {
             return;
         };
         let (top, bottom) = (baseline - found.above * scale, baseline + found.below * scale);
+        if let Some(&at) = self.taken.get(&std::ptr::from_ref(found)) {
+            let place = Place {
+                x,
+                baseline,
+                top,
+                bottom,
+            };
+            self.over_shadow(at, place, color.unwrap_or_default(), painted, page);
+            return;
+        }
+        self.taken.insert(std::ptr::from_ref(found), page.texts.len());
+        let mut line = self.lines.last().map_or(0, |l| l.0 + 1);
         if let Some(last) = page.texts.last() {
             let end = last.edges.iter().map(|e| e.1).fold(last.x, f32::max);
             let wrapped = last.block == found.block && page.text.ends_with(char::is_whitespace);
             // A raised or lowered part of a line shares the line's box with the rest of its paragraph's line.
             let same_line = (last.baseline - baseline).abs() <= 0.5
                 || (last.block == found.block && top < last.bottom - 0.5 && last.top < bottom - 0.5);
+            if same_line && last.block == found.block {
+                line -= 1;
+            }
             if !same_line {
                 // A line the paragraph wrapped on its own copies as the space it broke at, like a browser's.
                 if !wrapped {
@@ -574,23 +932,174 @@ impl<'r> Recorded<'r> {
             family: found.family.clone(),
             weight: found.weight,
             italic: found.italic,
-            color,
+            color: color.unwrap_or_default(),
             clip: self.clip(),
             range: start..page.text.len(),
             edges,
             block: found.block,
+            painted,
         });
-        page.items.push(Item::Text(page.texts.len() - 1));
+        self.lines.push((line, found.order));
+        if painted {
+            self.add(Item::Text(page.texts.len() - 1), page);
+        }
+    }
+
+    /// Text `at` drawn again at `place`: Blitz draws a run's `text-shadow`s first, then the run itself, so what was
+    /// drawn before becomes a shadow of it, and the text moves to where it is drawn now.
+    fn over_shadow(&mut self, at: usize, place: Place, color: Rgba, painted: bool, page: &mut Page) {
+        let text = &mut page.texts[at];
+        let (dx, dy) = (text.x - place.x, text.baseline - place.baseline);
+        for echo in page.echoes.iter_mut().filter(|e| e.text == at) {
+            echo.dx += dx;
+            echo.dy += dy;
+        }
+        if text.painted
+            && let Some(item) = page.items.iter_mut().rev().find(|i| **i == Item::Text(at))
+        {
+            *item = Item::Echo(page.echoes.len());
+            page.echoes.push(Echo {
+                text: at,
+                dx,
+                dy,
+                color: text.color,
+                clip: text.clip,
+            });
+        }
+        text.x = place.x;
+        text.baseline = place.baseline;
+        text.top = place.top;
+        text.bottom = place.bottom;
+        for edge in &mut text.edges {
+            edge.1 -= dx;
+        }
+        text.color = color;
+        text.clip = self.clip();
+        text.painted = painted;
+        if painted {
+            self.add(Item::Text(at), page);
+        }
     }
 }
 
-/// A brush's color at `alpha`: a gradient shows as its first stop, an image as nothing.
-fn color_of(brush: &Paint, alpha: f32) -> Option<Rgba> {
-    let color = match brush {
-        Paint::Solid(color) => *color,
-        Paint::Gradient(gradient) => gradient.stops.first()?.color.to_alpha_color(),
-        _ => return None,
+/// Rewrites the page's text of the texts in `texts`, one line of a paragraph, in the order of their `lines`; the
+/// texts after them move by the change in length.
+fn reorder_line(page: &mut Page, texts: Range<usize>, lines: &[(usize, usize)]) {
+    let pieces = &page.texts[texts.clone()];
+    let from = pieces.iter().map(|t| t.range.start).min().unwrap_or(0);
+    let to = pieces.iter().map(|t| t.range.end).max().unwrap_or(from);
+    let extent = |t: &Text| {
+        let xs = t.edges.iter().map(|e| e.1);
+        (xs.clone().fold(f32::MAX, f32::min), xs.fold(f32::MIN, f32::max))
     };
+    let mut order: Vec<usize> = (0..pieces.len()).collect();
+    order.sort_by_key(|&i| lines[i].1);
+    let mut built = String::with_capacity(to - from);
+    let mut moved = vec![0isize; pieces.len()];
+    let mut previous: Option<usize> = None;
+    for &i in &order {
+        let piece = &pieces[i];
+        let words = &page.text[piece.range.clone()];
+        if let Some(p) = previous {
+            let before = &pieces[p];
+            let ((a_left, a_right), (b_left, b_right)) = (extent(before), extent(piece));
+            let gap = (a_left - b_right).max(b_left - a_right);
+            let spaced = page.text[before.range.clone()].ends_with(char::is_whitespace)
+                || words.starts_with(char::is_whitespace);
+            if !spaced && gap > piece.size * 0.25 {
+                built.push(' ');
+            }
+        }
+        #[expect(clippy::cast_possible_wrap, reason = "a body's text is far shorter than isize::MAX")]
+        {
+            moved[i] = (from + built.len()) as isize - piece.range.start as isize;
+        }
+        built.push_str(words);
+        previous = Some(i);
+    }
+    #[expect(clippy::cast_possible_wrap, reason = "a body's text is far shorter than isize::MAX")]
+    let after = built.len() as isize - (to - from) as isize;
+    page.text.replace_range(from..to, &built);
+    let shift = |offset: usize, by: isize| offset.saturating_add_signed(by);
+    // The texts after the line move only by the spaces it gained.
+    let reach = if after == 0 { texts.end } else { page.texts.len() };
+    for (i, text) in page.texts.iter_mut().enumerate().take(reach).skip(texts.start) {
+        let by = if i < texts.end { moved[i - texts.start] } else { after };
+        text.range = shift(text.range.start, by)..shift(text.range.end, by);
+        for edge in &mut text.edges {
+            edge.0 = shift(edge.0, by);
+        }
+    }
+}
+
+/// Where an image fill puts its whole image, and the part of it the fill shows, when the window can draw it
+/// as one stretched picture: along the axes, the fill a rectangle inside the image or the image not repeated.
+fn placed(
+    fill: &anyrender::recording::FillCommand,
+    brush: &peniko::ImageBrush,
+    path: &BezPath,
+) -> Option<(Rect, Rect)> {
+    let [sx, ky, kx, sy, tx, ty] = (fill.transform * fill.brush_transform.unwrap_or(Affine::IDENTITY)).as_coeffs();
+    if ky.abs() > 1e-6 || kx.abs() > 1e-6 || sx <= 0. || sy <= 0. {
+        return None;
+    }
+    let shown = as_rect(path)?;
+    #[expect(clippy::cast_possible_truncation, reason = "a body's coordinates fit an f32")]
+    let place = Rect {
+        x: tx as f32,
+        y: ty as f32,
+        width: (sx * f64::from(brush.image.width)) as f32,
+        height: (sy * f64::from(brush.image.height)) as f32,
+    };
+    let inside = shown.x >= place.x - 0.5
+        && shown.y >= place.y - 0.5
+        && shown.x + shown.width <= place.x + place.width + 0.5
+        && shown.y + shown.height <= place.y + place.height + 0.5;
+    let pad = brush.sampler.x_extend == peniko::Extend::Pad && brush.sampler.y_extend == peniko::Extend::Pad;
+    (inside || pad).then(|| (place, intersect(shown, place)))
+}
+
+/// Whether `command` opens a layer whose content is painted as one picture: it has a filter, a blend mode or a
+/// mask.
+fn isolates(command: &RenderCommand) -> bool {
+    match command {
+        RenderCommand::PushLayer(layer) => {
+            layer.filter.is_some() || layer.backdrop_filter.is_some() || layer.blend != peniko::BlendMode::default()
+        }
+        RenderCommand::PushMaskLayer(_) => true,
+        _ => false,
+    }
+}
+
+/// Where a run of glyphs paints, with room for what reaches above and below its line.
+#[expect(clippy::cast_possible_truncation, reason = "a body's coordinates fit an f32")]
+fn run_area(run: &GlyphRunCommand) -> Rect {
+    let (mut left, mut right) = (f64::MAX, f64::MIN);
+    let mut baseline = 0.;
+    for glyph in &run.glyphs {
+        let at = run.transform * kurbo::Point::new(f64::from(glyph.x), f64::from(glyph.y));
+        left = left.min(at.x);
+        right = right.max(at.x);
+        baseline = at.y;
+    }
+    let size = f64::from(run.font_size) * run.transform.as_coeffs()[0].abs();
+    Rect {
+        x: (left - size) as f32,
+        y: (baseline - size * 1.5) as f32,
+        width: (right - left + size * 2.) as f32,
+        height: (size * 2.5) as f32,
+    }
+}
+
+/// Where a box shadow paints: its box grown by its spread and blur, moved by its offset.
+fn shadow_area(shadow: &anyrender::recording::BoxShadowCommand) -> Rect {
+    let reach = shadow.spread.max(0.) + shadow.std_dev * 3. + 1.;
+    let rect = shadow.box_shape.rect.inflate(reach, reach) + shadow.offset;
+    to_rect(shadow.transform.transform_rect_bbox(rect))
+}
+
+/// `color` at `alpha`; nothing when it is clear.
+fn rgba(color: peniko::Color, alpha: f32) -> Option<Rgba> {
     let rgba = color.multiply_alpha(alpha).to_rgba8();
     (rgba.a > 0).then_some(Rgba {
         r: rgba.r,
@@ -636,6 +1145,15 @@ fn polylines(path: &BezPath) -> Vec<Vec<(f32, f32)>> {
                 line.push((p.x as f32, p.y as f32));
             }
         }
+        // A closed line ends where it starts, so a stroke joins its ends instead of capping them.
+        PathEl::ClosePath => {
+            if let Some(line) = lines.last_mut()
+                && let (Some(&first), Some(&last)) = (line.first(), line.last())
+                && first != last
+            {
+                line.push(first);
+            }
+        }
         _ => {}
     });
     lines.retain(|line| line.len() > 1);
@@ -649,6 +1167,16 @@ fn to_rect(r: kurbo::Rect) -> Rect {
         y: r.y0 as f32,
         width: r.width() as f32,
         height: r.height() as f32,
+    }
+}
+
+fn union(a: Rect, b: Rect) -> Rect {
+    let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+    Rect {
+        x,
+        y,
+        width: (a.x + a.width).max(b.x + b.width) - x,
+        height: (a.y + a.height).max(b.y + b.height) - y,
     }
 }
 
@@ -699,6 +1227,7 @@ fn links(document: &BaseDocument, ratio: f32) -> Vec<Link> {
             href: href.to_owned(),
         }));
     }
+    links.extend(markup::areas(document, ratio, followable));
     links
 }
 
@@ -730,6 +1259,45 @@ fn content_width(document: &BaseDocument) -> f32 {
         }
     }
     right
+}
+
+/// Where browsers part from what Blitz does with a mail's `align` attribute, which Blitz only reads as
+/// `text-align`: a table centred or floated by it, its cells' words aligned as its surroundings', a picture floated
+/// or lined up. `:where` keeps those as weak as a browser's own hint, so any rule of the mail's wins.
+const LEGACY_RULES: &str = "<style>\
+:where(table[align]){text-align:inherit}\
+:where(table[align=center i]){margin-left:auto;margin-right:auto}\
+:where(table[align=left i],img[align=left i]){float:left}\
+:where(table[align=right i],img[align=right i]){float:right}\
+:where(img[align=middle i],img[align=absmiddle i],img[align=center i]){vertical-align:middle}\
+:where(img[align=top i],img[align=texttop i]){vertical-align:top}\
+:where(img[align=bottom i],img[align=absbottom i]){vertical-align:bottom}\
+</style>";
+
+/// Browsers ignore a table cell's `max-height` and `max-width`, and mails count on it: they set `max-height:1px`
+/// on spacer cells as tall as their `height`. As the browser's own rule, it wins over the mail's `!important`.
+const CELL_RULES: &str = "td,th{max-height:none!important;max-width:none!important}";
+
+/// The browser's stylesheet, with [`CELL_RULES`].
+fn user_agent_sheets() -> Vec<UserAgentStylesheet> {
+    static CELLS: LazyLock<UserAgentStylesheet> = LazyLock::new(|| UserAgentStylesheet::parse(CELL_RULES));
+    vec![UserAgentStylesheet::default_sheet(), CELLS.clone()]
+}
+
+/// `html` with [`LEGACY_RULES`] ahead of everything it styles, after its doctype so it keeps its rendering mode.
+fn with_legacy_rules(html: &str) -> String {
+    let lower = html.trim_start().get(..9).map(str::to_ascii_lowercase);
+    let at = if lower.as_deref() == Some("<!doctype") {
+        let start = html.len() - html.trim_start().len();
+        html[start..].find('>').map_or(0, |end| start + end + 1)
+    } else {
+        0
+    };
+    let mut out = String::with_capacity(html.len() + LEGACY_RULES.len());
+    out.push_str(&html[..at]);
+    out.push_str(LEGACY_RULES);
+    out.push_str(&html[at..]);
+    out
 }
 
 /// `html` with every `max-width` media query turned off, so a narrow reader pane gets the mail's desktop layout.
@@ -768,19 +1336,45 @@ fn desktop_only(html: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-/// `html` laid out in a page `width` logical pixels wide at `scale` logical pixels per CSS pixel.
-fn lay_out(html: &str, width: u32, scale: f32) -> HtmlDocument {
-    // The height only seeds the viewport: the document's own layout decides how tall the image is.
+/// `html` laid out in a page `width` logical pixels wide at `scale` logical pixels per CSS pixel, for a screen of
+/// `density` device pixels per CSS pixel.
+///
+/// What it loads and `web` already has goes in as it is laid out; what `web` must fetch first is left out, and
+/// `watch` names it.
+fn lay_out(html: &str, width: u32, scale: f32, density: f32, web: &Web, watch: &Arc<Watch>) -> HtmlDocument {
+    // The height only seeds the viewport: the document's own layout decides how tall the page is.
     let viewport = Viewport::new(width, 1, scale, ColorScheme::Light);
     let config = DocumentConfig {
         viewport: Some(viewport),
         font_ctx: Some(fonts()),
+        net_provider: Some(web.provider(watch.clone())),
+        ua_stylesheets: user_agent_sheets(),
         ..Default::default()
     };
     let mut document = HtmlDocument::from_html(html, config);
-    document.as_mut().resolve_at_time_origin();
+    let document_mut = document.as_mut();
+    markup::complete(document_mut, density);
+    // A stylesheet handed over names pictures and fonts, and a picture handed over changes the layout: each pass
+    // takes in what the previous one was handed, until one is handed nothing new. The first one also gives the
+    // cells' styles the columns are read from, and columns written in take another pass.
+    let mut taken = usize::MAX;
+    for pass in 0..LOAD_PASSES {
+        let delivered = watch.delivered();
+        if delivered == taken {
+            break;
+        }
+        taken = delivered;
+        document_mut.handle_messages();
+        document_mut.resolve_at_time_origin();
+        if pass == 0 && markup::column_widths(document_mut) {
+            taken = usize::MAX;
+        }
+    }
     document
 }
+
+/// The most times a layout takes in what it loaded: stylesheets, then what they name, then what that names.
+const LOAD_PASSES: usize = 4;
 
 /// A plain-text body as the page [`paint`] lays out: one paragraph per blank-line-separated block, in the app's font.
 #[must_use]

@@ -34,11 +34,27 @@ interprocess = "2.4.11"
 async-channel = "2.5.0"
 # A message's HTML body, laid out with its CSS and painted on the CPU: wry embeds a child webview only under X11 on
 # Linux, and the app runs on Wayland.
-blitz-dom = "0.3.0-beta.7"
+# Floats: mail lays tables side by side with align="left"; complex scripts: Arabic, Hebrew and Indic text shaped.
+blitz-dom = { version = "0.3.0-beta.7", features = ["floats", "complex-scripts"] }
 blitz-html = "0.3.0-beta.7"
 blitz-paint = "0.3.0-beta.7"
 blitz-traits = "0.3.0-beta.7"
+# Reads whether a table lays out fixed, to size the columns Blitz leaves to the first row; the version Blitz uses.
+style = { package = "stylo", version = "0.25.0" }
 anyrender = "0.16.0"
+# Paints, on the CPU, the few parts of a body the window cannot draw itself: gradients, shadows, filters, and
+# shapes and pictures inside rounded clips.
+anyrender_vello_cpu = "0.20.0"
+# The brushes, images and blend modes in Blitz's recorded scene; the version anyrender uses.
+peniko = "0.6.1"
+# The frame gpui's RenderImage holds; the version gpui-kit's GPUI uses.
+image = { version = "0.25", default-features = false }
+smallvec = "1"
+# Decodes the data: addresses mail pictures are often written as.
+data-url = "0.3.2"
+# Fetches a body's pictures, stylesheets and fonts.
+ureq.workspace = true
+rustls.workspace = true
 # The shapes Blitz paints, as the recorded scene holds them; the version anyrender uses.
 kurbo = "0.13.1"
 # Reads a font's family name, for the window's text system to draw a run in it; the version parley reads fonts with.
@@ -50,6 +66,7 @@ taffy = { version = "0.16.1", default-features = false }
 parley = "0.14.0"
 
 [dev-dependencies]
+base64.workspace = true
 tempfile.workspace = true
 gpui-kit = { version = "0.13.0", features = ["test-support"] }
 # The fake Google sign-in's wait, ended by the test.

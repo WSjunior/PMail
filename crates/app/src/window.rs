@@ -17,8 +17,8 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyBinding,
-    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _,
-    Window, actions, div, linear_color_stop, linear_gradient, px, rgb,
+    ParentElement as _, Render, RenderImage, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+    TestSupportExt as _, Window, actions, div, linear_color_stop, linear_gradient, px, rgb,
 };
 use pmail_core::{Attachment, Message};
 
@@ -176,6 +176,10 @@ pub struct MailWindow {
     /// replaces it, since bodies are kept in the store.
     page: Option<(String, String)>,
     body: Option<ShownBody>,
+    /// Pictures of bodies no longer shown, to take off the GPU on the next frame.
+    spent: Vec<Arc<RenderImage>>,
+    /// The pictures, stylesheets and fonts bodies load, shared by every body of the window.
+    web: body::Web,
     /// What of the open body is selected, as offsets in its page's text.
     selection: Option<page::Selection>,
     painting: Option<BodyKey>,
@@ -203,11 +207,16 @@ struct BodyKey {
     id: String,
     /// Logical pixels.
     width: u32,
+    /// Device pixels per logical one, in hundredths: the drawn parts of a body are as sharp as the screen.
+    scale: u32,
 }
 
 struct ShownBody {
     key: BodyKey,
     page: Arc<body::Page>,
+    images: Arc<Vec<Arc<RenderImage>>>,
+    /// What it loads arrived after it was laid out: it is laid out again, and shows meanwhile.
+    stale: bool,
 }
 
 impl MailWindow {
@@ -274,6 +283,8 @@ impl MailWindow {
             focus: cx.focus_handle(),
             page: None,
             body: None,
+            spent: Vec::new(),
+            web: body::Web::online(),
             selection: None,
             painting: None,
             failed: None,
@@ -564,7 +575,7 @@ impl MailWindow {
         self.inbox.place = place;
         self.inbox.messages.clear();
         self.selected = None;
-        self.body = None;
+        self.set_body(None);
         self.loading = true;
         if self.inbox.place == Place::Calendar {
             self.calendar.update(cx, CalendarView::reload);
@@ -585,7 +596,7 @@ impl MailWindow {
         }
         let unread = self.inbox.messages.iter().any(|m| m.id == id && m.unread);
         self.selected = Some(id.clone());
-        self.body = None;
+        self.set_body(None);
         self.moving = false;
         self.read_timer = None;
         if unread && self.prefs.auto_read {
@@ -671,7 +682,7 @@ impl MailWindow {
             self.inbox.remove(&ids);
             if leaving_open {
                 self.selected = None;
-                self.body = None;
+                self.set_body(None);
             }
             let said = match &act {
                 Act::Archive => "Mensagem arquivada".to_owned(),
@@ -1074,14 +1085,20 @@ impl MailWindow {
         clippy::cast_sign_loss,
         reason = "the pane is a few thousand pixels"
     )]
-    fn paint_body(&mut self, window: &Window, cx: &mut Context<Self>) {
+    fn paint_body(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for image in self.spent.drain(..) {
+            // Only fails for an image the GPU never got, which then holds nothing to free.
+            let _ = window.drop_image(image);
+        }
         let Some(message) = self.open_message() else { return };
         let width = (f32::from(window.viewport_size().width) - RAIL - SIDEBAR - 10. - LIST - 2. * READER_PAD).max(240.);
+        let scale = window.scale_factor();
         let key = BodyKey {
             id: message.id.clone(),
             width: width as u32,
+            scale: (scale * 100.).round() as u32,
         };
-        if self.body.as_ref().is_some_and(|b| b.key == key)
+        if self.body.as_ref().is_some_and(|b| b.key == key && !b.stale)
             || self.painting.as_ref() == Some(&key)
             || self.failed.as_ref() == Some(&key)
         {
@@ -1094,6 +1111,7 @@ impl MailWindow {
             .filter(|(id, _)| *id == key.id)
             .map(|(_, html)| html.clone());
         let source = self.source.clone();
+        let web = self.web.clone();
         cx.spawn(async move |this, cx| {
             let job = key.clone();
             #[expect(clippy::cast_precision_loss, reason = "a pane's width fits an f32")]
@@ -1103,8 +1121,9 @@ impl MailWindow {
                         Some(html) => html,
                         None => source.body(&job.id)?,
                     };
-                    let page = body::page(&html, job.width as f32);
-                    Ok::<_, String>((html, page))
+                    let mut page = body::render(&html, job.width as f32, scale, &web);
+                    let images = page::images(&mut page);
+                    Ok::<_, String>((html, page, images))
                 })
                 .await;
             this.update(cx, |this, cx| {
@@ -1113,7 +1132,7 @@ impl MailWindow {
                 }
                 this.painting = None;
                 match painted {
-                    Ok((html, page)) => {
+                    Ok((html, page, images)) => {
                         this.page = Some((key.id.clone(), html));
                         // A selection outlives a new width only while it still covers the same words.
                         let kept = this
@@ -1126,10 +1145,15 @@ impl MailWindow {
                         if !kept {
                             this.selection = None;
                         }
-                        this.body = Some(ShownBody {
+                        if !page.waiting.is_empty() {
+                            this.reload_when_fetched(key.clone(), page.waiting.clone(), cx);
+                        }
+                        this.set_body(Some(ShownBody {
                             key,
                             page: Arc::new(page),
-                        });
+                            images: Arc::new(images),
+                            stale: false,
+                        }));
                     }
                     Err(error) => {
                         this.failed = Some(key);
@@ -1137,6 +1161,28 @@ impl MailWindow {
                     }
                 }
                 cx.notify();
+            })
+        })
+        .detach();
+    }
+
+    /// Shows `body` in place of the one shown, whose pictures leave the GPU on the next frame.
+    fn set_body(&mut self, body: Option<ShownBody>) {
+        if let Some(old) = std::mem::replace(&mut self.body, body) {
+            self.spent.extend(old.images.iter().cloned());
+        }
+    }
+
+    /// Lays the body out again once what it asked the web for has arrived, if it is still the one shown.
+    fn reload_when_fetched(&self, key: BodyKey, waiting: Vec<String>, cx: &mut Context<Self>) {
+        let web = self.web.clone();
+        cx.spawn(async move |this, cx| {
+            cx.background_spawn(async move { web.settle(&waiting) }).await;
+            this.update(cx, |this, cx| {
+                if let Some(body) = this.body.as_mut().filter(|b| b.key == key) {
+                    body.stale = true;
+                    cx.notify();
+                }
             })
         })
         .detach();

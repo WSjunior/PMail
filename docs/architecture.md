@@ -196,13 +196,22 @@ calendar and the Contacts folder all go through the same URL.
   then each account under its name, collapsible, with its own folders, its sync problem, "+" for a new folder and a
   gear for its settings; "+" by Contas adds an account.
 - **List and reader**: the place picked, read from the store; opening a message reads its kept body, else fetches it.
-- **Message body** (`body.rs`, `window/page.rs`): Blitz lays the HTML out in the mail's desktop width, shrunk to the
-  pane when wider, and paints it into a recorded scene. That scene becomes a page of fills, strokes and text runs;
-  each run keeps the words, font and cluster edges the layout gave it, and the window draws it with its own text
-  system at the layout's baseline, so the text is sharp at any scale and selectable: drag, Shift-click, double click
-  for a word, triple click for a paragraph, Ctrl+A for all, Ctrl+C to copy. Links are areas over the page. Remote
-  images are not fetched, box shadows are not drawn, a gradient shows as its first color, dashed lines are solid,
-  letter spacing is not applied to the drawn text, and a right-to-left line copies its runs in the order they show.
+- **Message body** (`body.rs`, `body/`, `window/page.rs`): Blitz lays the HTML out in the mail's desktop width,
+  shrunk to the pane when wider, and paints it into a recorded scene. That scene becomes a page of fills, strokes,
+  pictures and text runs; each run keeps the words, font and cluster edges the layout gave it, and the window shapes
+  it with its own text system and puts every glyph where the layout put its cluster, so letter spacing, justified
+  lines and right-to-left text show as laid out, sharp at any scale and selectable: drag, Shift-click, double click
+  for a word, triple click for a paragraph, Ctrl+A for all, Ctrl+C to copy, in reading order. A `text-shadow` is the
+  run's words drawn again (an echo), so they copy once. What the window cannot draw itself (gradients, box shadows,
+  dashed or round-capped lines, filters, blend modes, masks, and anything inside a rounded clip) is painted on the
+  CPU at the screen's scale into pictures (`body/raster.rs`), neighbours sharing one. Pictures, stylesheets and
+  fonts load through `body/web.rs`: `data:` addresses at once, the web in the background with a shared cache (a
+  failed address is tried again after a minute), and the body is laid out again once the addresses it waits on
+  arrive. Before layout, `body/markup.rs` rewrites what Blitz does not lay out: a picture named only by `srcset`
+  (picked for the screen's density) or its `<picture>`'s sources, a video's poster, a table's caption, and the
+  column widths a table's later rows give (Blitz reads only the first row); image-map areas become links. Rules
+  ahead of the mail's own CSS give tables and pictures their `align`; a user-agent rule makes cells ignore
+  `max-height` and `max-width`, as in browsers, even against the mail's `!important`. Links are areas over the page.
 - **Compose**: "De" picks the identity (one per account); To and Cc complete from the address books, most-used first.
 - **Settings**: Geral, then per account Configurações da conta (name, identity, signature), Configurações do servidor
   (server, password, check interval, deleting), Redação (signing replies and forwards), and Adicionar conta.
