@@ -42,6 +42,12 @@ pub struct Folder {
     pub name: String,
     pub depth: u32,
     pub unread: u32,
+    /// The folders it sits in, outermost first: it shows while every one of them is expanded.
+    pub ancestors: Vec<String>,
+    /// It holds subfolders, so its row has a twisty.
+    pub holds: bool,
+    /// Its unread mail and its subfolders', which its row shows while it is collapsed, as Thunderbird's does.
+    pub deep_unread: u32,
 }
 
 /// Starts the helper for the page the reading pane shows a message in.
@@ -76,7 +82,7 @@ pub fn folder_list(outcome: &Outcome) -> Vec<Folder> {
         return Vec::new();
     };
     let number = |f: &Json, key: &str| u32::try_from(f[key].as_u64().unwrap_or(0)).unwrap_or(u32::MAX);
-    reply["folders"]
+    let mut folders: Vec<Folder> = reply["folders"]
         .as_array()
         .map_or_default(Vec::as_slice)
         .iter()
@@ -85,8 +91,32 @@ pub fn folder_list(outcome: &Outcome) -> Vec<Folder> {
             name: f["name"].as_str().unwrap_or_default().to_owned(),
             depth: number(f, "depth"),
             unread: number(f, "unread"),
+            ancestors: Vec::new(),
+            holds: false,
+            deep_unread: 0,
         })
-        .collect()
+        .collect();
+    place(&mut folders);
+    folders
+}
+
+/// Fills each folder's ancestors, whether it holds others, and its unread count with its subfolders', from the
+/// helper's order: depth first, each folder right after its parent.
+fn place(folders: &mut [Folder]) {
+    // The open path: the index of each folder above the current one, outermost first.
+    let mut path: Vec<usize> = Vec::new();
+    for i in 0..folders.len() {
+        let depth = folders[i].depth as usize;
+        path.truncate(depth);
+        folders[i].ancestors = path.iter().map(|&a| folders[a].id.clone()).collect();
+        folders[i].deep_unread = folders[i].unread;
+        let unread = folders[i].unread;
+        for &a in &path {
+            folders[a].holds = true;
+            folders[a].deep_unread = folders[a].deep_unread.saturating_add(unread);
+        }
+        path.push(i);
+    }
 }
 
 /// Starts the helper to mark, flag or move the comma-separated messages.
@@ -378,16 +408,50 @@ mod tests {
                     id: "F-1".into(),
                     name: "Ações".into(),
                     depth: 0,
-                    unread: 2
+                    unread: 2,
+                    ancestors: vec![],
+                    holds: true,
+                    deep_unread: 2
                 },
                 Folder {
                     id: "F-2".into(),
                     name: "A fazer".into(),
                     depth: 1,
-                    unread: 0
+                    unread: 0,
+                    ancestors: vec!["F-1".into()],
+                    holds: false,
+                    deep_unread: 0
                 }
             ]
         );
+    }
+
+    const TREE: &str = r#"{"ok":true,"folders":[{"id":"A","name":"Ações","depth":0,"unread":2},{"id":"B","name":"A fazer","depth":1,"unread":3},{"id":"C","name":"Hoje","depth":2,"unread":1},{"id":"D","name":"Recibos","depth":0,"unread":0}]}"#;
+
+    #[test]
+    fn a_folder_knows_the_folders_above_it() {
+        let ancestors: Vec<Vec<String>> = folder_list(&ran(TREE)).into_iter().map(|f| f.ancestors).collect();
+        assert_eq!(
+            ancestors,
+            [
+                vec![],
+                vec!["A".to_owned()],
+                vec!["A".to_owned(), "B".to_owned()],
+                vec![]
+            ]
+        );
+    }
+
+    #[test]
+    fn a_folder_knows_whether_it_holds_others() {
+        let holds: Vec<bool> = folder_list(&ran(TREE)).into_iter().map(|f| f.holds).collect();
+        assert_eq!(holds, [true, true, false, false]);
+    }
+
+    #[test]
+    fn a_folder_counts_the_unread_mail_of_its_subfolders_too() {
+        let deep: Vec<u32> = folder_list(&ran(TREE)).into_iter().map(|f| f.deep_unread).collect();
+        assert_eq!(deep, [6, 4, 1, 0]);
     }
 
     #[test]

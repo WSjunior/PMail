@@ -139,6 +139,9 @@ impl DataSource for PMail {
                     name: f.name,
                     depth: f.depth.into(),
                     unread: f.unread.into(),
+                    ancestors: f.ancestors,
+                    holds: f.holds,
+                    deep_unread: f.deep_unread.into(),
                 })
                 .collect::<Vec<_>>()
                 .to_value(),

@@ -86,6 +86,8 @@ component PMail
   state folderName = ""
   // What the toast says once the server made the folder change.
   state folderDone = ""
+  // The folders whose subfolders show, kept across launches; Thunderbird starts every folder closed.
+  state openFolders: string[] = [] persist
   // The message a drag from the list carries, and the folder it is over.
   state dragging = ""
   state dropOver = ""
@@ -144,6 +146,8 @@ component PMail
   derive selectedFlagged = open.filter(m => isFlagged(m, flagOn, flagOff)).length > 0
   derive title = (box == "inbox" ? "Entrada" : box == "vip" ? "VIPs" : box == "flagged" ? "Sinalizados" : box == "sent" ? "Enviados" : box == "archive" ? "Arquivo" : box == "trash" ? "Lixeira" : box.startsWith("id:") ? boxes.filter(f => `id:${f.id}` == box).map(f => f.name).join("") : box)
   derive htmlView = mail.live and open.length > 0 and (pending(page) or page != "")
+  // The account's folders the sidebar shows: those whose every enclosing folder is open.
+  derive shownBoxes = boxes.filter(f => f.ancestors.filter(a => not openFolders.includes(a)).length == 0)
   derive toastKeys = [toastSeq].filter(s => toast != "")
   derive thumbHeight = max(28, listPort * listPort / max(1, listContent + 20))
   derive thumbTop = (listPort - thumbHeight) * min(1, listTop / max(1, listContent + 20 - listPort))
@@ -158,6 +162,9 @@ component PMail
   // New mail, and what another client changed.
   task poll when mail.live
     every(120000, poll)
+  // A message held over a closed folder for a second opens it, as Thunderbird's folder pane does.
+  task openOnHover when dropOver != "" key=dropOver
+    after(1000, openDropOver)
 
   // A link pressed in the message's page opens in the browser; the page never leaves the message.
   action pageSaid(text: string)
@@ -340,6 +347,11 @@ component PMail
     if mail.live and msg != "" and box != `id:${id}`
       leaveId(msg, `move:${id}`)
 
+  action toggleFolder(id: string)
+    openFolders = (openFolders.includes(id) ? openFolders.filter(x => x != id) : openFolders.concat([id]))
+  action openDropOver
+    if dropOver != "" and not openFolders.includes(dropOver) and boxes.filter(f => f.id == dropOver and f.holds).length > 0
+      openFolders = openFolders.concat([dropOver])
   action folderMenuFor(id: string)
     folderMenu = (folderMenu == id ? "" : id)
     folderAsk = ""
@@ -347,6 +359,9 @@ component PMail
     folderMenu = ""
     folderAsk = ""
     folderEdit = `new:${parent}`
+    // A subfolder is named under its parent, which opens for it.
+    if parent != "root" and not openFolders.includes(parent)
+      openFolders = openFolders.concat([parent])
     folderName = ""
     focus("folder-name")
   action renameFolder(id: string, name: string)
@@ -638,10 +653,10 @@ component PMail
                   input id="folder-name" value=folderName input=typeFolder key=folderKey blur=cancelFolder
                     placeholder="Nova pasta" aria-label="Nome da pasta" testId="folder-name" flex=1 min-width=0
                     font-size=13.5 color="#141b2b" background-color="transparent" border-width=0 outline="none" padding=0
-              for f in boxes key=f.id
-                FolderRow(f=f, active=(box == `id:${f.id}`), open=(folderMenu == f.id), asking=(folderAsk == f.id), renaming=(folderEdit == `rename:${f.id}`), draft=folderName, hovered=(dropOver == f.id), pick=pickBox, menu=folderMenuFor, newSub=newFolder, rename=renameFolder, ask=askDeleteFolder, confirm=deleteFolder, cancel=cancelFolder, typed=typeFolder, keyed=folderKey, dropped=dropInto, entered=dragInto, left=dragOut)
+              for f in shownBoxes key=f.id
+                FolderRow(f=f, expanded=openFolders.includes(f.id), toggle=toggleFolder, active=(box == `id:${f.id}`), open=(folderMenu == f.id), asking=(folderAsk == f.id), renaming=(folderEdit == `rename:${f.id}`), draft=folderName, hovered=(dropOver == f.id), pick=pickBox, menu=folderMenuFor, newSub=newFolder, rename=renameFolder, ask=askDeleteFolder, confirm=deleteFolder, cancel=cancelFolder, typed=typeFolder, keyed=folderKey, dropped=dropInto, entered=dragInto, left=dragOut)
                 if folderEdit == `new:${f.id}`
-                  row class=SideItemOn padding-left=(10 + (f.depth + 1) * 16)
+                  row class=SideItemOn padding-left=(26 + (f.depth + 1) * 16)
                     Icon(name="folder", ink="#64748b", size=17)
                     input id="folder-name" value=folderName input=typeFolder key=folderKey blur=cancelFolder
                       placeholder="Nova pasta" aria-label="Nome da pasta" testId="folder-name" flex=1 min-width=0

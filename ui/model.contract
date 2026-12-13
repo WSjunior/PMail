@@ -40,6 +40,10 @@ shape MailFolder
   name: string
   depth: number
   unread: number
+  // The folders it sits in, outermost first; whether it holds others; its unread mail with its subfolders'.
+  ancestors: string[]
+  holds: bool
+  deepUnread: number
 
 // The saved account the account screen fills its form from (data/src/mail.rs, `saved_account`): never its password.
 shape SavedAccount
