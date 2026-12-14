@@ -360,6 +360,7 @@ fn show(shell: &Shared, message: Option<i64>, cx: &mut App) {
             source,
             accounts: profile.clone(),
             books: profile,
+            runner: Arc::new(pmail_app::assistant::Headless),
             files: files_folder(),
             today: chrono::Local::now().date_naive(),
         };

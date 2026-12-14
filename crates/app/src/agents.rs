@@ -193,22 +193,27 @@ fn places() -> Vec<PathBuf> {
     dirs
 }
 
-/// Runs `program` with `args` and what it printed; when it fails, the last line it wrote on stderr. One that takes
-/// longer than `limit` is stopped.
-fn run(program: &Path, args: &[&str], limit: Duration) -> Result<String, String> {
+/// `agent`'s program, where [`find`] sees it.
+pub(crate) fn locate(agent: Agent) -> Option<PathBuf> {
+    find(program(agent))
+}
+
+/// A command for `program` with nothing on stdin and its output piped, its folder and `dirs` first on the PATH: a
+/// program found outside the PATH may need its folder's neighbours (node beside an npm shim).
+pub(crate) fn command(program: &Path, dirs: &[PathBuf]) -> Command {
     let mut command = Command::new(program);
     command
-        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    // A program found outside the PATH may need its folder's neighbours (node beside an npm shim).
-    if let Some(dir) = program.parent() {
-        let path = std::env::var_os("PATH").unwrap_or_default();
-        let joined = std::env::join_paths(std::iter::once(dir.to_path_buf()).chain(std::env::split_paths(&path)));
-        if let Ok(joined) = joined {
-            command.env("PATH", joined);
-        }
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let first = program
+        .parent()
+        .map(Path::to_path_buf)
+        .into_iter()
+        .chain(dirs.iter().cloned());
+    if let Ok(joined) = std::env::join_paths(first.chain(std::env::split_paths(&path))) {
+        command.env("PATH", joined);
     }
     #[cfg(windows)]
     {
@@ -216,6 +221,14 @@ fn run(program: &Path, args: &[&str], limit: Duration) -> Result<String, String>
         const NO_WINDOW: u32 = 0x0800_0000;
         std::os::windows::process::CommandExt::creation_flags(&mut command, NO_WINDOW);
     }
+    command
+}
+
+/// Runs `program` with `args` and what it printed; when it fails, the last line it wrote on stderr. One that takes
+/// longer than `limit` is stopped.
+fn run(program: &Path, args: &[&str], limit: Duration) -> Result<String, String> {
+    let mut command = command(program, &[]);
+    command.args(args);
     let mut child = command.spawn().map_err(|error| error.to_string())?;
     // Each pipe is drained on its own thread, so a full one never holds the program up.
     let drain = |pipe: Option<Box<dyn std::io::Read + Send>>| {
@@ -255,12 +268,12 @@ fn run(program: &Path, args: &[&str], limit: Duration) -> Result<String, String>
     if status.success() {
         return Ok(out);
     }
-    Err(err
-        .lines()
-        .rev()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .map_or_else(|| format!("falhou ({status})"), str::to_owned))
+    Err(last_line(&err).map_or_else(|| format!("falhou ({status})"), str::to_owned))
+}
+
+/// The last line of `text` with something on it: where a program says why it failed.
+pub(crate) fn last_line(text: &str) -> Option<&str> {
+    text.lines().rev().map(str::trim).find(|line| !line.is_empty())
 }
 
 /// Puts a `pmail` command that runs this binary where the agents' shells find it, unless one is there: a link in

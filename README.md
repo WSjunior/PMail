@@ -68,7 +68,8 @@ login, in the tray, without the window (`pmail --background`).
 Claude Code, Codex and Antigravity can work the mailbox through the `pmail` command: search, read, move, mark, draft
 and the agenda, in short answers that cost few tokens (`pmail ajuda` lists them). A draft opens in PMail for you to
 check and send; Ajustes › Agentes decides whether an agent may send or move mail, and installs the plugin that
-teaches the agent the commands. By hand:
+teaches the agent the commands. The ✦ button by the search (Ctrl+J) opens the assistant beside the open message: ask
+there and the agent picked in Ajustes › Agentes does it with the same commands, showing each step. By hand:
 
 ```sh
 claude plugin marketplace add WSjunior/PMail && claude plugin install pmail@pmail

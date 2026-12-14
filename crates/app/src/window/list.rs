@@ -11,7 +11,7 @@ use super::{LIST, MailWindow};
 use crate::icons::icon;
 use crate::inbox::{Bundle, senders};
 use crate::look;
-use crate::source::{Act, Place};
+use crate::source::Act;
 use crate::text::plural;
 
 const CATEGORIES: [(Category, &str, &str); 4] = [
@@ -23,11 +23,7 @@ const CATEGORIES: [(Category, &str, &str); 4] = [
 
 impl MailWindow {
     pub(super) fn list(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let folder_name = self
-            .folders
-            .iter()
-            .find(|f| Place::Folder(f.id.clone()) == self.inbox.place)
-            .map(|f| f.name.as_str());
+        let title = self.place_title();
         let unread = self.inbox.unread();
         let view = self.inbox.view();
         let shown = view.order(&self.inbox.expanded).len();
@@ -83,10 +79,10 @@ impl MailWindow {
                                 div()
                                     .id("list-title")
                                     .test_support()
-                                    .aria_label(self.inbox.title(folder_name))
+                                    .aria_label(title.clone())
                                     .text_size(px(22.))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child(self.inbox.title(folder_name)),
+                                    .child(title),
                             )
                             .child(div().text_size(px(12.)).text_color(rgb(look::MUTED)).child(subtitle)),
                     )

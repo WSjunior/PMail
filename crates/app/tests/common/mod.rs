@@ -15,6 +15,7 @@ use gpui_kit::{
 };
 use pmail_app::accounts::Profile;
 use pmail_app::agents::Seen;
+use pmail_app::assistant::{Ask, Runner, Said};
 use pmail_app::prefs::{Agent, Prefs};
 use pmail_app::source::{
     Account, AccountServer, Accounts, Act, Activity as AgentActivity, Draft, Event, Failure, Folder, GoogleSignIn,
@@ -221,11 +222,42 @@ impl Accounts for FakeAccounts {
     }
 }
 
+/// An agent that says what the test scripted, and keeps what it was asked. It stays on the line after its script,
+/// as a real agent does until it ends.
+#[derive(Default)]
+pub struct ScriptedAgent {
+    pub script: Mutex<Vec<Said>>,
+    pub asked: Mutex<Vec<(Agent, Ask)>>,
+    lines: Mutex<Vec<async_channel::Sender<Said>>>,
+}
+
+impl Runner for ScriptedAgent {
+    fn run(&self, agent: Agent, ask: Ask, said: async_channel::Sender<Said>) {
+        self.asked.lock().expect("the lock").push((agent, ask));
+        for what in self.script.lock().expect("the lock").iter().cloned() {
+            said.send_blocking(what).expect("the window listens");
+        }
+        self.lines.lock().expect("the lock").push(said);
+    }
+}
+
+impl ScriptedAgent {
+    /// What the agent will say to each question from now on.
+    pub fn will_say(&self, script: Vec<Said>) {
+        *self.script.lock().expect("the lock") = script;
+    }
+
+    pub fn asked(&self) -> Vec<(Agent, Ask)> {
+        self.asked.lock().expect("the lock").clone()
+    }
+}
+
 pub struct Harness {
     handle: WindowHandle<Root>,
     pub view: Entity<MailWindow>,
     pub mailbox: Arc<Sample>,
     pub accounts: Arc<FakeAccounts>,
+    pub agent: Arc<ScriptedAgent>,
 }
 
 /// The settings the tests start from: Thunderbird's, except that Send goes at once, without the question.
@@ -355,10 +387,12 @@ fn open_full(
     let books = Arc::new(Profile::over(Arc::new(
         pmail_store::Store::in_memory().expect("an in-memory profile"),
     )));
+    let agent = Arc::new(ScriptedAgent::default());
     let setup = Setup {
         source,
         accounts: accounts.clone(),
         books,
+        runner: agent.clone(),
         // Each test runs in a process of its own, so its files do not meet another test's.
         files: std::env::temp_dir().join(format!("pmail-test-{}", std::process::id())),
         today: today(),
@@ -378,6 +412,7 @@ fn open_full(
         view: view.expect("the window built its view"),
         mailbox,
         accounts,
+        agent,
     }
 }
 

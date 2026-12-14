@@ -274,6 +274,13 @@ agent: `.claude-plugin`, `.codex-plugin` and `.antigravity-plugin`. The reposito
 `.claude-plugin/marketplace.json` for Claude Code and `.agents/plugins/marketplace.json` for Codex; Antigravity
 installs the plugin folder from its GitHub URL.
 
+The window's assistant (✦ in the reader's toolbar, Ctrl+J) is a panel beside the reader. A question runs the agent
+picked in Ajustes › Agentes headless (`app/src/assistant.rs`): `claude -p` with stream-json output and only
+`Bash(pmail:*)` allowed, or `codex exec --json`, in a scratch folder, with this PMail's own folder first on the PATH so
+`pmail` is the running one. The instructions name the open place and message; the JSON stream is read line by line
+into the steps (the commands it ran, shown in grey), the answer and the end, and the session id goes on into the next
+question with the same agent. The window gets its `assistant::Runner` through `Setup`, so the tests script the agent.
+
 ## Updates
 
 CI publishes every push to main as the GitHub release `latest`: one binary per platform (`pmail-linux-x86_64`,

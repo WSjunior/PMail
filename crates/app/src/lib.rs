@@ -11,6 +11,7 @@
 
 pub mod accounts;
 pub mod agents;
+pub mod assistant;
 pub mod body;
 pub mod calendar;
 pub mod cli;
