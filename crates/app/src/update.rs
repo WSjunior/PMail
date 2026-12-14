@@ -192,16 +192,19 @@ pub fn writable(exe: &Path) -> bool {
 }
 
 /// Checks `bytes` against `sha256` and puts them in place of `exe`, keeping the binary they replace; answers where.
+/// With `kept`, the running binary an earlier update already put aside, that one stays kept: `exe` is then a version
+/// that never ran, and is simply replaced.
 ///
 /// # Errors
 /// [`Error::Checksum`] when the bytes are not the release's, [`Error::Swap`] when a file cannot be written or moved;
 /// `exe` is then as it was.
-pub fn swap(exe: &Path, bytes: &[u8], sha256: &str) -> Result<PathBuf, Error> {
+pub fn swap(exe: &Path, bytes: &[u8], sha256: &str, kept: Option<&Path>) -> Result<PathBuf, Error> {
     use std::io::Write as _;
     if sha256_hex(bytes) != sha256 {
         return Err(Error::Checksum);
     }
-    let (new, old) = (sibling(exe, ".new"), old_path(exe));
+    let new = sibling(exe, ".new");
+    let old = kept.map_or_else(|| old_path(exe), Path::to_path_buf);
     let place = || -> std::io::Result<()> {
         let mut file = std::fs::File::create(&new)?;
         file.write_all(bytes)?;
@@ -211,6 +214,12 @@ pub fn swap(exe: &Path, bytes: &[u8], sha256: &str) -> Result<PathBuf, Error> {
         {
             use std::os::unix::fs::PermissionsExt as _;
             std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755))?;
+        }
+        if kept.is_some() {
+            return std::fs::rename(&new, exe);
+        }
+        #[cfg(unix)]
+        {
             // A second name for the running binary, not a rename: between two renames the app's path would be
             // empty. A link moves no bytes; a filesystem without links gets a copy.
             let _ = std::fs::remove_file(&old);
@@ -406,7 +415,7 @@ mod tests {
         let exe = dir.path().join("pmail");
         std::fs::write(&exe, b"old").unwrap();
 
-        swap(&exe, b"new", &sha256_hex(b"new")).unwrap();
+        swap(&exe, b"new", &sha256_hex(b"new"), None).unwrap();
 
         assert_eq!(std::fs::read(&exe).unwrap(), b"new");
     }
@@ -417,9 +426,21 @@ mod tests {
         let exe = dir.path().join("pmail");
         std::fs::write(&exe, b"old").unwrap();
 
-        let old = swap(&exe, b"new", &sha256_hex(b"new")).unwrap();
+        let old = swap(&exe, b"new", &sha256_hex(b"new"), None).unwrap();
 
         assert_eq!(std::fs::read(old).unwrap(), b"old");
+    }
+
+    #[test]
+    fn a_second_swap_keeps_the_binary_the_first_one_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("pmail");
+        std::fs::write(&exe, b"old").unwrap();
+        let old = swap(&exe, b"new", &sha256_hex(b"new"), None).unwrap();
+
+        let kept = swap(&exe, b"newer", &sha256_hex(b"newer"), Some(&old)).unwrap();
+
+        assert_eq!(std::fs::read(kept).unwrap(), b"old");
     }
 
     #[test]
@@ -428,7 +449,7 @@ mod tests {
         let exe = dir.path().join("pmail");
         std::fs::write(&exe, b"old").unwrap();
 
-        let swapped = swap(&exe, b"tampered", &sha256_hex(b"new"));
+        let swapped = swap(&exe, b"tampered", &sha256_hex(b"new"), None);
 
         assert!(matches!(swapped, Err(Error::Checksum)) && std::fs::read(&exe).unwrap() == b"old");
     }
@@ -438,7 +459,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let exe = dir.path().join("pmail");
         std::fs::write(&exe, b"old").unwrap();
-        let old = swap(&exe, b"new", &sha256_hex(b"new")).unwrap();
+        let old = swap(&exe, b"new", &sha256_hex(b"new"), None).unwrap();
 
         rollback(&exe, &old).unwrap();
 
@@ -453,7 +474,7 @@ mod tests {
         let exe = dir.path().join("pmail");
         std::fs::write(&exe, b"old").unwrap();
 
-        swap(&exe, b"new", &sha256_hex(b"new")).unwrap();
+        swap(&exe, b"new", &sha256_hex(b"new"), None).unwrap();
 
         assert_eq!(std::fs::metadata(&exe).unwrap().permissions().mode() & 0o111, 0o111);
     }

@@ -67,6 +67,8 @@ enum Update {
     Installing(Offer),
     /// In place on disk; this process still runs the previous one until it restarts.
     Ready(Offer),
+    /// Handing over to it: the new process is starting.
+    Restarting(Offer),
     /// The download, the swap or the restart into it failed, and why; the banner's button tries it again.
     Failed(Offer, String),
 }
@@ -81,7 +83,7 @@ impl Update {
                 installable: *installable,
             },
             Self::Installing(offer) => Stage::Installing(offer.version.clone()),
-            Self::Ready(offer) => Stage::Ready(offer.version.clone()),
+            Self::Ready(offer) | Self::Restarting(offer) => Stage::Ready(offer.version.clone()),
             Self::Failed(_, reason) => Stage::Failed(reason.clone()),
         })
     }
@@ -177,7 +179,8 @@ fn main() {
                 move |cx, _| window_closed(&shell, cx)
             })
             .detach();
-            if !background {
+            // A profile that did not open has no tray to come back by: the window says why even at login.
+            if !background || !live {
                 show(&shell, None, cx);
             }
             if live {
@@ -358,13 +361,14 @@ fn look_for_updates(shell: &Shared, cx: &mut App) {
 }
 
 /// A newer version was found: installed on its own when the settings say so and PMail may replace its binary,
-/// else offered in the window. One already being installed, or in place, is left alone unless this one is newer.
+/// else offered in the window. One being installed or restarted into is left to finish; one in place gives way only
+/// to a newer one.
 fn offered(shell: &Shared, offer: Offer, asks: &async_channel::Sender<Ask>, cx: &mut App) {
     let state = shell.borrow();
-    if let Update::Installing(underway) | Update::Ready(underway) = &state.update
-        && !update::newer(&offer.version, &underway.version)
-    {
-        return;
+    match &state.update {
+        Update::Installing(_) | Update::Restarting(_) => return,
+        Update::Ready(placed) if !update::newer(&offer.version, &placed.version) => return,
+        _ => {}
     }
     let installable = state.exe.as_deref().is_some_and(update::writable);
     let automatic = state.profile.prefs().updates == Updates::Install;
@@ -378,7 +382,7 @@ fn offered(shell: &Shared, offer: Offer, asks: &async_channel::Sender<Ask>, cx: 
 /// Downloads the version offered (or the one that failed) and puts it in place of this binary; with the window
 /// closed, restarts into it.
 async fn install(shell: &Shared, cx: &mut AsyncApp) {
-    let (offer, exe) = {
+    let (offer, exe, kept) = {
         let state = shell.borrow();
         let offer = match &state.update {
             Update::Available(offer, true) | Update::Failed(offer, _) => offer.clone(),
@@ -387,7 +391,7 @@ async fn install(shell: &Shared, cx: &mut AsyncApp) {
         let Some(exe) = state.exe.clone() else {
             return;
         };
-        (offer, exe)
+        (offer, exe, state.replaced.clone())
     };
     cx.update(|cx| set_update(shell, Update::Installing(offer.clone()), cx));
     let placed = cx
@@ -395,14 +399,13 @@ async fn install(shell: &Shared, cx: &mut AsyncApp) {
             let offer = offer.clone();
             async move {
                 let bytes = update::download(&offer)?;
-                update::swap(&exe, &bytes, &offer.sha256)
+                update::swap(&exe, &bytes, &offer.sha256, kept.as_deref())
             }
         })
         .await;
     let closed = cx.update(|cx| match placed {
         Ok(replaced) => {
-            // A second update over the first keeps the first replaced binary: the one this process runs.
-            shell.borrow_mut().replaced.get_or_insert(replaced);
+            shell.borrow_mut().replaced = Some(replaced);
             set_update(shell, Update::Ready(offer), cx);
             matches!(shell.borrow().window, Window::Closed)
         }
@@ -422,18 +425,13 @@ async fn install(shell: &Shared, cx: &mut AsyncApp) {
 async fn restart(shell: &Shared, cx: &mut AsyncApp) {
     let (exe, open, offer) = {
         let state = shell.borrow();
-        let Update::Ready(offer) = &state.update else {
+        let (Update::Ready(offer), Some(exe)) = (&state.update, &state.exe) else {
             return;
         };
-        (
-            state.exe.clone(),
-            !matches!(state.window, Window::Closed),
-            offer.clone(),
-        )
+        (exe.clone(), !matches!(state.window, Window::Closed), offer.clone())
     };
-    let Some(exe) = exe else {
-        return;
-    };
+    // Once: closing the window while it waits for the new process asks for a restart again.
+    cx.update(|cx| set_update(shell, Update::Restarting(offer.clone()), cx));
     let args: Vec<OsString> = if open {
         Vec::new()
     } else {
@@ -519,11 +517,18 @@ fn watch(shell: &Shared, cx: &mut App) {
                 continue;
             }
             seen = Some(version);
+            // New mail waits in the store for a tray to announce it.
+            let announcing = cx.update(|_| shell.borrow().tray.is_some());
             let reading = profile.clone();
             let (unread, arrived) = cx
                 .background_spawn(async move {
                     let store = reading.store();
-                    (store.inbox_unread().ok(), store.take_arrived().unwrap_or_default())
+                    let arrived = if announcing {
+                        store.take_arrived().unwrap_or_default()
+                    } else {
+                        Vec::new()
+                    };
+                    (store.inbox_unread().ok(), arrived)
                 })
                 .await;
             cx.update(|cx| tell_desktop(&shell, unread, &arrived, cx));
