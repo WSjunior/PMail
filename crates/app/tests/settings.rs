@@ -5,9 +5,10 @@ mod common;
 use std::time::Duration;
 
 use gpui_kit::TestAppContext;
-use pmail_app::prefs::{Prefs, Updates};
+use pmail_app::agents::Seen;
+use pmail_app::prefs::{Agent, Prefs, Updates};
 use pmail_app::source::{Account, AccountServer, Accounts as _, NewAccount, Place};
-use pmail_store::{Endpoint, Security};
+use pmail_store::{Activity, Endpoint, Security};
 
 fn unread(app: &common::Harness, id: &str) -> bool {
     app.stored(&Place::Inbox)
@@ -1047,4 +1048,138 @@ fn choosing_to_be_asked_about_updates_should_turn_automatic_updates_off(cx: &mut
     app.click(cx, "settings-update-ask");
 
     assert_eq!(app.prefs(cx).updates, Updates::Ask);
+}
+
+/// The settings open on Agentes, with Claude Code holding the plugin, Codex found without it and no Antigravity.
+fn on_agents(cx: &mut TestAppContext) -> common::Harness {
+    let app = common::open_with(cx, Prefs::default());
+    *app.accounts.agents.lock().expect("the lock") = vec![
+        Seen {
+            agent: Agent::Claude,
+            found: true,
+            plugin: Some("0.1.0".into()),
+        },
+        Seen {
+            agent: Agent::Codex,
+            found: true,
+            plugin: None,
+        },
+        Seen {
+            agent: Agent::Antigravity,
+            found: false,
+            plugin: None,
+        },
+    ];
+    *app.accounts.activity.lock().expect("the lock") = (
+        vec![("busca".into(), 3), ("movida".into(), 14)],
+        vec![Activity {
+            at: 0,
+            kind: "busca".into(),
+            count: 1,
+            line: "buscar fatura".into(),
+        }],
+    );
+    app.click(cx, "rail-settings");
+    app.click(cx, "settings-agents");
+    app
+}
+
+fn states(app: &common::Harness, cx: &mut TestAppContext) -> [Option<String>; 3] {
+    ["claude", "codex", "antigravity"].map(|agent| app.label(cx, &format!("agent-{agent}-state")))
+}
+
+#[gpui_kit::test]
+fn the_agents_page_should_say_which_agents_have_the_plugin(cx: &mut TestAppContext) {
+    let app = on_agents(cx);
+
+    assert_eq!(
+        states(&app, cx),
+        [
+            Some("Conectado".into()),
+            Some("Encontrado".into()),
+            Some("Não encontrado nesta máquina".into())
+        ]
+    );
+}
+
+#[gpui_kit::test]
+fn installing_the_plugin_should_connect_the_agent(cx: &mut TestAppContext) {
+    let app = on_agents(cx);
+
+    app.click(cx, "agent-codex-install");
+
+    assert_eq!(app.label(cx, "agent-codex-state").as_deref(), Some("Conectado"));
+}
+
+#[gpui_kit::test]
+fn removing_the_plugin_should_leave_the_agent_found(cx: &mut TestAppContext) {
+    let app = on_agents(cx);
+
+    app.click(cx, "agent-claude-remove");
+
+    assert_eq!(app.label(cx, "agent-claude-state").as_deref(), Some("Encontrado"));
+}
+
+#[gpui_kit::test]
+fn copying_the_other_agents_command_should_put_it_on_the_clipboard(cx: &mut TestAppContext) {
+    let app = on_agents(cx);
+
+    app.click(cx, "agent-other-copy");
+
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()).as_deref(),
+        Some(pmail_app::agents::OTHER)
+    );
+}
+
+#[gpui_kit::test]
+fn letting_agents_send_should_save_it(cx: &mut TestAppContext) {
+    let app = on_agents(cx);
+
+    app.click(cx, "settings-agents-send");
+
+    assert!(app.prefs(cx).agents.send);
+}
+
+#[gpui_kit::test]
+fn keeping_agents_from_moving_mail_should_save_it(cx: &mut TestAppContext) {
+    let app = on_agents(cx);
+
+    app.click(cx, "settings-agents-move");
+
+    assert!(!app.prefs(cx).agents.move_delete);
+}
+
+#[gpui_kit::test]
+fn picking_codex_for_the_assistant_should_save_it(cx: &mut TestAppContext) {
+    let app = on_agents(cx);
+
+    app.click(cx, "settings-assistant");
+    app.click(cx, "settings-assistant-codex");
+
+    assert_eq!(app.prefs(cx).agents.assistant, Agent::Codex);
+}
+
+#[gpui_kit::test]
+fn the_agents_page_should_say_what_agents_did_today(cx: &mut TestAppContext) {
+    let app = on_agents(cx);
+
+    assert_eq!(
+        app.label(cx, "agents-today").as_deref(),
+        Some("Hoje: 3 buscas, 14 mensagens movidas")
+    );
+}
+
+#[gpui_kit::test]
+fn the_history_should_list_the_commands_agents_ran(cx: &mut TestAppContext) {
+    let app = on_agents(cx);
+
+    app.click(cx, "agents-history");
+
+    assert!(
+        app.label(cx, "agents-history-0")
+            .is_some_and(|line| line.contains("buscar fatura")),
+        "{:?}",
+        app.label(cx, "agents-history-0")
+    );
 }

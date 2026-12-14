@@ -1026,3 +1026,30 @@ fn the_unread_count_is_every_inbox_unread_message() {
 
     assert_eq!(store.inbox_unread().unwrap(), 2);
 }
+
+#[test]
+fn the_agents_activity_adds_up_each_kind_since_a_time() {
+    let store = store();
+    store.log_activity(100, "movida", 14, "mover 14 → Assinaturas").unwrap();
+    store.log_activity(200, "movida", 2, "arquivar 2").unwrap();
+    store.log_activity(250, "busca", 1, "buscar disney").unwrap();
+    store.log_activity(50, "busca", 1, "buscar antes").unwrap();
+
+    assert_eq!(
+        store.activity_totals(100).unwrap(),
+        [("busca".to_owned(), 1), ("movida".to_owned(), 16)]
+    );
+}
+
+#[test]
+fn the_agents_activity_lists_the_newest_first() {
+    let store = store();
+    store.log_activity(100, "busca", 1, "buscar a").unwrap();
+    store
+        .log_activity(200, "rascunho", 1, "rascunho --responder 9")
+        .unwrap();
+
+    let lines: Vec<String> = store.activity(10).unwrap().into_iter().map(|a| a.line).collect();
+
+    assert_eq!(lines, ["rascunho --responder 9", "buscar a"]);
+}

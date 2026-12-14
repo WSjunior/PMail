@@ -4,6 +4,7 @@
 //! Spark's list. What the person does goes to the [`Mailbox`] off the UI thread; the list changes at once and
 //! reloads after the server answers.
 
+mod assistant;
 mod list;
 mod page;
 mod reader;
@@ -54,6 +55,7 @@ actions!(
         CancelFolder,
         CopyText,
         SelectAllText,
+        ToggleAssistant,
     ]
 );
 
@@ -62,6 +64,8 @@ pub struct Setup {
     pub source: Arc<dyn Mailbox>,
     pub accounts: Arc<dyn Accounts>,
     pub books: Arc<dyn AddressBooks>,
+    /// Runs the assistant's agent.
+    pub runner: Arc<dyn crate::assistant::Runner>,
     /// Where an attachment is written for the system to open it.
     pub files: std::path::PathBuf,
     pub today: chrono::NaiveDate,
@@ -89,6 +93,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-r", ReplyAll, Some("Mail")),
         KeyBinding::new("ctrl-l", Forward, Some("Mail")),
         KeyBinding::new("ctrl-k", FocusSearch, Some("Mail")),
+        KeyBinding::new("ctrl-j", ToggleAssistant, Some("Mail")),
         KeyBinding::new("f5", Refresh, Some("Mail")),
         KeyBinding::new("a", ArchiveMessage, Some("Mail && !Input")),
         KeyBinding::new("delete", TrashMessage, Some("Mail && !Input")),
@@ -173,6 +178,8 @@ pub struct MailWindow {
     search: Entity<InputState>,
     compose: Option<Entity<Compose>>,
     calendar: Entity<CalendarView>,
+    /// The ✦ panel beside the reader.
+    assistant: assistant::Assistant,
     focus: FocusHandle,
     /// The open message's body, by its id, so a resize repaints without reading it again; another message's
     /// replaces it, since bodies are kept in the store.
@@ -227,6 +234,7 @@ impl MailWindow {
             source,
             accounts: accounts_file,
             books,
+            runner,
             files,
             today,
         } = setup;
@@ -245,6 +253,7 @@ impl MailWindow {
             }
         });
         let calendar = cx.new(|cx| CalendarView::new(source.clone(), today, window, cx));
+        let (assistant, assisting) = assistant::Assistant::new(runner, window, cx);
         let live = source.live();
         let mut this = Self {
             accounts: Vec::new(),
@@ -283,6 +292,7 @@ impl MailWindow {
             search,
             compose: None,
             calendar,
+            assistant,
             focus: cx.focus_handle(),
             page: None,
             body: None,
@@ -293,7 +303,7 @@ impl MailWindow {
             failed: None,
             sending: false,
             generation: 0,
-            subscriptions: vec![searching, naming],
+            subscriptions: vec![searching, naming, assisting],
             watch: None,
             seen: 0,
         };
@@ -521,6 +531,16 @@ impl MailWindow {
     fn open_message(&self) -> Option<&Message> {
         let id = self.selected.as_deref()?;
         self.inbox.messages.iter().find(|m| m.id == id)
+    }
+
+    /// The open place's name, as the list's title says it.
+    fn place_title(&self) -> String {
+        let folder_name = self
+            .folders
+            .iter()
+            .find(|f| Place::Folder(f.id.clone()) == self.inbox.place)
+            .map(|f| f.name.as_str());
+        self.inbox.title(folder_name)
     }
 
     /// Asks the source for the place's messages again.
@@ -858,9 +878,14 @@ impl MailWindow {
     ) {
         let live = self.source.live();
         let answered = respond.and_then(|r| self.open_message().map(|m| (r, m)));
-        let draft = answered.map_or_else(Draft::default, |(respond, m)| answer(m, respond, live));
+        let draft = answered.map_or_else(Draft::default, |(respond, m)| Draft::answering(m, respond, live));
         let account = answered.map(|(_, m)| m.account.clone());
         self.open_compose(draft, account, typed, window, cx);
+    }
+
+    /// Opens the compose sheet on `draft`, as a `pmail rascunho` an agent ran asks.
+    pub fn open_draft(&mut self, draft: Draft, window: &mut Window, cx: &mut Context<Self>) {
+        self.compose_draft(draft, None, window, cx);
     }
 
     /// Opens the compose sheet on `draft`; a reply goes from the account the message came to (`account`), anything
@@ -903,6 +928,7 @@ impl MailWindow {
         let respond = draft.answers.as_ref().map(|(_, how)| *how);
         let chosen = account
             .and_then(|account| identities.iter().position(|i| i.account == account))
+            .or_else(|| identities.iter().position(|i| i.id == draft.from))
             .unwrap_or(0);
         let confirm = self.prefs.confirm_send;
         let source = self.source.clone();
@@ -1117,7 +1143,9 @@ impl MailWindow {
             let _ = window.drop_image(image);
         }
         let Some(message) = self.open_message() else { return };
-        let width = (f32::from(window.viewport_size().width) - RAIL - SIDEBAR - 10. - LIST - 2. * READER_PAD).max(240.);
+        let panel = if self.assistant.open { assistant::WIDTH } else { 0. };
+        let width =
+            (f32::from(window.viewport_size().width) - RAIL - SIDEBAR - 10. - LIST - panel - 2. * READER_PAD).max(240.);
         let scale = window.scale_factor();
         let key = BodyKey {
             id: message.id.clone(),
@@ -1246,43 +1274,6 @@ fn file_name(name: &str) -> String {
     }
 }
 
-/// The draft that answers or forwards `m`. A real account's server puts the original below what is typed; the
-/// sample writes it in.
-fn answer(m: &Message, respond: Respond, live: bool) -> Draft {
-    let strip = |subject: &str, prefixes: &[&str]| {
-        let mut s = subject.trim();
-        while let Some(rest) = prefixes.iter().find_map(|p| s.strip_prefix(p)) {
-            s = rest.trim_start();
-        }
-        s.to_owned()
-    };
-    match respond {
-        Respond::Reply | Respond::ReplyAll => Draft {
-            to: if m.reply_to.is_empty() {
-                m.from.address.clone()
-            } else {
-                m.reply_to.clone()
-            },
-            subject: format!("Re: {}", strip(&m.subject, &["Re:", "RE:", "re:"])),
-            answers: Some((m.id.clone(), respond)),
-            ..Draft::default()
-        },
-        Respond::Forward => Draft {
-            subject: format!("Enc: {}", strip(&m.subject, &["Enc:", "ENC:", "Fwd:", "FW:", "Fw:"])),
-            body: if live {
-                String::new()
-            } else {
-                format!(
-                    "\n\n---------- Mensagem encaminhada ----------\nDe: {} <{}>\nAssunto: {}\n\n{}",
-                    m.from.name, m.from.address, m.subject, m.body
-                )
-            },
-            answers: Some((m.id.clone(), respond)),
-            ..Draft::default()
-        },
-    }
-}
-
 impl Focusable for MailWindow {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
@@ -1323,6 +1314,7 @@ impl Render for MailWindow {
             .on_action(cx.listener(|this, _: &CancelFolder, window, cx| this.cancel_folder(window, cx)))
             .on_action(cx.listener(|this, _: &CopyText, _, cx| this.copy_selection(cx)))
             .on_action(cx.listener(|this, _: &SelectAllText, _, cx| this.select_all(cx)))
+            .on_action(cx.listener(|this, _: &ToggleAssistant, window, cx| this.toggle_assistant(window, cx)))
             .relative()
             .flex()
             .size_full()
@@ -1341,7 +1333,10 @@ impl Render for MailWindow {
                 root.when_some(self.contacts.clone(), gpui_kit::ParentElement::child)
             })
             .when(mail, |root| {
-                root.child(self.sidebar(cx)).child(self.list(cx)).child(self.reader(cx))
+                root.child(self.sidebar(cx))
+                    .child(self.list(cx))
+                    .child(self.reader(cx))
+                    .when(self.assistant.open, |root| root.child(self.assistant_panel(cx)))
             })
             .when_some(self.compose.clone(), |root, sheet| {
                 root.child(div().absolute().right(px(24.)).bottom(px(24.)).child(sheet))
@@ -1453,8 +1448,7 @@ impl MailWindow {
 mod tests {
     use pmail_core::{Message, Sender};
 
-    use super::answer;
-    use crate::source::Respond;
+    use crate::source::{Draft, Respond};
 
     fn from_list() -> Message {
         Message {
@@ -1469,7 +1463,10 @@ mod tests {
 
     #[test]
     fn a_reply_goes_to_the_address_the_message_asks_for() {
-        assert_eq!(answer(&from_list(), Respond::Reply, true).to, "lista@example.com");
+        assert_eq!(
+            Draft::answering(&from_list(), Respond::Reply, true).to,
+            "lista@example.com"
+        );
     }
 
     #[test]
@@ -1479,6 +1476,6 @@ mod tests {
             ..from_list()
         };
 
-        assert_eq!(answer(&m, Respond::Reply, true).to, "ana@example.com");
+        assert_eq!(Draft::answering(&m, Respond::Reply, true).to, "ana@example.com");
     }
 }

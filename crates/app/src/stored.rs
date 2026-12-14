@@ -77,7 +77,7 @@ impl Stored {
     }
 
     /// The window's message for a row, in `now`'s day.
-    fn message(row: MessageRow, accounts: &HashMap<i64, Account>, now: &DateTime<Local>) -> Message {
+    fn message_of(row: MessageRow, accounts: &HashMap<i64, Account>, now: &DateTime<Local>) -> Message {
         let received = DateTime::<Utc>::from_timestamp(row.received, 0).unwrap_or_default();
         let stamp = pmail_core::mail::stamp(&received.to_rfc3339(), now);
         let account = accounts.get(&row.account_id);
@@ -122,7 +122,7 @@ impl Stored {
         let accounts: HashMap<i64, Account> = self.accounts_kept().into_iter().map(|a| (a.id, a)).collect();
         let now = Local::now();
         rows.into_iter()
-            .map(|row| Self::message(row, &accounts, &now))
+            .map(|row| Self::message_of(row, &accounts, &now))
             .filter(|m| place.shows(m))
             .collect()
     }
@@ -589,6 +589,12 @@ impl Mailbox for Stored {
         self.store().version()
     }
 
+    fn message(&self, id: &str) -> Result<Message, Failure> {
+        let row = self.row(id)?;
+        let accounts: HashMap<i64, Account> = self.accounts_kept().into_iter().map(|a| (a.id, a)).collect();
+        Ok(Self::message_of(row, &accounts, &Local::now()))
+    }
+
     fn search(&self, text: &str, limit: u32) -> Result<Option<Listing>, Failure> {
         let rows = self.store().search(text, limit).map_err(say)?;
         Ok(Some(Listing {
@@ -778,6 +784,20 @@ mod tests {
         w.store.apply(inbox, &batch(&[("9", 900), ("8", 800)], "s1")).unwrap();
         w.store.refresh_older(inbox, 100, false).unwrap();
         inbox
+    }
+
+    #[test]
+    fn a_message_reads_by_its_id_with_its_account() {
+        let w = world();
+        let (_, inbox) = account(&w, "ana@example.com", Arc::new(Fake::default()), 1);
+        w.store.apply(inbox, &batch(&[("9", 900)], "s1")).unwrap();
+        let id = w.store.list(&Query::Folder(inbox), false, 1).unwrap().0[0]
+            .id
+            .to_string();
+
+        let found = w.stored.message(&id).map(|m| (m.subject, m.account));
+
+        assert_eq!(found, Ok(("Assunto 9".to_owned(), "ana@example.com".to_owned())));
     }
 
     #[test]

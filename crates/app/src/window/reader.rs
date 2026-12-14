@@ -59,6 +59,7 @@ impl MailWindow {
         div()
             .flex()
             .flex_none()
+            .overflow_hidden()
             .items_center()
             .gap(px(10.))
             .pt(px(14.))
@@ -132,6 +133,17 @@ impl MailWindow {
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_flag(cx))),
                 ),
             )
+            .child(
+                look::capsule().child(
+                    if self.assistant.open {
+                        look::capsule_button_in("act-assistant", "sparkle", "Assistente (Ctrl+J)", 0xffffff)
+                            .bg(gpui_kit::rgb(look::BLUE))
+                    } else {
+                        look::capsule_button_in("act-assistant", "sparkle", "Assistente (Ctrl+J)", look::BLUE)
+                    }
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.toggle_assistant(window, cx))),
+                ),
+            )
             .child(div().flex_1())
             .child(
                 div()
@@ -140,6 +152,9 @@ impl MailWindow {
                     .items_center()
                     .gap(px(8.))
                     .w(px(252.))
+                    // A narrow reader (the assistant open beside it) shrinks the search before the capsules.
+                    .flex_shrink_1()
+                    .min_w(px(120.))
                     .h(px(36.))
                     .pl(px(14.))
                     .pr(px(6.))

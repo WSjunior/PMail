@@ -10,11 +10,13 @@ pub mod tray;
 /// The app's name on the desktop: the window's class, the desktop entry and the notifications' sender.
 pub const APP_ID: &str = "dev.wsjunior.pmail";
 
-/// What the tray or a notification asks of the app.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What the tray, a notification or a later launch asks of the app.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     /// Show the window, on this message when there is one.
     Open(Option<i64>),
+    /// Show the window with the compose sheet on this draft, as a command an agent ran asks.
+    Compose(crate::source::Draft),
     /// End PMail.
     Quit,
 }

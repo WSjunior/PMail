@@ -1,0 +1,502 @@
+//! The `pmail` commands an agent (or a person in a terminal) runs on the mail: list, search, read, move, draft and
+//! send. Each answers a few lines of plain text, cheap for an agent to read; the running app carries them out over
+//! its own mailbox (see `main.rs`).
+//!
+//! Message lines are tab-separated: `id`, when it arrived, its marks (`n` unread, `s` flagged), the sender and the
+//! subject. Ids are the ones every other command takes.
+
+use chrono::{DateTime, Duration, Local, NaiveDate, NaiveTime};
+use pmail_core::Message;
+
+use crate::source::{Act, Draft, Folder, Mailbox, Place, Respond};
+
+/// What the settings let an agent do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Allowed {
+    /// Send mail; without it "enviar" becomes a draft for the person to check.
+    pub send: bool,
+    /// Move, archive and delete (always to the trash).
+    pub move_delete: bool,
+}
+
+/// A command's answer.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Reply {
+    pub text: String,
+    pub ok: bool,
+    /// A message to open in the compose sheet, for the person to check and send.
+    pub compose: Option<Draft>,
+    /// What the command did, for the agents' activity: the kind and how many of it (messages moved or marked; one
+    /// search, reading, draft or sending).
+    pub done: Option<(Done, usize)>,
+}
+
+/// The kinds of work the activity counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Done {
+    Searched,
+    Read,
+    Moved,
+    Marked,
+    Drafted,
+    Sent,
+}
+
+impl Done {
+    /// The word the activity's log keeps.
+    #[must_use]
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Searched => "busca",
+            Self::Read => "leitura",
+            Self::Moved => "movida",
+            Self::Marked => "marcada",
+            Self::Drafted => "rascunho",
+            Self::Sent => "envio",
+        }
+    }
+}
+
+/// The commands, for `pmail ajuda` and for an unknown one.
+pub const HELP: &str = "\
+pmail: o seu e-mail pelo terminal (o PMail aberto executa).
+
+  pmail contas                         contas configuradas
+  pmail pastas                         pastas, com id e não lidas
+  pmail listar [onde] [-n 20] [--nao-lidas]
+                                       mensagens: entrada (padrão), sinalizados, enviados,
+                                       arquivo, lixeira, uma conta ou uma pasta (nome ou id)
+  pmail buscar <palavras> [-n 20]      busca em remetente, assunto e texto
+  pmail ler <id> [--max 4000]          cabeçalhos e texto de uma mensagem
+  pmail mover <id>... --para <pasta>   move para uma pasta (nome ou id), arquivo, lixeira ou entrada
+  pmail arquivar <id>...               move para o arquivo
+  pmail apagar <id>...                 move para a lixeira (nunca apaga de vez)
+  pmail marcar <id>... lida|nao-lida|sinalizada|sem-sinal
+  pmail rascunho [--para A] [--cc A] [--assunto S] [--texto T]
+                 [--responder ID | --responder-todos ID | --encaminhar ID]
+                                       abre a mensagem no PMail para conferir e enviar
+  pmail enviar   (os mesmos argumentos) envia, se os Ajustes deixarem; senão vira rascunho
+  pmail agenda [AAAA-MM-DD] [--dias 7] compromissos a partir do dia
+
+Linhas de mensagem: id, data, marcas (n = não lida, s = sinalizada), remetente e assunto,
+separados por tabulação.";
+
+/// How many messages a list shows when the command does not say.
+const SHOWN: usize = 20;
+
+/// How much of a message's text `ler` shows when the command does not say.
+const READ_CHARS: usize = 4000;
+
+/// Whether `word`, a launch's first argument, names a command: the launch then runs it instead of opening PMail.
+#[must_use]
+pub fn is_command(word: &str) -> bool {
+    COMMANDS.contains(&word)
+}
+
+/// The commands [`run`] knows.
+const COMMANDS: &[&str] = &[
+    "ajuda", "contas", "pastas", "listar", "buscar", "ler", "mover", "arquivar", "apagar", "marcar", "rascunho",
+    "enviar", "agenda",
+];
+
+/// Runs the command `args` (without the program's name) on `mailbox`.
+#[must_use]
+pub fn run(args: &[String], mailbox: &dyn Mailbox, allowed: Allowed) -> Reply {
+    let Some((command, rest)) = args.split_first() else {
+        return text(HELP);
+    };
+    let parsed = Args::parse(rest);
+    let result = match command.as_str() {
+        "ajuda" | "--help" | "-h" | "help" => Ok(text(HELP)),
+        "contas" => Ok(text(&mailbox.accounts().join("\n"))),
+        "pastas" => folders(mailbox),
+        "listar" => list(mailbox, &parsed),
+        "buscar" => search(mailbox, &parsed),
+        "ler" => read(mailbox, &parsed),
+        "mover" => move_to(mailbox, &parsed, allowed),
+        "arquivar" => act(mailbox, &parsed.words, &Act::Archive, allowed),
+        "apagar" => act(mailbox, &parsed.words, &Act::Trash, allowed),
+        "marcar" => mark(mailbox, &parsed),
+        "rascunho" => {
+            draft(mailbox, &parsed).map(|d| compose(d, "Rascunho aberto no PMail para você conferir e enviar."))
+        }
+        "enviar" => send(mailbox, &parsed, allowed),
+        "agenda" => agenda(mailbox, &parsed),
+        other => Err(format!("comando desconhecido: {other}. Veja pmail ajuda.")),
+    };
+    result.unwrap_or_else(|error| Reply {
+        text: format!("erro: {error}"),
+        ok: false,
+        ..Reply::default()
+    })
+}
+
+/// A command's words and options: `--name value` pairs (a bare `--flag` is "true") and the rest, in order.
+#[derive(Debug, Default)]
+struct Args {
+    words: Vec<String>,
+    options: Vec<(String, String)>,
+}
+
+impl Args {
+    /// Options that take no value.
+    const FLAGS: [&str; 1] = ["--nao-lidas"];
+
+    fn parse(args: &[String]) -> Self {
+        let mut parsed = Self::default();
+        let mut rest = args.iter();
+        while let Some(arg) = rest.next() {
+            if Self::FLAGS.contains(&arg.as_str()) {
+                parsed.options.push((arg.clone(), "true".into()));
+            } else if arg.starts_with("--") || arg == "-n" {
+                parsed
+                    .options
+                    .push((arg.clone(), rest.next().cloned().unwrap_or_default()));
+            } else {
+                parsed.words.push(arg.clone());
+            }
+        }
+        parsed
+    }
+
+    fn get(&self, name: &str) -> Option<&str> {
+        self.options
+            .iter()
+            .rev()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.as_str())
+    }
+
+    fn number(&self, name: &str, default: usize) -> Result<usize, String> {
+        self.get(name)
+            .map_or(Ok(default), |v| v.parse().map_err(|_| format!("{name} pede um número")))
+    }
+}
+
+fn text(words: &str) -> Reply {
+    Reply {
+        text: words.to_owned(),
+        ok: true,
+        ..Reply::default()
+    }
+}
+
+fn done(words: String, kind: Done, count: usize) -> Reply {
+    Reply {
+        text: words,
+        ok: true,
+        done: Some((kind, count)),
+        ..Reply::default()
+    }
+}
+
+fn compose(draft: Draft, words: &str) -> Reply {
+    Reply {
+        text: words.to_owned(),
+        ok: true,
+        compose: Some(draft),
+        done: Some((Done::Drafted, 1)),
+    }
+}
+
+fn folders(mailbox: &dyn Mailbox) -> Result<Reply, String> {
+    let lines: Vec<String> = mailbox
+        .folders()?
+        .into_iter()
+        .map(|f| {
+            let indent = "  ".repeat(f.depth as usize);
+            let kind = if f.account { " (conta)" } else { "" };
+            format!("{}\t{indent}{}{kind}\t{}", f.id, f.name, f.unread)
+        })
+        .collect();
+    Ok(text(&format!("id\tpasta\tnão lidas\n{}", lines.join("\n"))))
+}
+
+/// The place `name` points at: a list of the sidebar, an account or one of the account's folders.
+fn place(mailbox: &dyn Mailbox, name: &str) -> Result<Place, String> {
+    let fixed = match name.to_lowercase().as_str() {
+        "" | "entrada" | "caixa de entrada" => Some(Place::Inbox),
+        "sinalizados" | "sinalizadas" => Some(Place::Flagged),
+        "enviados" | "enviadas" => Some(Place::Sent),
+        "arquivo" | "arquivados" => Some(Place::Archive),
+        "lixeira" => Some(Place::Trash),
+        _ => None,
+    };
+    if let Some(place) = fixed {
+        return Ok(place);
+    }
+    let folder = folder(mailbox, name)?;
+    Ok(if folder.account {
+        Place::Account(folder.name)
+    } else {
+        Place::Folder(folder.id)
+    })
+}
+
+/// The folder (or account heading) whose id or name is `name`, the name in any case.
+fn folder(mailbox: &dyn Mailbox, name: &str) -> Result<Folder, String> {
+    let all = mailbox.folders()?;
+    if let Some(found) = all.iter().find(|f| f.id == name) {
+        return Ok(found.clone());
+    }
+    let named: Vec<&Folder> = all.iter().filter(|f| f.name.eq_ignore_ascii_case(name)).collect();
+    match named.as_slice() {
+        [one] => Ok((*one).clone()),
+        [] => Err(format!("pasta não encontrada: {name}. Veja pmail pastas.")),
+        _ => Err(format!("há mais de uma pasta {name}: use o id (pmail pastas).")),
+    }
+}
+
+/// One message's line: id, when, marks, sender and subject.
+fn line(m: &Message) -> String {
+    let when = DateTime::from_timestamp(m.received, 0).map_or_else(
+        || format!("{} {}", m.date, m.time),
+        |at| at.with_timezone(&Local).format("%d/%m/%Y %H:%M").to_string(),
+    );
+    let marks = match (m.unread, m.flagged) {
+        (true, true) => "ns",
+        (true, false) => "n",
+        (false, true) => "s",
+        (false, false) => "-",
+    };
+    let from = if m.from.address.is_empty() || m.from.name == m.from.address {
+        m.from.name.clone()
+    } else {
+        format!("{} <{}>", m.from.name, m.from.address)
+    };
+    format!("{}\t{when}\t{marks}\t{from}\t{}", m.id, m.subject)
+}
+
+fn lines(messages: &[Message], more: bool) -> String {
+    if messages.is_empty() {
+        return "nenhuma mensagem".into();
+    }
+    let mut out: Vec<String> = messages.iter().map(line).collect();
+    if more {
+        out.push("… há mais; aumente -n".into());
+    }
+    out.join("\n")
+}
+
+fn list(mailbox: &dyn Mailbox, args: &Args) -> Result<Reply, String> {
+    let shown = args.number("-n", SHOWN)?;
+    let place = place(mailbox, &args.words.join(" "))?;
+    let listing = mailbox.list(&place, u32::try_from(shown.saturating_add(1)).unwrap_or(u32::MAX))?;
+    let unread_only = args.get("--nao-lidas").is_some();
+    let messages: Vec<Message> = listing
+        .messages
+        .into_iter()
+        .filter(|m| place.shows(m) && (!unread_only || m.unread))
+        .collect();
+    let more = listing.more || messages.len() > shown;
+    let shown_messages = &messages[..messages.len().min(shown)];
+    Ok(done(lines(shown_messages, more), Done::Searched, 1))
+}
+
+fn search(mailbox: &dyn Mailbox, args: &Args) -> Result<Reply, String> {
+    let words = args.words.join(" ");
+    if words.trim().is_empty() {
+        return Err("diga o que buscar: pmail buscar <palavras>".into());
+    }
+    let shown = args.number("-n", SHOWN)?;
+    let limit = u32::try_from(shown.saturating_add(1)).unwrap_or(u32::MAX);
+    // A mailbox without a search index (the sample) is searched by reading its inbox.
+    let messages = if let Some(listing) = mailbox.search(&words, limit)? {
+        listing.messages
+    } else {
+        let wanted: Vec<String> = words.split_whitespace().map(str::to_lowercase).collect();
+        mailbox
+            .list(&Place::Inbox, u32::MAX)?
+            .messages
+            .into_iter()
+            .filter(|m| {
+                let seen = format!(
+                    "{} {} {} {} {}",
+                    m.from.name, m.from.address, m.subject, m.preview, m.body
+                )
+                .to_lowercase();
+                wanted.iter().all(|w| seen.contains(w))
+            })
+            .collect()
+    };
+    let more = messages.len() > shown;
+    let found = &messages[..messages.len().min(shown)];
+    Ok(done(lines(found, more), Done::Searched, 1))
+}
+
+fn read(mailbox: &dyn Mailbox, args: &Args) -> Result<Reply, String> {
+    let [id] = args.words.as_slice() else {
+        return Err("diga uma mensagem: pmail ler <id>".into());
+    };
+    let max = args.number("--max", READ_CHARS)?;
+    let m = mailbox.message(id)?;
+    let body = crate::text::readable(&mailbox.body(id)?);
+    let cut: String = body.chars().take(max).collect();
+    let rest = body.chars().count().saturating_sub(max);
+    let mut out = vec![
+        line(&m),
+        format!("De: {} <{}>", m.from.name, m.from.address),
+        format!("Assunto: {}", m.subject),
+    ];
+    if !m.reply_to.is_empty() {
+        out.push(format!("Responder a: {}", m.reply_to));
+    }
+    if let Some(file) = &m.attachment {
+        out.push(format!("Anexo: {} ({})", file.name, file.size));
+    }
+    out.push(String::new());
+    out.push(cut);
+    if rest > 0 {
+        out.push(format!("… mais {rest} caracteres; use --max"));
+    }
+    Ok(done(out.join("\n"), Done::Read, 1))
+}
+
+fn move_to(mailbox: &dyn Mailbox, args: &Args, allowed: Allowed) -> Result<Reply, String> {
+    let to = args
+        .get("--para")
+        .ok_or("diga para onde: pmail mover <id>... --para <pasta>")?;
+    let how = match place(mailbox, to)? {
+        Place::Inbox => Act::ToInbox,
+        Place::Archive => Act::Archive,
+        Place::Trash => Act::Trash,
+        Place::Sent => Act::ToSent,
+        Place::Folder(id) => Act::Move(id),
+        _ => return Err(format!("não dá para mover para {to}")),
+    };
+    act(mailbox, &args.words, &how, allowed)
+}
+
+fn act(mailbox: &dyn Mailbox, ids: &[String], how: &Act, allowed: Allowed) -> Result<Reply, String> {
+    if !allowed.move_delete {
+        return Err("os Ajustes do PMail não deixam agentes mover nem apagar (Ajustes › Agentes)".into());
+    }
+    if ids.is_empty() {
+        return Err("diga quais mensagens (ids)".into());
+    }
+    mailbox.act(how, ids)?;
+    let words = match how {
+        Act::Archive => "arquivada(s)",
+        Act::Trash => "na lixeira",
+        Act::ToInbox => "de volta à entrada",
+        _ => "movida(s)",
+    };
+    Ok(done(
+        format!("{} mensagem(ns) {words}", ids.len()),
+        Done::Moved,
+        ids.len(),
+    ))
+}
+
+fn mark(mailbox: &dyn Mailbox, args: &Args) -> Result<Reply, String> {
+    let Some((how, ids)) = args.words.split_last() else {
+        return Err("pmail marcar <id>... lida|nao-lida|sinalizada|sem-sinal".into());
+    };
+    let act = match how.as_str() {
+        "lida" | "lidas" => Act::Read,
+        "nao-lida" | "nao-lidas" | "não-lida" => Act::Unread,
+        "sinalizada" | "sinalizadas" => Act::Flag,
+        "sem-sinal" => Act::Unflag,
+        other => {
+            return Err(format!(
+                "marca desconhecida: {other} (lida, nao-lida, sinalizada, sem-sinal)"
+            ));
+        }
+    };
+    if ids.is_empty() {
+        return Err("diga quais mensagens (ids)".into());
+    }
+    mailbox.act(&act, ids)?;
+    Ok(done(
+        format!("{} mensagem(ns) marcada(s)", ids.len()),
+        Done::Marked,
+        ids.len(),
+    ))
+}
+
+/// The message the options describe: new, or answering or forwarding the message an option names.
+fn draft(mailbox: &dyn Mailbox, args: &Args) -> Result<Draft, String> {
+    let answering = [
+        ("--responder", Respond::Reply),
+        ("--responder-todos", Respond::ReplyAll),
+        ("--encaminhar", Respond::Forward),
+    ]
+    .into_iter()
+    .find_map(|(name, how)| args.get(name).map(|id| (id, how)));
+    let mut draft = match answering {
+        Some((id, how)) => {
+            let message = mailbox.message(id)?;
+            let mut draft = Draft::answering(&message, how, mailbox.live());
+            // The window's compose sheet starts on this identity: the account the message came to.
+            if let Some(identity) = mailbox.identities().into_iter().find(|i| i.account == message.account) {
+                draft.from = identity.id;
+            }
+            draft
+        }
+        None => Draft::default(),
+    };
+    if let Some(to) = args.get("--para") {
+        to.clone_into(&mut draft.to);
+    }
+    if let Some(cc) = args.get("--cc") {
+        cc.clone_into(&mut draft.cc);
+    }
+    if let Some(subject) = args.get("--assunto") {
+        subject.clone_into(&mut draft.subject);
+    }
+    if let Some(from) = args.get("--de") {
+        let identity = mailbox
+            .identities()
+            .into_iter()
+            .find(|i| i.account.eq_ignore_ascii_case(from) || i.line.to_lowercase().contains(&from.to_lowercase()))
+            .ok_or_else(|| format!("conta não encontrada: {from}. Veja pmail contas."))?;
+        draft.from = identity.id;
+    }
+    let typed = args.get("--texto").unwrap_or_default();
+    // What is typed goes above what the draft already holds (a forwarded message in the sample).
+    draft.body = format!("{typed}{}", draft.body);
+    Ok(draft)
+}
+
+fn send(mailbox: &dyn Mailbox, args: &Args, allowed: Allowed) -> Result<Reply, String> {
+    let draft = draft(mailbox, args)?;
+    if !allowed.send {
+        return Ok(compose(
+            draft,
+            "Os Ajustes não deixam agentes enviar: a mensagem foi aberta no PMail como rascunho para você conferir.",
+        ));
+    }
+    if draft.to.trim().is_empty() {
+        return Err("a mensagem não tem destinatário (--para)".into());
+    }
+    mailbox.send(&draft)?;
+    Ok(done(format!("enviada para {}", draft.to), Done::Sent, 1))
+}
+
+fn agenda(mailbox: &dyn Mailbox, args: &Args) -> Result<Reply, String> {
+    let day = match args.words.first() {
+        Some(day) => {
+            NaiveDate::parse_from_str(day, "%Y-%m-%d").map_err(|_| format!("data inválida: {day} (AAAA-MM-DD)"))?
+        }
+        None => Local::now().date_naive(),
+    };
+    let days = i64::try_from(args.number("--dias", 7)?).unwrap_or(7);
+    let from = day.and_time(NaiveTime::MIN);
+    let events = mailbox.events(from, from + Duration::days(days))?;
+    if events.is_empty() {
+        return Ok(text("nenhum compromisso"));
+    }
+    let mut out = vec!["id\tinício\tfim\ttítulo\tlocal".to_owned()];
+    out.extend(events.iter().map(|e| {
+        let (start, end) = if e.all_day {
+            (e.start.format("%d/%m/%Y").to_string(), "dia todo".to_owned())
+        } else {
+            (
+                e.start.format("%d/%m/%Y %H:%M").to_string(),
+                e.end.format("%H:%M").to_string(),
+            )
+        };
+        format!("{}\t{start}\t{end}\t{}\t{}", e.id, e.title, e.location)
+    }));
+    Ok(text(&out.join("\n")))
+}

@@ -1,0 +1,41 @@
+{
+  "name": "pmail",
+  "version": "0.1.0",
+  "description": "Work your PMail mailbox from the agent: search, read, file, mark and draft mail through the pmail commands, which answer in a few tokens.",
+  "author": {
+    "name": "WSjunior",
+    "url": "https://github.com/WSjunior"
+  },
+  "homepage": "https://github.com/WSjunior/PMail",
+  "repository": "https://github.com/WSjunior/PMail",
+  "license": "MIT",
+  "keywords": [
+    "email",
+    "mail",
+    "imap",
+    "calendar",
+    "pmail"
+  ],
+  "skills": "./skills/",
+  "requires_local_executor": true,
+  "interface": {
+    "displayName": "PMail",
+    "shortDescription": "Your PMail mailbox from the agent",
+    "longDescription": "Search, read, move, mark and draft mail in the PMail desktop app through its pmail commands. Drafts open in PMail for you to check and send; whether an agent may send or move mail is up to PMail's settings.",
+    "developerName": "WSjunior",
+    "category": "Productivity",
+    "capabilities": [
+      "Read",
+      "Write"
+    ],
+    "websiteURL": "https://github.com/WSjunior/PMail",
+    "defaultPrompt": [
+      "What arrived in my inbox today?",
+      "Find the latest invoice and summarize it",
+      "Draft a reply to the last message from Ana"
+    ],
+    "composerIcon": "./assets/logo.png",
+    "logo": "./assets/logo.png",
+    "brandColor": "#2F6BFF"
+  }
+}

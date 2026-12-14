@@ -14,10 +14,12 @@ use gpui_kit::{
     App, AppContext as _, Entity, Focusable as _, TestAppContext, Window, WindowHandle, base::Root, px, size,
 };
 use pmail_app::accounts::Profile;
-use pmail_app::prefs::Prefs;
+use pmail_app::agents::Seen;
+use pmail_app::assistant::{Ask, Runner, Said};
+use pmail_app::prefs::{Agent, Prefs};
 use pmail_app::source::{
-    Account, AccountServer, Accounts, Act, Draft, Event, Failure, Folder, GoogleSignIn, Identity, Listing, Mailbox,
-    NewAccount, NewEvent, Place, Sample, Status,
+    Account, AccountServer, Accounts, Act, Activity as AgentActivity, Draft, Event, Failure, Folder, GoogleSignIn,
+    Identity, Listing, Mailbox, NewAccount, NewEvent, Place, Sample, Status,
 };
 use pmail_app::{MailWindow, Setup};
 use pmail_core::Message;
@@ -57,6 +59,10 @@ pub struct FakeAccounts {
     pub synced: Mutex<Vec<i64>>,
     /// Why each account's last sync failed, for [`Accounts::status`].
     pub failed: Mutex<Vec<(i64, String)>>,
+    /// What [`Accounts::agents`] answers; installing and removing change it.
+    pub agents: Mutex<Vec<Seen>>,
+    /// What [`Accounts::activity`] answers.
+    pub activity: Mutex<AgentActivity>,
 }
 
 impl FakeAccounts {
@@ -194,6 +200,56 @@ impl Accounts for FakeAccounts {
         *self.prefs.lock().expect("the lock") = prefs.clone();
         Ok(())
     }
+
+    fn agents(&self) -> Vec<Seen> {
+        self.agents.lock().expect("the lock").clone()
+    }
+
+    fn set_agent(&self, agent: Agent, install: bool) -> Result<(), Failure> {
+        let mut agents = self.agents.lock().expect("the lock");
+        let seen = agents
+            .iter_mut()
+            .find(|seen| seen.agent == agent && seen.found)
+            .ok_or("o agente não está nesta máquina")?;
+        seen.plugin = install.then(|| "0.1.0".to_owned());
+        Ok(())
+    }
+
+    fn activity(&self, limit: u32) -> AgentActivity {
+        let (totals, mut last) = self.activity.lock().expect("the lock").clone();
+        last.truncate(limit as usize);
+        (totals, last)
+    }
+}
+
+/// An agent that says what the test scripted, and keeps what it was asked. It stays on the line after its script,
+/// as a real agent does until it ends.
+#[derive(Default)]
+pub struct ScriptedAgent {
+    pub script: Mutex<Vec<Said>>,
+    pub asked: Mutex<Vec<(Agent, Ask)>>,
+    lines: Mutex<Vec<async_channel::Sender<Said>>>,
+}
+
+impl Runner for ScriptedAgent {
+    fn run(&self, agent: Agent, ask: Ask, said: async_channel::Sender<Said>) {
+        self.asked.lock().expect("the lock").push((agent, ask));
+        for what in self.script.lock().expect("the lock").iter().cloned() {
+            said.send_blocking(what).expect("the window listens");
+        }
+        self.lines.lock().expect("the lock").push(said);
+    }
+}
+
+impl ScriptedAgent {
+    /// What the agent will say to each question from now on.
+    pub fn will_say(&self, script: Vec<Said>) {
+        *self.script.lock().expect("the lock") = script;
+    }
+
+    pub fn asked(&self) -> Vec<(Agent, Ask)> {
+        self.asked.lock().expect("the lock").clone()
+    }
 }
 
 pub struct Harness {
@@ -201,6 +257,7 @@ pub struct Harness {
     pub view: Entity<MailWindow>,
     pub mailbox: Arc<Sample>,
     pub accounts: Arc<FakeAccounts>,
+    pub agent: Arc<ScriptedAgent>,
 }
 
 /// The settings the tests start from: Thunderbird's, except that Send goes at once, without the question.
@@ -330,10 +387,12 @@ fn open_full(
     let books = Arc::new(Profile::over(Arc::new(
         pmail_store::Store::in_memory().expect("an in-memory profile"),
     )));
+    let agent = Arc::new(ScriptedAgent::default());
     let setup = Setup {
         source,
         accounts: accounts.clone(),
         books,
+        runner: agent.clone(),
         // Each test runs in a process of its own, so its files do not meet another test's.
         files: std::env::temp_dir().join(format!("pmail-test-{}", std::process::id())),
         today: today(),
@@ -353,6 +412,7 @@ fn open_full(
         view: view.expect("the window built its view"),
         mailbox,
         accounts,
+        agent,
     }
 }
 

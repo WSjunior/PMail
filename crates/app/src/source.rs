@@ -110,6 +110,46 @@ pub struct Draft {
     pub answers: Option<(String, Respond)>,
 }
 
+impl Draft {
+    /// The draft that answers or forwards `m`. A real account's server puts the original below what is typed; the
+    /// sample writes it in.
+    #[must_use]
+    pub fn answering(m: &Message, respond: Respond, live: bool) -> Self {
+        let strip = |subject: &str, prefixes: &[&str]| {
+            let mut s = subject.trim();
+            while let Some(rest) = prefixes.iter().find_map(|p| s.strip_prefix(p)) {
+                s = rest.trim_start();
+            }
+            s.to_owned()
+        };
+        match respond {
+            Respond::Reply | Respond::ReplyAll => Draft {
+                to: if m.reply_to.is_empty() {
+                    m.from.address.clone()
+                } else {
+                    m.reply_to.clone()
+                },
+                subject: format!("Re: {}", strip(&m.subject, &["Re:", "RE:", "re:"])),
+                answers: Some((m.id.clone(), respond)),
+                ..Draft::default()
+            },
+            Respond::Forward => Draft {
+                subject: format!("Enc: {}", strip(&m.subject, &["Enc:", "ENC:", "Fwd:", "FW:", "Fw:"])),
+                body: if live {
+                    String::new()
+                } else {
+                    format!(
+                        "\n\n---------- Mensagem encaminhada ----------\nDe: {} <{}>\nAssunto: {}\n\n{}",
+                        m.from.name, m.from.address, m.subject, m.body
+                    )
+                },
+                answers: Some((m.id.clone(), respond)),
+                ..Draft::default()
+            },
+        }
+    }
+}
+
 /// One calendar event, in the person's local time.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Event {
@@ -182,6 +222,23 @@ pub trait Mailbox: Send + Sync + 'static {
     fn folder_delete(&self, id: &str) -> Result<(), Failure>;
     /// Moves whenever what the window shows changed underneath it (a sync brought mail, a body was kept): the
     /// window lists again when it does. A mailbox that never changes on its own stays at 0.
+    /// One message by its id, wherever it is kept.
+    fn message(&self, id: &str) -> Result<Message, Failure> {
+        let mut places = vec![Place::Inbox, Place::Sent, Place::Archive, Place::Trash];
+        places.extend(
+            self.folders()?
+                .into_iter()
+                .filter(|f| !f.account)
+                .map(|f| Place::Folder(f.id)),
+        );
+        for place in places {
+            if let Some(found) = self.list(&place, u32::MAX)?.messages.into_iter().find(|m| m.id == id) {
+                return Ok(found);
+            }
+        }
+        Err("Mensagem não encontrada".into())
+    }
+
     fn version(&self) -> u64 {
         0
     }
@@ -294,7 +351,17 @@ pub trait Accounts: Send + Sync + 'static {
     /// The app's settings.
     fn prefs(&self) -> Prefs;
     fn save_prefs(&self, prefs: &Prefs) -> Result<(), Failure>;
+    /// The coding agents on this machine and PMail's plugin in each. Runs their commands: off the UI thread.
+    fn agents(&self) -> Vec<crate::agents::Seen>;
+    /// Installs PMail's plugin in `agent`, or removes it. Blocks while the agent works: off the UI thread.
+    fn set_agent(&self, agent: crate::prefs::Agent, install: bool) -> Result<(), Failure>;
+    /// What agents did through the `pmail` commands: today's totals by kind, and the last `limit` commands, newest
+    /// first.
+    fn activity(&self, limit: u32) -> Activity;
 }
+
+/// What agents did through the `pmail` commands: today's totals by kind, and their last commands, newest first.
+pub type Activity = (Vec<(String, u64)>, Vec<pmail_store::Activity>);
 
 /// The sample mailbox: the fixed inbox, mail moved and sent while the app runs, and a week of events around `today`.
 pub struct Sample {

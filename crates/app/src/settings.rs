@@ -12,20 +12,25 @@ use std::sync::Arc;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::radio::Radio;
+use gpui_kit::component::switch::Switch;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AppContext as _, ClickEvent, Context, Div, Entity, EventEmitter, FontWeight, InteractiveElement as _,
     IntoElement, KeyBinding, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, TestSupportExt as _, Window, actions, div, px, rgb, rgba,
+    Subscription, TestSupportExt as _, Window, actions, anchored, deferred, div, px, rgb, rgba,
 };
 use pmail_store::{Endpoint, Kind, Security};
 
+use crate::agents::{self, Seen};
 use crate::icons::icon;
 use crate::look;
-use crate::prefs::{Prefs, Updates};
+use crate::prefs::{Agent, Prefs, Updates};
 use crate::source::{Account, AccountServer, Accounts, Failure, NewAccount};
 
 actions!(settings, [CloseSettings]);
+
+/// How many of the agents' last commands "Ver histórico" lists.
+const HISTORY: u32 = 50;
 
 pub fn bind_keys(cx: &mut gpui_kit::App) {
     cx.bind_keys([KeyBinding::new("escape", CloseSettings, Some("Settings"))]);
@@ -35,6 +40,8 @@ pub fn bind_keys(cx: &mut gpui_kit::App) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pane {
     General,
+    /// "Agentes": the coding agents that work the mailbox, what they may do and what they did.
+    Agents,
     /// "Configurações da conta": the account's name and identity.
     Account(i64),
     /// "Configurações do servidor".
@@ -49,7 +56,7 @@ impl Pane {
     const fn account(self) -> Option<i64> {
         match self {
             Self::Account(id) | Self::Server(id) | Self::Composition(id) => Some(id),
-            Self::General | Self::AddAccount => None,
+            Self::General | Self::Agents | Self::AddAccount => None,
         }
     }
 }
@@ -179,8 +186,29 @@ pub struct SettingsView {
     manual: bool,
     add_server: ServerFields,
     add_note: Note,
+    /// The Agentes page's state.
+    agents: AgentsPage,
     focus: gpui_kit::FocusHandle,
     _subscriptions: Vec<Subscription>,
+}
+
+/// What Ajustes › Agentes shows and is doing.
+#[derive(Default)]
+struct AgentsPage {
+    /// The agents on this machine, once looked for.
+    seen: Option<Vec<Seen>>,
+    /// The agent whose plugin is being installed or removed.
+    busy: Option<Agent>,
+    /// Why installing or removing an agent's plugin failed.
+    note: Option<(Agent, String)>,
+    /// "Copiar comando" was clicked.
+    copied: bool,
+    /// What agents did: today's totals by kind and the last commands.
+    activity: crate::source::Activity,
+    /// "Ver histórico" is open.
+    history: bool,
+    /// The assistant's agent list is open.
+    picking: bool,
 }
 
 impl SettingsView {
@@ -256,6 +284,7 @@ impl SettingsView {
             manual: false,
             add_server,
             add_note: None,
+            agents: AgentsPage::default(),
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         };
@@ -287,7 +316,51 @@ impl SettingsView {
         if let Some(id) = pane.account() {
             self.load(id, window, cx);
         }
+        if pane == Pane::Agents {
+            self.look_for_agents(cx);
+        }
         cx.notify();
+    }
+
+    /// Looks for the agents and reads their activity, off the UI thread: the agents' own commands answer slowly.
+    fn look_for_agents(&mut self, cx: &mut Context<Self>) {
+        let accounts = self.accounts.clone();
+        cx.spawn(async move |this, cx| {
+            let (seen, activity) = cx
+                .background_spawn(async move { (accounts.agents(), accounts.activity(HISTORY)) })
+                .await;
+            this.update(cx, |this, cx| {
+                this.agents.seen = Some(seen);
+                this.agents.activity = activity;
+                cx.notify();
+            })
+        })
+        .detach();
+    }
+
+    /// Installs PMail's plugin in `agent`, or removes it, then looks again.
+    fn set_agent(&mut self, agent: Agent, install: bool, cx: &mut Context<Self>) {
+        if self.agents.busy.is_some() {
+            return;
+        }
+        self.agents.busy = Some(agent);
+        self.agents.note = None;
+        cx.notify();
+        let accounts = self.accounts.clone();
+        cx.spawn(async move |this, cx| {
+            let done = cx
+                .background_spawn(async move { accounts.set_agent(agent, install) })
+                .await;
+            this.update(cx, |this, cx| {
+                this.agents.busy = None;
+                if let Err(error) = done {
+                    this.agents.note = Some((agent, error));
+                }
+                this.look_for_agents(cx);
+                cx.notify();
+            })
+        })
+        .detach();
     }
 
     /// Fills the account pages from the kept account.
@@ -719,6 +792,7 @@ impl SettingsView {
         let name = |id: i64| self.stored(id).map_or_else(String::new, |a| a.name.clone());
         match self.pane {
             Pane::General => "Geral".into(),
+            Pane::Agents => "Agentes".into(),
             Pane::Account(id) => format!("Configurações da conta - {}", name(id)),
             Pane::Server(_) => "Configurações do servidor".into(),
             Pane::Composition(_) => "Redação e endereçamento".into(),
@@ -773,6 +847,11 @@ impl SettingsView {
                 item("settings-general".into(), Pane::General, cx)
                     .child(icon("gear", 0x64748b, 16.))
                     .child("Geral"),
+            )
+            .child(
+                item("settings-agents".into(), Pane::Agents, cx)
+                    .child(icon("sparkle", 0x64748b, 16.))
+                    .child("Agentes"),
             )
             .child(look::panel_heading("Contas"))
             .children(accounts)
@@ -873,6 +952,279 @@ impl SettingsView {
                             ),
                     ),
             )
+            .into_any_element()
+    }
+
+    fn agents_page(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = &self.prefs.agents;
+        div()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .text_color(rgb(look::LABEL))
+                    .child("Deixe o Claude Code, o Codex ou o Antigravity ler e organizar seu e-mail pelo PMail."),
+            )
+            .child(section("Agentes nesta máquina"))
+            .child(self.agents_card(cx))
+            .child(section("Permissões"))
+            .child(card(vec![
+                switch_row(
+                    "settings-agents-send",
+                    "Agentes podem enviar e-mail",
+                    "Desligado: “enviar” vira rascunho para você conferir",
+                    p.send,
+                    cx.listener(|this, on: &bool, _, cx| this.change(|p| p.agents.send = *on, cx)),
+                ),
+                switch_row(
+                    "settings-agents-move",
+                    "Agentes podem mover e apagar",
+                    "Apagar sempre vai para a Lixeira",
+                    p.move_delete,
+                    cx.listener(|this, on: &bool, _, cx| this.change(|p| p.agents.move_delete = *on, cx)),
+                ),
+            ]))
+            .child(section("Assistente da janela"))
+            .child(card(vec![self.assistant_row(cx), self.activity_row(cx)]))
+            .into_any_element()
+    }
+
+    /// The agents found, each with its plugin's state, then the command for any other agent.
+    fn agents_card(&self, cx: &mut Context<Self>) -> Div {
+        let mut rows: Vec<AnyElement> = match &self.agents.seen {
+            None => vec![
+                card_row()
+                    .text_color(rgb(look::MUTED))
+                    .child("Procurando os agentes…")
+                    .into_any_element(),
+            ],
+            Some(seen) => seen.iter().map(|seen| self.agent_row(seen, cx)).collect(),
+        };
+        rows.push(
+            agent_line(
+                "?",
+                0xb6bfcf,
+                "Outro agente",
+                "Comando para instalar manualmente".into(),
+            )
+            .child(
+                look::plain_button(
+                    "agent-other-copy",
+                    if self.agents.copied {
+                        "Copiado"
+                    } else {
+                        "Copiar comando"
+                    },
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(agents::OTHER.to_owned()));
+                    this.agents.copied = true;
+                    cx.notify();
+                })),
+            )
+            .into_any_element(),
+        );
+        card(rows)
+    }
+
+    /// Which agent the window's assistant runs, picked from a list.
+    fn assistant_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let picker = self.agents.picking.then(|| {
+            let items = [(Agent::Claude, "claude"), (Agent::Codex, "codex")].map(|(agent, key)| {
+                look::menu_item(
+                    SharedString::from(format!("settings-assistant-{key}")),
+                    agents::name(agent),
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.agents.picking = false;
+                    this.change(|p| p.agents.assistant = agent, cx);
+                    cx.notify();
+                }))
+            });
+            div().relative().h_0().child(
+                deferred(
+                    anchored().snap_to_window_with_margin(px(8.)).child(
+                        look::menu("settings-assistant-menu")
+                            .children(items)
+                            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                                this.agents.picking = false;
+                                cx.notify();
+                            })),
+                    ),
+                )
+                .with_priority(1),
+            )
+        });
+        card_row()
+            .child(div().flex_1().child("Agente usado no painel ✦"))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        look::plain_button("settings-assistant", agents::name(self.prefs.agents.assistant))
+                            .gap(px(6.))
+                            .child(icon("chevron", look::MUTED, 12.))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.agents.picking = !this.agents.picking;
+                                cx.notify();
+                            })),
+                    )
+                    .children(picker),
+            )
+            .into_any_element()
+    }
+
+    /// Today's activity of the agents, and the history of their commands under it when open.
+    fn activity_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let (totals, last) = &self.agents.activity;
+        let history = last.iter().enumerate().map(|(n, done)| {
+            let when = chrono::DateTime::from_timestamp(done.at, 0).map_or_else(String::new, |at| {
+                at.with_timezone(&chrono::Local).format("%d/%m %H:%M").to_string()
+            });
+            let line = format!("{when}  pmail {}", done.line);
+            div()
+                .id(SharedString::from(format!("agents-history-{n}")))
+                .test_support()
+                .aria_label(line.clone())
+                .py(px(2.))
+                .font_family(look::MONO)
+                .text_size(px(12.))
+                .text_color(rgb(look::LABEL))
+                .truncate()
+                .child(line)
+        });
+        div()
+            .flex()
+            .flex_col()
+            .child(
+                card_row()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .child("Atividade dos agentes")
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .text_color(rgb(look::MUTED))
+                                    .child(text_of("agents-today", agents::today(totals))),
+                            ),
+                    )
+                    .child(
+                        look::plain_button(
+                            "agents-history",
+                            if self.agents.history {
+                                "Ocultar histórico"
+                            } else {
+                                "Ver histórico"
+                            },
+                        )
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.agents.history = !this.agents.history;
+                            cx.notify();
+                        })),
+                    ),
+            )
+            .when(self.agents.history, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .px(px(16.))
+                        .pb(px(12.))
+                        .when(last.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .text_color(rgb(look::MUTED))
+                                    .child("Nenhum comando de agente ainda"),
+                            )
+                        })
+                        .children(history),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// An agent's row: what it is, whether PMail's plugin is in it, and the button that installs or removes it.
+    fn agent_row(&self, seen: &Seen, cx: &mut Context<Self>) -> AnyElement {
+        let agent = seen.agent;
+        let (key, letter, tile, install) = match agent {
+            Agent::Claude => ("claude", "C", 0xd97757, "Instalar plugin"),
+            Agent::Codex => ("codex", "X", 0x111111, "Instalar plugin"),
+            Agent::Antigravity => ("antigravity", "A", 0x4c7df0, "Instalar skill"),
+        };
+        let (state, detail) = match (&seen.plugin, seen.found, agent) {
+            (Some(version), _, Agent::Antigravity) => ("Conectado", format!("Skill PMail {version} instalada")),
+            (Some(version), _, _) => (
+                "Conectado",
+                format!("Plugin PMail {version} instalado pelo marketplace"),
+            ),
+            (None, true, Agent::Claude) => ("Encontrado", "Encontrado em ~/.claude".to_owned()),
+            (None, true, Agent::Codex) => ("Encontrado", "Encontrado em ~/.codex".to_owned()),
+            (None, true, Agent::Antigravity) => ("Encontrado", "Encontrado; instala a skill PMail".to_owned()),
+            (None, false, _) => (
+                "Não encontrado nesta máquina",
+                "Não encontrado nesta máquina".to_owned(),
+            ),
+        };
+        let busy = self.agents.busy == Some(agent);
+        let marker = div()
+            .id(SharedString::from(format!("agent-{key}-state")))
+            .test_support()
+            .aria_label(state);
+        let action: AnyElement = if busy {
+            div()
+                .text_color(rgb(look::MUTED))
+                .child(if seen.plugin.is_some() {
+                    "Removendo…"
+                } else {
+                    "Instalando…"
+                })
+                .into_any_element()
+        } else if seen.plugin.is_some() {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .child(div().text_size(px(12.5)).text_color(rgb(0x15803d)).child("✓ Conectado"))
+                .child(
+                    look::plain_button(SharedString::from(format!("agent-{key}-remove")), "Remover")
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_agent(agent, false, cx))),
+                )
+                .into_any_element()
+        } else if seen.found {
+            look::accent_button(SharedString::from(format!("agent-{key}-install")), install)
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_agent(agent, true, cx)))
+                .into_any_element()
+        } else {
+            div().into_any_element()
+        };
+        let failed = self
+            .agents
+            .note
+            .as_ref()
+            .filter(|(which, _)| *which == agent)
+            .map(|(_, why)| why.clone());
+        div()
+            .flex()
+            .flex_col()
+            .child(
+                agent_line(letter, tile, agents::name(agent), detail)
+                    .when(!seen.found, |row| row.opacity(0.55))
+                    .child(marker)
+                    .child(action),
+            )
+            .when_some(failed, |d, why| {
+                d.child(
+                    div()
+                        .pb(px(10.))
+                        .child(note("agent-note", format!("Não deu certo: {why}"), Tone::Bad, 62.)),
+                )
+            })
             .into_any_element()
     }
 
@@ -1359,6 +1711,7 @@ impl Render for SettingsView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let page = match self.pane {
             Pane::General => self.general(cx),
+            Pane::Agents => self.agents_page(cx),
             Pane::Account(id) => self.account(id, cx),
             Pane::Server(id) => self.server_page(id, cx),
             Pane::Composition(_) => self.composition(cx),
@@ -1587,6 +1940,82 @@ fn valid(address: &str) -> bool {
 fn input(placeholder: &str, window: &mut Window, cx: &mut Context<SettingsView>) -> Entity<InputState> {
     let placeholder = placeholder.to_owned();
     cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
+}
+
+/// A white card of rows split by hairlines, as Ajustes › Agentes groups its settings.
+fn card(rows: Vec<AnyElement>) -> Div {
+    let last = rows.len().saturating_sub(1);
+    div()
+        .flex()
+        .flex_col()
+        .rounded(px(12.))
+        .border_1()
+        .border_color(rgba(0x14285014))
+        .bg(rgb(0xffffff))
+        .children(rows.into_iter().enumerate().map(|(n, row)| {
+            div()
+                .when(n < last, |d| d.border_b_1().border_color(rgba(0x14285010)))
+                .child(row)
+        }))
+}
+
+/// One row of a [`card`]: its content in a line, the control at the right.
+fn card_row() -> Div {
+    div().flex().items_center().gap(px(12.)).px(px(16.)).py(px(12.))
+}
+
+/// An agent's row in Ajustes › Agentes: its letter on the agent's colour, its name and what PMail has in it; the
+/// caller adds the button.
+fn agent_line(letter: &'static str, tile: u32, name: &'static str, detail: String) -> Div {
+    card_row()
+        .child(
+            div()
+                .size(px(30.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(8.))
+                .bg(rgb(tile))
+                .text_color(rgb(0xffffff))
+                .font_weight(FontWeight::BOLD)
+                .child(letter),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .child(name)
+                .child(div().text_size(px(12.5)).text_color(rgb(look::MUTED)).child(detail)),
+        )
+}
+
+/// A [`card`] row with a label, a grey line under it and a switch at the right.
+fn switch_row(
+    id: &'static str,
+    label: &'static str,
+    detail: &'static str,
+    on: bool,
+    toggle: impl Fn(&bool, &mut Window, &mut gpui_kit::App) + 'static,
+) -> AnyElement {
+    card_row()
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .child(label)
+                .child(div().text_size(px(12.5)).text_color(rgb(look::MUTED)).child(detail)),
+        )
+        .child(
+            Switch::new(SharedString::from(id))
+                .accessibility_label(label)
+                .checked(on)
+                .on_click(toggle),
+        )
+        .into_any_element()
 }
 
 /// The row of buttons under a form, lined up with its fields.

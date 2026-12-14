@@ -26,7 +26,8 @@ Where and how everything is kept, the sync engine and the sign-in flows: [docs/a
   `inbox.rs` builds the list's sections, groups, tabs and search, `body.rs` paints a message's HTML, `look.rs` the
   colours, fonts, avatars and capsules, and the pieces the screens share (the side panels' glass, rows and headings,
   the forms' rows and fields), `icons.rs` serves `assets/icons`. `main.rs` only opens the profile (or the sample with
-  `--sample`) and the window, so the UI tests drive the same view.
+  `--sample`) and the window, so the UI tests drive the same view, or hands a command (`cli.rs`, see "Agents" in the
+  architecture) to the running PMail. `plugins/pmail` is the agents' plugin and skill for those commands.
 - `core/` (`pmail-core`): the mail model, with no I/O: messages, folders and sync batches (`sync.rs`), contacts and
   vCard (`contact.rs`, `vcard.rs`), the cleaned page a message's HTML is shown in (`html.rs`) and the list's dates,
   sizes and addresses (`mail.rs`). The app depends on it, never the other way.
