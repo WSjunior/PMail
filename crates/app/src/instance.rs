@@ -4,7 +4,7 @@
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
-use std::io;
+use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -56,6 +56,7 @@ impl Primary {
                         break;
                     }
                     match call {
+                        // Answered by closing the call, once the window is asked for.
                         Ok(_) => show(),
                         Err(error) => {
                             eprintln!("pmail: later launches will not reach this one ({error})");
@@ -81,7 +82,7 @@ impl Serving {
         self.stop.store(true, Ordering::Release);
         // The thread waits in accept: a call of its own wakes it to see the flag.
         if let Ok(name) = name(&self.folder) {
-            let _ = Stream::connect(name);
+            let _ = call(name);
         }
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
@@ -113,7 +114,7 @@ pub fn claim(folder: &Path, show: bool) -> io::Result<Claim> {
         }
         Err(TryLockError::WouldBlock) => {
             if show {
-                Stream::connect(name(&folder)?)?;
+                call(name(&folder)?)?;
             }
             Ok(Claim::Handed)
         }
@@ -131,6 +132,14 @@ fn name(folder: &Path) -> io::Result<Name<'static>> {
     } else {
         socket_file(folder).to_fs_name::<GenericFilePath>()
     }
+}
+
+/// Calls the profile's process and waits for it to answer by closing the call. A call closed before the process takes
+/// it is lost on Windows (a named pipe the client already left is reset and waited on again).
+fn call(name: Name<'_>) -> io::Result<()> {
+    let mut stream = Stream::connect(name)?;
+    let _ = stream.read(&mut [0]);
+    Ok(())
 }
 
 fn socket_file(folder: &Path) -> PathBuf {
