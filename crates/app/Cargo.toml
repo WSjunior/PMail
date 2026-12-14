@@ -1,0 +1,93 @@
+# PMail's desktop app: the window, drawn with GPUI through gpui-kit.
+[package]
+name = "pmail-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "pmail"
+path = "src/main.rs"
+
+[dependencies]
+pmail-autoconfig.workspace = true
+pmail-carddav.workspace = true
+pmail-core.workspace = true
+pmail-ews.workspace = true
+pmail-google.workspace = true
+pmail-imap.workspace = true
+pmail-store.workspace = true
+# Reads and forgets the Google token older versions kept in the system keyring, once, when moving it in.
+keyring = "4.2.0"
+# The error type GPUI's AssetSource returns.
+anyhow = "1"
+# The app's settings, kept as JSON in the profile.
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+gpui-kit = "0.13.0"
+# One PMail per profile: a later launch asks the running one, over a local socket (a named pipe on Windows), to
+# bring its window forward.
+interprocess = "2.4.11"
+# Hands the socket thread's requests to the window's thread.
+async-channel = "2.5.0"
+# A message's HTML body, laid out with its CSS and painted on the CPU: wry embeds a child webview only under X11 on
+# Linux, and the app runs on Wayland.
+# Floats: mail lays tables side by side with align="left"; complex scripts: Arabic, Hebrew and Indic text shaped.
+blitz-dom = { version = "0.3.0-beta.7", features = ["floats", "complex-scripts"] }
+blitz-html = "0.3.0-beta.7"
+blitz-paint = "0.3.0-beta.7"
+blitz-traits = "0.3.0-beta.7"
+# Reads whether a table lays out fixed, to size the columns Blitz leaves to the first row; the version Blitz uses.
+style = { package = "stylo", version = "0.25.0" }
+anyrender = "0.16.0"
+# Paints, on the CPU, the few parts of a body the window cannot draw itself: gradients, shadows, filters, and
+# shapes and pictures inside rounded clips.
+anyrender_vello_cpu = "0.20.0"
+# The brushes, images and blend modes in Blitz's recorded scene; the version anyrender uses.
+peniko = "0.6.1"
+# The frame gpui's RenderImage holds; the version gpui-kit's GPUI uses.
+image = { version = "0.25", default-features = false, features = ["png"] }
+smallvec = "1"
+# Decodes the data: addresses mail pictures are often written as.
+data-url = "0.3.2"
+# Fetches a body's pictures, stylesheets and fonts.
+ureq.workspace = true
+rustls.workspace = true
+# The shapes Blitz paints, as the recorded scene holds them; the version anyrender uses.
+kurbo = "0.13.1"
+# Reads a font's family name, for the window's text system to draw a run in it; the version parley reads fonts with.
+skrifa = "0.50.0"
+# Reads whether a laid-out box clips its overflow; the version blitz-dom lays out with, without features of its own
+# (its default float layout changes the style struct stylo_taffy builds).
+taffy = { version = "0.16.1", default-features = false }
+# Registers the embedded fonts in the font context Blitz lays bodies out with; the version blitz-dom uses.
+parley = "0.14.0"
+# The desktop side: the tray icon's PNG decoded to pixels, and its errors.
+thiserror.workspace = true
+# The sha256 an update's binary is checked against.
+ring = "0.17.14"
+
+# The tray icon is a StatusNotifierItem served on the session bus, and notifications go over the same bus: no GTK.
+# Without ksni's default `tokio`: it would swap zbus's executor for every user of it.
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = { version = "0.3.9", default-features = false, features = ["async-io", "blocking"] }
+# zbus 6 dropped the blocking API the tray's threads use; 5.19 is the latest 5.x, the one ksni uses.
+zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }
+
+# The tray icon and its balloons through the shell, and starting at login under the user's Run key; the versions GPUI
+# uses.
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-registry = "0.6"
+
+[dev-dependencies]
+base64.workspace = true
+tempfile.workspace = true
+gpui-kit = { version = "0.13.0", features = ["test-support"] }
+# The fake Google sign-in's wait, ended by the test.
+futures = "0.3.34"
+
+[lints]
+workspace = true

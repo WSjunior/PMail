@@ -1,0 +1,134 @@
+# Publishes every push to main as the release `latest`, which PMail's updater reads (crates/app/src/update.rs): one
+# binary per platform and, last, the manifest `pmail-latest.json` with the version and each file's sha256. Nothing is
+# published unless the checks pass.
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Runs queue rather than cancel: a cancelled run could stop between the binaries and the manifest.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+
+  # The release's version, worked out once: the app crate's version and the commit count (as `build.rs` sums it when
+  # building locally). The binaries get it as PMAIL_RELEASE and the manifest says the same.
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.sum.outputs.version }}
+    steps:
+      # The whole history: a shallow clone counts 1 commit.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: sum
+        run: |
+          crate=$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "pmail-app") | .version')
+          echo "version=$crate.$(git rev-list --count HEAD)" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            asset: pmail-linux-x86_64
+            exe: ""
+          - os: windows-latest
+            asset: pmail-windows-x86_64.exe
+            exe: ".exe"
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libasound2-dev libfontconfig-dev libfreetype-dev libwayland-dev \
+            libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan-dev libzstd-dev mold
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          key: dist
+      # The `dist` profile: fat LTO, for the binary people run.
+      - run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            mold -run cargo build --locked --profile dist -p pmail-app
+          else
+            cargo build --locked --profile dist -p pmail-app
+          fi
+        env:
+          PMAIL_RELEASE: ${{ needs.version.outputs.version }}
+          PMAIL_GOOGLE_CLIENT_ID: ${{ secrets.PMAIL_GOOGLE_CLIENT_ID }}
+          PMAIL_GOOGLE_CLIENT_SECRET: ${{ secrets.PMAIL_GOOGLE_CLIENT_SECRET }}
+      - run: |
+          mkdir out
+          cp "target/dist/pmail${{ matrix.exe }}" "out/${{ matrix.asset }}"
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: ${{ matrix.asset }}
+          path: out/*
+          retention-days: 1
+
+  publish:
+    needs: [checks, version, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          path: out
+          merge-multiple: true
+      - name: Manifest
+        env:
+          version: ${{ needs.version.outputs.version }}
+        run: |
+          cd out
+          for f in pmail-*; do sha256sum "$f" > "$f.sha256"; done
+          jq -n --arg version "$version" --arg commit "$GITHUB_SHA" \
+            '{version: $version, commit: $commit, files: [inputs | capture("^(?<sha>[0-9a-f]{64})  (?<name>.+)$") | {(.name): .sha}] | add}' \
+            -R pmail-*.sha256 > pmail-latest.json
+          cat pmail-latest.json
+      # The manifest goes up last: until it changes, PMail still sees the previous sha and refuses a binary that does
+      # not match, rather than installing half of a release.
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(jq -r .version out/pmail-latest.json)
+          title="PMail $version"
+          notes=$(cat <<'NOTES'
+          ## PMail para desktop
+
+          Cliente de e-mail para Windows e Linux (Wayland), com Exchange, Gmail e qualquer servidor IMAP.
+
+          | Sistema | Arquivo |
+          |---|---|
+          | Windows (x64) | `pmail-windows-x86_64.exe` |
+          | Linux (x64) | `pmail-linux-x86_64` (`chmod +x` e execute) |
+
+          Instalado, o PMail se atualiza sozinho por esta página (ou só avisa, se você escolher em Configurações > Geral). Os binários não são assinados; confira pelo `.sha256` ao lado de cada arquivo.
+          NOTES
+          )
+          notes+=$'\n\n'"Versão $version ($GITHUB_SHA)."
+          gh release view latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh release create latest --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest --title "$title" --notes "$notes"
+          cd out
+          gh release upload latest pmail-linux-x86_64 pmail-windows-x86_64.exe pmail-*.sha256 --repo "$GITHUB_REPOSITORY" --clobber
+          gh release edit latest --repo "$GITHUB_REPOSITORY" --title "$title" --notes "$notes"
+          gh release upload latest pmail-latest.json --repo "$GITHUB_REPOSITORY" --clobber
+          # The tag stays `latest` (the updater reads it) and points at the commit published.
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/latest" -f sha="$GITHUB_SHA" -F force=true >/dev/null

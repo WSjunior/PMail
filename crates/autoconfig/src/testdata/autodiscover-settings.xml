@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Autodiscover xmlns="http://schemas.microsoft.com/exchange/autodiscover/responseschema/2006">
+  <Response xmlns="http://schemas.microsoft.com/exchange/autodiscover/outlook/responseschema/2006a">
+    <User>
+      <DisplayName>Ana Souza</DisplayName>
+      <LegacyDN>/o=Example/ou=Exchange Administrative Group/cn=Recipients/cn=ana</LegacyDN>
+      <AutoDiscoverSMTPAddress>ana@example.com</AutoDiscoverSMTPAddress>
+      <DeploymentId>00000000-0000-0000-0000-000000000000</DeploymentId>
+    </User>
+    <Account>
+      <AccountType>email</AccountType>
+      <Action>settings</Action>
+      <MicrosoftOnline>False</MicrosoftOnline>
+      <Protocol>
+        <Type>EXPR</Type>
+        <Server>external.example.com</Server>
+        <ASUrl>https://external.example.com/EWS/Exchange.asmx</ASUrl>
+        <EwsUrl>https://external.example.com/EWS/Exchange.asmx</EwsUrl>
+      </Protocol>
+      <Protocol>
+        <Type>EXCH</Type>
+        <Server>ex01.example.local</Server>
+        <ASUrl>https://mail.example.com/EWS/Exchange.asmx</ASUrl>
+        <EwsUrl>https://mail.example.com/EWS/Exchange.asmx</EwsUrl>
+      </Protocol>
+      <Protocol>
+        <Type>WEB</Type>
+        <Internal>
+          <OWAUrl AuthenticationMethod="Basic, Fba">https://mail.example.com/owa/</OWAUrl>
+          <Protocol>
+            <Type>EXCH</Type>
+            <ASUrl>https://inner.example.com/EWS/Exchange.asmx</ASUrl>
+          </Protocol>
+        </Internal>
+      </Protocol>
+    </Account>
+  </Response>
+</Autodiscover>

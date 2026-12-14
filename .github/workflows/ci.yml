@@ -1,0 +1,49 @@
+# Checks a pull request: format, lints and tests on Linux and Windows. The release workflow runs it too, on every
+# push to main, before publishing.
+name: CI
+
+on:
+  pull_request:
+  workflow_call:
+  workflow_dispatch:
+
+# A newer push to the same pull request replaces the run under way. Called from the release, the group carries the
+# caller's name, so it never waits on the caller's own group.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # What GPUI links against, and mold to link the test binaries faster.
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libasound2-dev libfontconfig-dev libfreetype-dev libwayland-dev \
+            libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan-dev libzstd-dev mold
+      # rustup reads rust-toolchain.toml (the pinned toolchain, with rustfmt and clippy) on the first cargo.
+      - uses: Swatinem/rust-cache@v2.9.3
+      - uses: taiki-e/install-action@v2.91.1
+        with:
+          tool: cargo-nextest
+      - run: cargo fmt --all --check
+      - run: mold -run cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: mold -run cargo nextest run --locked --workspace
+      - run: mold -run cargo test --locked --workspace --doc
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2.9.3
+      - uses: taiki-e/install-action@v2.91.1
+        with:
+          tool: cargo-nextest
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo nextest run --locked --workspace

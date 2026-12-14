@@ -1,0 +1,25 @@
+# pmail-ews: reaches an Exchange server through EWS (SOAP over HTTPS, NTLM), as a library the app, the tray and
+# the account setup call.
+[package]
+name = "pmail-ews"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+pmail-core.workspace = true
+base64.workspace = true
+chrono.workspace = true
+ntlmclient = "0.2"
+roxmltree.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+rustls.workspace = true
+ureq.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

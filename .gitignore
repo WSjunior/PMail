@@ -1,19 +1,21 @@
 # Rust
-target/
+/target/
 
-# Bun / Node
-node_modules/
+# The Exact checkout from before the move to GPUI, kept locally for its upstream pull requests
+/.exact/
 
-# Exact (shells de build e caches gerados)
-.exact/
-out/
-
-# Segredos locais (senha de app, tokens)
+# Local secrets (app passwords, tokens)
 .env
 .env.*
 *.p12
 
-# Artefatos de agentes
+# Local build settings (linker, nightly flags)
+/.cargo/config.toml
+
+# Agent artifacts
 docs/superpowers/
 .superpowers/
 .claude/settings.local.json
+
+# Editor
+/.vscode/
