@@ -14,10 +14,11 @@ use gpui_kit::{
     App, AppContext as _, Entity, Focusable as _, TestAppContext, Window, WindowHandle, base::Root, px, size,
 };
 use pmail_app::accounts::Profile;
-use pmail_app::prefs::Prefs;
+use pmail_app::agents::Seen;
+use pmail_app::prefs::{Agent, Prefs};
 use pmail_app::source::{
-    Account, AccountServer, Accounts, Act, Draft, Event, Failure, Folder, GoogleSignIn, Identity, Listing, Mailbox,
-    NewAccount, NewEvent, Place, Sample, Status,
+    Account, AccountServer, Accounts, Act, Activity as AgentActivity, Draft, Event, Failure, Folder, GoogleSignIn,
+    Identity, Listing, Mailbox, NewAccount, NewEvent, Place, Sample, Status,
 };
 use pmail_app::{MailWindow, Setup};
 use pmail_core::Message;
@@ -57,6 +58,10 @@ pub struct FakeAccounts {
     pub synced: Mutex<Vec<i64>>,
     /// Why each account's last sync failed, for [`Accounts::status`].
     pub failed: Mutex<Vec<(i64, String)>>,
+    /// What [`Accounts::agents`] answers; installing and removing change it.
+    pub agents: Mutex<Vec<Seen>>,
+    /// What [`Accounts::activity`] answers.
+    pub activity: Mutex<AgentActivity>,
 }
 
 impl FakeAccounts {
@@ -193,6 +198,26 @@ impl Accounts for FakeAccounts {
     fn save_prefs(&self, prefs: &Prefs) -> Result<(), Failure> {
         *self.prefs.lock().expect("the lock") = prefs.clone();
         Ok(())
+    }
+
+    fn agents(&self) -> Vec<Seen> {
+        self.agents.lock().expect("the lock").clone()
+    }
+
+    fn set_agent(&self, agent: Agent, install: bool) -> Result<(), Failure> {
+        let mut agents = self.agents.lock().expect("the lock");
+        let seen = agents
+            .iter_mut()
+            .find(|seen| seen.agent == agent && seen.found)
+            .ok_or("o agente não está nesta máquina")?;
+        seen.plugin = install.then(|| "0.1.0".to_owned());
+        Ok(())
+    }
+
+    fn activity(&self, limit: u32) -> AgentActivity {
+        let (totals, mut last) = self.activity.lock().expect("the lock").clone();
+        last.truncate(limit as usize);
+        (totals, last)
     }
 }
 

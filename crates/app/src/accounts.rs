@@ -425,6 +425,32 @@ impl Accounts for Profile {
         }
         Ok(())
     }
+
+    fn agents(&self) -> Vec<crate::agents::Seen> {
+        crate::agents::look()
+    }
+
+    fn set_agent(&self, agent: prefs::Agent, install: bool) -> Result<(), Failure> {
+        crate::agents::set(agent, install)
+    }
+
+    fn activity(&self, limit: u32) -> crate::source::Activity {
+        let midnight = chrono::Local::now()
+            .date_naive()
+            .and_time(chrono::NaiveTime::MIN)
+            .and_local_timezone(chrono::Local)
+            .earliest()
+            .map_or(0, |at| at.timestamp());
+        let totals = self.store().activity_totals(midnight).unwrap_or_else(|error| {
+            eprintln!("pmail: the agents' activity did not read ({error})");
+            Vec::new()
+        });
+        let last = self.store().activity(limit).unwrap_or_else(|error| {
+            eprintln!("pmail: the agents' history did not read ({error})");
+            Vec::new()
+        });
+        (totals, last)
+    }
 }
 
 impl AddressBooks for Profile {

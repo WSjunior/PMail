@@ -235,6 +235,13 @@ fn an_unknown_command_fails_and_points_to_the_help() {
 }
 
 #[test]
+fn a_search_counts_once_in_the_agents_history_however_much_it_finds() {
+    let reply = run(&sample(), "listar -n 5", ALL);
+
+    assert_eq!(reply.done.map(|(kind, count)| (kind.key(), count)), Some(("busca", 1)));
+}
+
+#[test]
 fn a_launch_runs_a_command_only_when_its_first_word_is_one() {
     assert_eq!(
         ["buscar", "--background", "ajuda", "fatura"].map(cli::is_command),

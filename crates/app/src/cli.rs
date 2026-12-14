@@ -26,7 +26,8 @@ pub struct Reply {
     pub ok: bool,
     /// A message to open in the compose sheet, for the person to check and send.
     pub compose: Option<Draft>,
-    /// What the command did, for the agents' activity: the kind and how many messages.
+    /// What the command did, for the agents' activity: the kind and how many of it (messages moved or marked; one
+    /// search, reading, draft or sending).
     pub done: Option<(Done, usize)>,
 }
 
@@ -289,7 +290,7 @@ fn list(mailbox: &dyn Mailbox, args: &Args) -> Result<Reply, String> {
         .collect();
     let more = listing.more || messages.len() > shown;
     let shown_messages = &messages[..messages.len().min(shown)];
-    Ok(done(lines(shown_messages, more), Done::Searched, shown_messages.len()))
+    Ok(done(lines(shown_messages, more), Done::Searched, 1))
 }
 
 fn search(mailbox: &dyn Mailbox, args: &Args) -> Result<Reply, String> {
@@ -320,7 +321,7 @@ fn search(mailbox: &dyn Mailbox, args: &Args) -> Result<Reply, String> {
     };
     let more = messages.len() > shown;
     let found = &messages[..messages.len().min(shown)];
-    Ok(done(lines(found, more), Done::Searched, found.len()))
+    Ok(done(lines(found, more), Done::Searched, 1))
 }
 
 fn read(mailbox: &dyn Mailbox, args: &Args) -> Result<Reply, String> {

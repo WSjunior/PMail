@@ -192,7 +192,7 @@ fn a_draft_an_agent_opens_should_go_from_the_identity_it_names(cx: &mut TestAppC
 
     let view = app.view.clone();
     app.act(cx, |window, cx| {
-        view.update(cx, |view, cx| view.open_draft(draft, window, cx))
+        view.update(cx, |view, cx| view.open_draft(draft, window, cx));
     });
 
     assert_eq!(

@@ -351,7 +351,17 @@ pub trait Accounts: Send + Sync + 'static {
     /// The app's settings.
     fn prefs(&self) -> Prefs;
     fn save_prefs(&self, prefs: &Prefs) -> Result<(), Failure>;
+    /// The coding agents on this machine and PMail's plugin in each. Runs their commands: off the UI thread.
+    fn agents(&self) -> Vec<crate::agents::Seen>;
+    /// Installs PMail's plugin in `agent`, or removes it. Blocks while the agent works: off the UI thread.
+    fn set_agent(&self, agent: crate::prefs::Agent, install: bool) -> Result<(), Failure>;
+    /// What agents did through the `pmail` commands: today's totals by kind, and the last `limit` commands, newest
+    /// first.
+    fn activity(&self, limit: u32) -> Activity;
 }
+
+/// What agents did through the `pmail` commands: today's totals by kind, and their last commands, newest first.
+pub type Activity = (Vec<(String, u64)>, Vec<pmail_store::Activity>);
 
 /// The sample mailbox: the fixed inbox, mail moved and sent while the app runs, and a week of events around `today`.
 pub struct Sample {
