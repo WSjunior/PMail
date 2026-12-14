@@ -4,6 +4,9 @@
 //! a tray shows the icon. `--background` starts that way, without the window (how the login entry starts it);
 //! `--sample` opens the sample mailbox over an empty profile, to try the app without touching the accounts.
 
+// A release build on Windows is a windowed program: no console opens beside it, at login or from a shortcut.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::ffi::OsString;

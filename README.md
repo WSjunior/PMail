@@ -20,6 +20,12 @@ Moved from [Exact](https://github.com/expo/exact), Expo's Rust app framework, to
 - How PMail compares with Thunderbird, area by area: [docs/thunderbird.md](docs/thunderbird.md).
 - Thunderbird's keyboard shortcuts: Ctrl+N new message, Ctrl+R reply, Ctrl+Shift+R reply all, Ctrl+L forward, Ctrl+K search, F5 refresh, A archive, Delete, S flag, M read/unread, F/B or the arrows for the next and previous message, N/P for the next and previous unread, Ctrl+Enter send, Escape close.
 
+## Download
+
+Every push to `main` that passes the checks is published as the [`latest` release](https://github.com/WSjunior/PMail/releases/tag/latest):
+`pmail-windows-x86_64.exe` and `pmail-linux-x86_64`. Once running, PMail updates itself from there (Settings >
+General can make it ask first instead).
+
 ## Running
 
 ```sh
