@@ -63,6 +63,19 @@ StatusNotifierItem over D-Bus (KDE, Waybar, the GNOME AppIndicator extension), w
 it sits in the notification area. Settings > General turns off keeping it in the tray, and turns on starting PMail at
 login, in the tray, without the window (`pmail --background`).
 
+## Agents
+
+Claude Code, Codex and Antigravity can work the mailbox through the `pmail` command: search, read, move, mark, draft
+and the agenda, in short answers that cost few tokens (`pmail ajuda` lists them). A draft opens in PMail for you to
+check and send; Ajustes › Agentes decides whether an agent may send or move mail, and installs the plugin that
+teaches the agent the commands. By hand:
+
+```sh
+claude plugin marketplace add WSjunior/PMail && claude plugin install pmail@pmail
+codex plugin marketplace add WSjunior/PMail && codex plugin add pmail@pmail
+agy plugin install https://github.com/WSjunior/PMail/tree/main/plugins/pmail
+```
+
 ## Accounts
 
 - Exchange (EWS): mail, calendar and contacts.

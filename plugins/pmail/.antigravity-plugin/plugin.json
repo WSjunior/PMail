@@ -1,0 +1,20 @@
+{
+  "name": "pmail",
+  "version": "0.1.0",
+  "description": "Work your PMail mailbox from the agent: search, read, file, mark and draft mail through the pmail commands, which answer in a few tokens.",
+  "author": {
+    "name": "WSjunior",
+    "url": "https://github.com/WSjunior"
+  },
+  "homepage": "https://github.com/WSjunior/PMail",
+  "repository": "https://github.com/WSjunior/PMail",
+  "license": "MIT",
+  "keywords": [
+    "email",
+    "mail",
+    "imap",
+    "calendar",
+    "pmail"
+  ],
+  "logo": "assets/logo.png"
+}

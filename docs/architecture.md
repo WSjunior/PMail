@@ -48,6 +48,10 @@ forward, and ends before opening the store. Two processes would otherwise run tw
 and an account's turn (below) only orders the threads of one process. The lock goes with the process, so a crash
 leaves nothing to clean up.
 
+The socket also takes the agents' commands (below): a call writes one line, `show` or `run` and the command's
+arguments as JSON after a tab, and reads until the first PMail closes it, the answer (`{ok, text}`) for `run`. Each
+call is answered on a thread of its own.
+
 ## The database
 
 The tables are created on first open and upgraded by `PRAGMA user_version` (`store/src/schema.rs`); every write
@@ -116,8 +120,16 @@ Sending a message adds its recipients to "Endereços coletados" when no book has
 
 ### `prefs`
 
-Settings that belong to no account, as `key → value`. `app.settings` holds the Geral screen as JSON: `autoRead`,
-`readDelay`, `readSeconds`, `confirmSend` (`app/src/prefs.rs`).
+Settings that belong to no account, as `key → value`. `app.settings` holds the settings screen as JSON: `autoRead`,
+`readDelay`, `readSeconds`, `confirmSend`, the desktop's and the updates' choices, and `agents`: whether agents may
+send (`send`, off by default) and move or delete (`moveDelete`, on), and which one the window's assistant runs
+(`assistant`) (`app/src/prefs.rs`).
+
+### `activity`
+
+One row per command an agent ran that found, read or changed mail: when (`at`), what (`kind`: `busca`, `leitura`,
+`movida`, `marcada`, `rascunho`, `envio`), how many messages (`count`) and the command line, cut to 200 characters.
+Ajustes › Agentes shows today's totals and the history from it.
 
 ## Getting mail: the sync engine
 
@@ -242,6 +254,25 @@ a new window; "Sair" ends the process.
   summary.
 - `app/src/desktop/autostart.rs`: starting at login with `--background` (an XDG autostart entry, or the user's `Run`
   key on Windows), written as the setting says.
+
+## Agents
+
+Agents (Claude Code, Codex, Antigravity, or anything that runs a command) work the mailbox through the binary itself:
+a first argument that names a command (`pmail buscar fatura`, `pmail ler 42`, `pmail rascunho --responder 42`) runs
+it in the profile's PMail over the instance socket, starting `pmail --background` when none runs, prints the answer
+and ends. `app/src/cli.rs` parses and runs the commands against the same `Mailbox` the window uses, so a command and
+the window always agree. Answers are built to cost few tokens: one tab-separated line per message (id, date, marks,
+sender, subject), a message's text as plain paragraphs cut at 4000 characters, and errors as one `erro:` line on
+stderr with exit code 1.
+
+The settings' `agents` decide what a command may change: with sending off, `pmail enviar` opens the message in the
+window's compose sheet instead, as `pmail rascunho` always does; with moving off, `mover`, `arquivar` and `apagar`
+fail. `apagar` only moves to the trash.
+
+`plugins/pmail` is the plugin that teaches an agent the commands (`skills/pmail/SKILL.md`), with a manifest for each
+agent: `.claude-plugin`, `.codex-plugin` and `.antigravity-plugin`. The repository is its marketplace:
+`.claude-plugin/marketplace.json` for Claude Code and `.agents/plugins/marketplace.json` for Codex; Antigravity
+installs the plugin folder from its GitHub URL.
 
 ## Updates
 

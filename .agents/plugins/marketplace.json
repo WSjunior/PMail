@@ -1,0 +1,20 @@
+{
+  "name": "pmail",
+  "interface": {
+    "displayName": "PMail"
+  },
+  "plugins": [
+    {
+      "name": "pmail",
+      "source": {
+        "source": "local",
+        "path": "./plugins/pmail"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}
