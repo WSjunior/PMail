@@ -32,9 +32,6 @@ use pmail_app::{MailWindow, Setup, bind_keys, icons, look, newmail};
 /// How often the store is looked at for new mail: a counter read, the inbox only queried once it moved.
 const WATCH: Duration = Duration::from_secs(2);
 
-/// How many new messages one look reads; past [`newmail::SUMMARY_ABOVE`] they become one summary anyway.
-const ARRIVED_LIMIT: u32 = 50;
-
 /// After a look for updates that failed (no network yet at login), the next one comes sooner than [`update::EVERY`].
 const CHECK_AGAIN: Duration = Duration::from_mins(10);
 
@@ -52,10 +49,42 @@ struct Shell {
     events: async_channel::Sender<Event>,
     /// This binary, read before an update replaces it (on Linux the running file's path then reads "(deleted)").
     exe: Option<PathBuf>,
-    /// The newer version found, not yet installed.
-    offer: Option<Offer>,
+    /// Where a newer version stands; the window's banner shows it.
+    update: Update,
     /// The binary an installed update replaced, put back if the new one does not start.
     replaced: Option<PathBuf>,
+    /// The unread count the tray shows.
+    unread: u64,
+}
+
+/// Where a newer version stands.
+#[derive(Clone)]
+enum Update {
+    /// None newer than this binary.
+    Current,
+    /// Found and left to the person, and whether PMail may put it in place itself.
+    Available(Offer, bool),
+    Installing(Offer),
+    /// In place on disk; this process still runs the previous one until it restarts.
+    Ready(Offer),
+    /// The download, the swap or the restart into it failed, and why; the banner's button tries it again.
+    Failed(Offer, String),
+}
+
+impl Update {
+    /// The banner's words for it.
+    fn stage(&self) -> Option<Stage> {
+        Some(match self {
+            Self::Current => return None,
+            Self::Available(offer, installable) => Stage::Available {
+                version: offer.version.clone(),
+                installable: *installable,
+            },
+            Self::Installing(offer) => Stage::Installing(offer.version.clone()),
+            Self::Ready(offer) => Stage::Ready(offer.version.clone()),
+            Self::Failed(_, reason) => Stage::Failed(reason.clone()),
+        })
+    }
 }
 
 /// The mail window, from the app's side.
@@ -126,8 +155,9 @@ fn main() {
         instance: None,
         events,
         exe: std::env::current_exe().ok(),
-        offer: None,
+        update: Update::Current,
         replaced: None,
+        unread: 0,
     }));
     gpui_kit::application()
         .with_assets(icons::Assets)
@@ -270,7 +300,7 @@ fn window_closed(shell: &Shared, cx: &mut App) {
     }
     let stays =
         state.live && state.profile.prefs().desktop.keep_in_tray && state.tray.as_ref().is_some_and(Tray::online);
-    let ready = state.replaced.is_some();
+    let ready = matches!(state.update, Update::Ready(_));
     drop(state);
     if !stays {
         quit(shell, cx);
@@ -289,8 +319,10 @@ fn serve(shell: &Shared, primary: instance::Primary) {
     }));
 }
 
-/// Shows `stage` in the window; none takes the word away.
-fn tell(stage: Option<Stage>, cx: &mut App) {
+/// Moves the update to `now`, and the window's banner with it.
+fn set_update(shell: &Shared, now: Update, cx: &mut App) {
+    let stage = now.stage();
+    shell.borrow_mut().update = now;
     cx.update_global::<Banner, _>(|banner, _| banner.stage = stage);
 }
 
@@ -326,55 +358,56 @@ fn look_for_updates(shell: &Shared, cx: &mut App) {
 }
 
 /// A newer version was found: installed on its own when the settings say so and PMail may replace its binary,
-/// else offered in the window.
+/// else offered in the window. One already being installed, or in place, is left alone unless this one is newer.
 fn offered(shell: &Shared, offer: Offer, asks: &async_channel::Sender<Ask>, cx: &mut App) {
-    let underway = cx.global::<Banner>().stage.clone();
-    if matches!(&underway, Some(Stage::Installing(v) | Stage::Ready(v)) if !update::newer(&offer.version, v)) {
+    let state = shell.borrow();
+    if let Update::Installing(underway) | Update::Ready(underway) = &state.update
+        && !update::newer(&offer.version, &underway.version)
+    {
         return;
     }
-    let mut state = shell.borrow_mut();
     let installable = state.exe.as_deref().is_some_and(update::writable);
     let automatic = state.profile.prefs().updates == Updates::Install;
-    let version = offer.version.clone();
-    state.offer = Some(offer);
     drop(state);
+    set_update(shell, Update::Available(offer, installable), cx);
     if automatic && installable {
         let _ = asks.try_send(Ask::Install);
-    } else {
-        tell(Some(Stage::Available { version, installable }), cx);
     }
 }
 
-/// Downloads the version found and puts it in place of this binary; with the window closed, restarts into it.
+/// Downloads the version offered (or the one that failed) and puts it in place of this binary; with the window
+/// closed, restarts into it.
 async fn install(shell: &Shared, cx: &mut AsyncApp) {
     let (offer, exe) = {
         let state = shell.borrow();
-        (state.offer.clone(), state.exe.clone())
+        let offer = match &state.update {
+            Update::Available(offer, true) | Update::Failed(offer, _) => offer.clone(),
+            _ => return,
+        };
+        let Some(exe) = state.exe.clone() else {
+            return;
+        };
+        (offer, exe)
     };
-    let (Some(offer), Some(exe)) = (offer, exe) else {
-        return;
-    };
-    let version = offer.version.clone();
-    cx.update(|cx| tell(Some(Stage::Installing(version.clone())), cx));
+    cx.update(|cx| set_update(shell, Update::Installing(offer.clone()), cx));
     let placed = cx
-        .background_spawn(async move {
-            let bytes = update::download(&offer)?;
-            update::swap(&exe, &bytes, &offer.sha256)
+        .background_spawn({
+            let offer = offer.clone();
+            async move {
+                let bytes = update::download(&offer)?;
+                update::swap(&exe, &bytes, &offer.sha256)
+            }
         })
         .await;
     let closed = cx.update(|cx| match placed {
         Ok(replaced) => {
-            let mut state = shell.borrow_mut();
-            state.offer = None;
             // A second update over the first keeps the first replaced binary: the one this process runs.
-            state.replaced.get_or_insert(replaced);
-            let closed = matches!(state.window, Window::Closed);
-            drop(state);
-            tell(Some(Stage::Ready(version)), cx);
-            closed
+            shell.borrow_mut().replaced.get_or_insert(replaced);
+            set_update(shell, Update::Ready(offer), cx);
+            matches!(shell.borrow().window, Window::Closed)
         }
         Err(error) => {
-            tell(Some(Stage::Failed(error.to_string())), cx);
+            set_update(shell, Update::Failed(offer, error.to_string()), cx);
             false
         }
     });
@@ -387,9 +420,16 @@ async fn install(shell: &Shared, cx: &mut AsyncApp) {
 /// waits for its sign of life, then ends. A new binary that does not come up is put back by the previous one, and
 /// this process carries on as it was.
 async fn restart(shell: &Shared, cx: &mut AsyncApp) {
-    let (exe, open) = {
+    let (exe, open, offer) = {
         let state = shell.borrow();
-        (state.exe.clone(), !matches!(state.window, Window::Closed))
+        let Update::Ready(offer) = &state.update else {
+            return;
+        };
+        (
+            state.exe.clone(),
+            !matches!(state.window, Window::Closed),
+            offer.clone(),
+        )
     };
     let Some(exe) = exe else {
         return;
@@ -430,7 +470,7 @@ async fn restart(shell: &Shared, cx: &mut AsyncApp) {
         shell.borrow().profile.resume();
         start_tray(shell, cx);
         eprintln!("pmail: the new version did not start: {say}");
-        tell(Some(Stage::Failed(say)), cx);
+        set_update(shell, Update::Failed(offer, say), cx);
     });
 }
 
@@ -449,8 +489,7 @@ fn start_tray(shell: &Shared, cx: &mut App) {
         let started = cx.background_spawn(async move { tray::start(events) }).await;
         cx.update(|cx| match started {
             Ok(tray) => {
-                let unread = shell.borrow().profile.store().inbox_unread().unwrap_or(0);
-                tray.set_unread(unread);
+                tray.set_unread(shell.borrow().unread);
                 shell.borrow_mut().tray = Some(tray);
             }
             Err(error) => {
@@ -465,16 +504,15 @@ fn start_tray(shell: &Shared, cx: &mut App) {
     .detach();
 }
 
-/// Follows the store for as long as the app runs: the tray's unread count, a notification for each message that
-/// reaches an inbox while the window is not in front, and the login entry as the settings say.
+/// Follows the store for as long as the app runs: the tray's unread count, and a notification for each message a
+/// sync brings into an inbox while the window is not in front.
 fn watch(shell: &Shared, cx: &mut App) {
     let profile = shell.borrow().profile.clone();
     let shell = shell.clone();
     cx.spawn(async move |cx| {
-        let mut mark = profile.store().last_message_id().unwrap_or(0);
-        let mut at_login = profile.prefs().desktop.start_at_login;
         let mut seen = None;
         loop {
+            // First a pause: the tray comes up meanwhile, to show what the first look finds.
             cx.background_executor().timer(WATCH).await;
             let version = profile.store().version();
             if seen == Some(version) {
@@ -482,46 +520,42 @@ fn watch(shell: &Shared, cx: &mut App) {
             }
             seen = Some(version);
             let reading = profile.clone();
-            let (unread, arrived, prefs) = cx
+            let (unread, arrived) = cx
                 .background_spawn(async move {
                     let store = reading.store();
-                    let arrived = store.arrived(mark, ARRIVED_LIMIT).unwrap_or_default();
-                    (store.inbox_unread().ok(), arrived, reading.prefs())
+                    (store.inbox_unread().ok(), store.take_arrived().unwrap_or_default())
                 })
                 .await;
-            if let Some(last) = arrived.last() {
-                mark = mark.max(last.id);
-            }
-            if prefs.desktop.start_at_login != at_login {
-                at_login = prefs.desktop.start_at_login;
-                if let Err(error) = autostart::set(at_login) {
-                    eprintln!("pmail: starting at login did not change: {error}");
-                }
-            }
-            let since = chrono::Utc::now().timestamp() - newmail::FRESH_SECONDS;
-            cx.update(|cx| {
-                let state = shell.borrow();
-                let Some(tray) = &state.tray else {
-                    return;
-                };
-                if let Some(unread) = unread {
-                    tray.set_unread(unread);
-                }
-                let in_front = match &state.window {
-                    Window::Open(handle, _) => handle
-                        .update(cx, |_, window, _| window.is_window_active())
-                        .unwrap_or(false),
-                    _ => false,
-                };
-                if !in_front {
-                    for notice in newmail::notices(&arrived, since) {
-                        tray.notify(&notice);
-                    }
-                }
-            });
+            cx.update(|cx| tell_desktop(&shell, unread, &arrived, cx));
         }
     })
     .detach();
+}
+
+/// Puts a changed unread count on the tray icon and announces `arrived` mail unless the window is in front.
+fn tell_desktop(shell: &Shared, unread: Option<u64>, arrived: &[pmail_store::MessageRow], cx: &mut App) {
+    let mut state = shell.borrow_mut();
+    let changed = unread.filter(|&n| n != state.unread);
+    if let Some(n) = changed {
+        state.unread = n;
+    }
+    let Some(tray) = &state.tray else {
+        return;
+    };
+    if let Some(n) = changed {
+        tray.set_unread(n);
+    }
+    let in_front = match &state.window {
+        Window::Open(handle, _) => handle
+            .update(cx, |_, window, _| window.is_window_active())
+            .unwrap_or(false),
+        _ => false,
+    };
+    if !in_front {
+        for notice in newmail::notices(arrived) {
+            tray.notify(&notice);
+        }
+    }
 }
 
 /// Writes or removes the login entry as the settings say, for the binary running now. The separate tray program's
@@ -534,9 +568,7 @@ fn start_at_login(profile: &Profile) {
             eprintln!("pmail: the settings were not saved: {error}");
         }
     }
-    if let Err(error) = autostart::set(prefs.desktop.start_at_login) {
-        eprintln!("pmail: starting at login did not change: {error}");
-    }
+    profile.follow_login(prefs.desktop.start_at_login);
 }
 
 /// Where an opened attachment is written: the session's own runtime folder, which only this user reads and the system

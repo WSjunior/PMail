@@ -6568,7 +6568,6 @@ dependencies = [
  "pmail-google",
  "pmail-imap",
  "pmail-store",
- "png",
  "ring",
  "rustls",
  "serde",

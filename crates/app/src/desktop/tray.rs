@@ -34,13 +34,13 @@ mod imp {
 
 use super::Error;
 use super::Event;
-use super::badge::{ICON_PNG, Rgba};
+use super::badge;
 use crate::newmail::Notice;
 
 /// The icon as the tray draws it: plain, and with the unread dot.
 struct Picture {
-    plain: Rgba,
-    badged: Rgba,
+    plain: image::RgbaImage,
+    badged: image::RgbaImage,
 }
 
 /// The icon in the tray. Dropping it takes the icon away.
@@ -70,9 +70,9 @@ impl Tray {
 /// # Errors
 /// [`Error::Icon`] when the icon does not decode, [`Error::Tray`] when the system refuses it.
 pub fn start(events: async_channel::Sender<Event>) -> Result<Tray, Error> {
-    let plain = Rgba::decode(ICON_PNG)?;
+    let plain = badge::icon()?;
     let picture = Picture {
-        badged: plain.with_badge()?,
+        badged: badge::with_badge(&plain),
         plain,
     };
     imp::start(events, &picture).map(Tray).map_err(Error::Tray)

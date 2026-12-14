@@ -236,8 +236,9 @@ a new window; "Sair" ends the process.
   restarts; new mail shows as the icon's balloon.
 - `app/src/desktop/notify.rs`: freedesktop notifications on Linux; a click opens the window on that message.
 - `app/src/newmail.rs`: what a notification says. `main.rs` reads the store when its version moves: the inbox's
-  unread count for the icon, and the unread inbox messages kept since the last look (`Store::arrived`); mail received
-  more than 30 minutes before the look (a first sync) is not announced, and more than three at once become one
+  unread count for the icon, and the mail that has arrived (`Store::take_arrived`). A message is new when a sync of a
+  folder whose first complete sync is done adds it (`messages.fresh`, `folders.primed`): a new account's first fill,
+  a sync started over and older messages fetched below the kept ones are not. More than three at once become one
   summary.
 - `app/src/desktop/autostart.rs`: starting at login with `--background` (an XDG autostart entry, or the user's `Run`
   key on Windows), written as the setting says.
@@ -246,7 +247,8 @@ a new window; "Sair" ends the process.
 
 CI publishes every push to main as the GitHub release `latest`: one binary per platform (`pmail-linux-x86_64`,
 `pmail-windows-x86_64.exe`) and, last, the manifest `pmail-latest.json` with the version and each file's sha256. A
-build's version is the crate's plus the commit count (`0.1.0.412`, `app/build.rs`).
+build's version is the crate's plus the commit count (`0.1.0.412`, `app/build.rs`); the release workflow works it out
+once and builds with it as `PMAIL_RELEASE`, so the binaries and the manifest say the same.
 
 `app/src/update.rs` reads the manifest at start and every six hours. With "Instalar atualizações automaticamente" (the
 default) the binary is downloaded, checked against the sha256 and put in place of the running one, which is kept as

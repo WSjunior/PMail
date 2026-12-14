@@ -60,7 +60,7 @@ impl Default for Prefs {
             read_seconds: 5,
             confirm_send: true,
             desktop: Desktop::default(),
-            updates: Updates::Install,
+            updates: Updates::default(),
         }
     }
 }

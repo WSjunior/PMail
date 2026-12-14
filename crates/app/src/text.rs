@@ -1,4 +1,15 @@
-//! A message's HTML as plain words, for the search index: no tags, no scripts or styles, entities decoded.
+//! Text as PMail writes it: a message's HTML as plain words for the search index (no tags, no scripts or styles,
+//! entities decoded), and counts in words.
+
+/// `n` with its noun, singular for one: "1 não lida", "3 não lidas".
+#[must_use]
+pub fn plural<N: Copy + std::fmt::Display + PartialEq + From<u8>>(n: N, one: &str, many: &str) -> String {
+    if n == N::from(1) {
+        format!("1 {one}")
+    } else {
+        format!("{n} {many}")
+    }
+}
 
 /// The visible text of `html`, words separated by single spaces.
 #[must_use]

@@ -188,12 +188,12 @@ fn message(r: &Row<'_>) -> rusqlite::Result<MessageRow> {
 }
 
 /// Writes a message's headers into a folder, keeping what a body already filled in when the server sends them
-/// empty; its id.
-fn upsert(tx: &Transaction<'_>, folder_id: i64, account_id: i64, h: &Header) -> rusqlite::Result<i64> {
+/// empty; its id. A message not kept before is `fresh` as given: new mail when a sync of a primed folder brings it.
+fn upsert(tx: &Transaction<'_>, folder_id: i64, account_id: i64, h: &Header, fresh: bool) -> rusqlite::Result<i64> {
     let id: i64 = tx.query_row(
         "INSERT INTO messages (folder_id, account_id, remote_id, message_id, from_name, from_address, to_addrs,
-             cc_addrs, reply_to, subject, preview, received, unread, flagged, has_attachment, size)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+             cc_addrs, reply_to, subject, preview, received, unread, flagged, has_attachment, size, fresh)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
          ON CONFLICT (folder_id, remote_id) DO UPDATE SET
              message_id = excluded.message_id, from_name = excluded.from_name,
              from_address = excluded.from_address,
@@ -221,7 +221,8 @@ fn upsert(tx: &Transaction<'_>, folder_id: i64, account_id: i64, h: &Header) -> 
             h.unread,
             h.flagged,
             h.has_attachment,
-            i64::try_from(h.size).unwrap_or(i64::MAX)
+            i64::try_from(h.size).unwrap_or(i64::MAX),
+            fresh
         ],
         |r| r.get(0),
     )?;
@@ -405,9 +406,14 @@ impl Store {
     ) -> Result<bool, Error> {
         let mut db = self.db();
         let tx = db.transaction()?;
-        let account_id: i64 = tx.query_row("SELECT account_id FROM folders WHERE id = ?1", [folder_id], |r| {
-            r.get(0)
-        })?;
+        let (account_id, primed): (i64, bool) = tx.query_row(
+            "SELECT account_id, primed FROM folders WHERE id = ?1",
+            [folder_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        // Only a sync's own batches bring new mail, and only into a folder whose first sync is done: a fill, a sync
+        // started over and older messages fetched below the kept ones are mail that was already there.
+        let fresh = primed && restart.is_none() && matches!(over, Over::Any);
         let mut gone = 0;
         match restart {
             Some(Restart::SameIds) => {
@@ -419,12 +425,12 @@ impl Store {
             None => {}
         }
         if restart.is_some() {
-            tx.execute("UPDATE folders SET older = 0 WHERE id = ?1", [folder_id])?;
+            tx.execute("UPDATE folders SET older = 0, primed = 0 WHERE id = ?1", [folder_id])?;
         }
         for change in &batch.changes {
             match change {
                 Change::Upsert(h) => {
-                    upsert(&tx, folder_id, account_id, h)?;
+                    upsert(&tx, folder_id, account_id, h, fresh)?;
                 }
                 Change::Flags { id, unread, flagged } => {
                     tx.execute(
@@ -448,8 +454,8 @@ impl Store {
                     gone += tx.execute("DELETE FROM messages WHERE folder_id = ?1 AND stale = 1", [folder_id])?;
                 }
                 tx.execute(
-                    "UPDATE folders SET sync_state = ?2, synced = ?3 WHERE id = ?1",
-                    params![folder_id, batch.state, now()],
+                    "UPDATE folders SET sync_state = ?2, synced = ?3, primed = (primed OR NOT ?4) WHERE id = ?1",
+                    params![folder_id, batch.state, now(), batch.more],
                 )?
             }
             Over::State(from) => tx.execute(
@@ -605,7 +611,7 @@ impl Store {
             has_attachment: row.has_attachment,
             size: row.size,
         };
-        let moved = upsert(&tx, folder_id, row.account_id, &header)?;
+        let moved = upsert(&tx, folder_id, row.account_id, &header, false)?;
         tx.execute(
             "UPDATE messages SET attachment_name = ?2, attachment_size = ?3 WHERE id = ?1",
             params![moved, row.attachment_name, row.attachment_size],
@@ -712,27 +718,23 @@ impl Store {
         Ok(u64::try_from(n).unwrap_or(0))
     }
 
-    /// The id of the newest message kept; 0 with none.
+    /// The unread inbox messages that arrived since the last call, oldest first, now no longer new.
     ///
     /// # Errors
-    /// When the database cannot be read.
-    pub fn last_message_id(&self) -> Result<i64, Error> {
-        Ok(self
-            .db()
-            .query_row("SELECT COALESCE(MAX(id), 0) FROM messages", [], |r| r.get(0))?)
-    }
-
-    /// The unread inbox messages kept after message `after`, oldest first, up to `limit`: what arrived since.
-    ///
-    /// # Errors
-    /// When the database cannot be read.
-    pub fn arrived(&self, after: i64, limit: u32) -> Result<Vec<MessageRow>, Error> {
-        let db = self.db();
-        let mut q = db.prepare(&format!(
-            "SELECT {MESSAGE} FROM messages m JOIN folders f ON f.id = m.folder_id
-             WHERE m.id > ?1 AND m.unread = 1 AND f.role = 'inbox' ORDER BY m.id LIMIT ?2"
-        ))?;
-        Ok(q.query_map(params![after, limit], message)?.collect::<Result<_, _>>()?)
+    /// When the database cannot be read or written.
+    pub fn take_arrived(&self) -> Result<Vec<MessageRow>, Error> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        let arrived = tx
+            .prepare(&format!(
+                "SELECT {MESSAGE} FROM messages m JOIN folders f ON f.id = m.folder_id
+                 WHERE m.fresh = 1 AND m.unread = 1 AND f.role = 'inbox' ORDER BY m.id"
+            ))?
+            .query_map([], message)?
+            .collect::<Result<Vec<_>, _>>()?;
+        tx.execute("UPDATE messages SET fresh = 0 WHERE fresh = 1", [])?;
+        tx.commit()?;
+        Ok(arrived)
     }
 
     /// How many inbox messages are unread, across every account.

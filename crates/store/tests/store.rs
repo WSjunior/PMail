@@ -916,13 +916,77 @@ fn a_password_reads_back_under_its_origin() {
     );
 }
 
+fn arrived_ids(store: &Store) -> Vec<String> {
+    store.take_arrived().unwrap().into_iter().map(|r| r.remote_id).collect()
+}
+
 #[test]
-fn what_arrived_is_the_unread_inbox_mail_after_a_mark() {
+fn mail_a_later_sync_brings_into_an_inbox_has_arrived() {
     let store = store();
     let account = exchange(&store);
     let folder = inbox(&store, account);
     store.apply(folder, &upserts(&[("old", 10)], "s1")).unwrap();
-    let mark = store.last_message_id().unwrap();
+    store.apply(folder, &upserts(&[("new", 20)], "s2")).unwrap();
+
+    assert_eq!(arrived_ids(&store), ["new"]);
+}
+
+#[test]
+fn arrived_mail_is_taken_once() {
+    let store = store();
+    let account = exchange(&store);
+    let folder = inbox(&store, account);
+    store.apply(folder, &upserts(&[("old", 10)], "s1")).unwrap();
+    store.apply(folder, &upserts(&[("new", 20)], "s2")).unwrap();
+    store.take_arrived().unwrap();
+
+    assert_eq!(arrived_ids(&store), Vec::<String>::new());
+}
+
+#[test]
+fn a_folders_first_sync_is_not_news_however_many_batches_it_takes() {
+    let store = store();
+    let account = exchange(&store);
+    let folder = inbox(&store, account);
+    let mut first = upserts(&[("a", 10)], "s1");
+    first.more = true;
+    store.apply(folder, &first).unwrap();
+    store.apply(folder, &upserts(&[("b", 5)], "s2")).unwrap();
+
+    assert_eq!(arrived_ids(&store), Vec::<String>::new());
+}
+
+#[test]
+fn a_sync_started_over_is_not_news() {
+    let store = store();
+    let account = exchange(&store);
+    let folder = inbox(&store, account);
+    store.apply(folder, &upserts(&[("a", 10)], "s1")).unwrap();
+    store
+        .apply_restarted(folder, &upserts(&[("x", 30)], "r1"), Restart::NewIds)
+        .unwrap();
+
+    assert_eq!(arrived_ids(&store), Vec::<String>::new());
+}
+
+#[test]
+fn older_mail_fetched_below_the_kept_is_not_news() {
+    let store = store();
+    let account = exchange(&store);
+    let folder = inbox(&store, account);
+    store.apply(folder, &upserts(&[("a", 10)], "s1")).unwrap();
+    store
+        .apply_from(folder, &upserts(&[("older", 5)], "s1"), Some("s1"))
+        .unwrap();
+
+    assert_eq!(arrived_ids(&store), Vec::<String>::new());
+}
+
+#[test]
+fn only_unread_inbox_mail_has_arrived() {
+    let store = store();
+    let account = exchange(&store);
+    let folder = inbox(&store, account);
     store
         .replace_folders(
             account,
@@ -936,15 +1000,16 @@ fn what_arrived_is_the_unread_inbox_mail_after_a_mark() {
         .find(|f| f.remote_id == "other")
         .unwrap()
         .id;
-    store.apply(other, &upserts(&[("elsewhere", 30)], "o1")).unwrap();
-    store.apply(folder, &upserts(&[("new", 20)], "s2")).unwrap();
+    store.apply(folder, &upserts(&[("old", 10)], "s1")).unwrap();
+    store.apply(other, &upserts(&[("first", 10)], "o1")).unwrap();
+    let mut read = upserts(&[("read", 20)], "s2");
+    if let Change::Upsert(h) = &mut read.changes[0] {
+        h.unread = false;
+    }
+    store.apply(folder, &read).unwrap();
+    store.apply(other, &upserts(&[("elsewhere", 30)], "o2")).unwrap();
 
-    let arrived = store.arrived(mark, 10).unwrap();
-
-    assert_eq!(
-        arrived.iter().map(|r| r.remote_id.as_str()).collect::<Vec<_>>(),
-        ["new"]
-    );
+    assert_eq!(arrived_ids(&store), Vec::<String>::new());
 }
 
 #[test]

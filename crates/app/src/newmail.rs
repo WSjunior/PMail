@@ -1,17 +1,15 @@
-//! What reaches the desktop when mail arrives: the notifications for the inbox messages the sync kept since the last
-//! look. Pure: the watch in [`crate::desktop`] feeds it what the store answered.
+//! What reaches the desktop when mail arrives: the notifications for the inbox messages a sync brought. Pure: the
+//! app's watch feeds it what the store answered.
 
 use pmail_store::MessageRow;
+
+use crate::text::plural;
 
 /// Above this many new messages at once, one summary notification replaces one per message.
 pub const SUMMARY_ABOVE: usize = 3;
 
 /// How many characters of a message's preview its notification shows.
 const PREVIEW_CHARS: usize = 140;
-
-/// How long before PMail started a message may have arrived and still be news: a new account's first sync, or a
-/// folder synced again from the start, keeps old unread mail too, and that is not announced.
-pub const FRESH_SECONDS: i64 = 30 * 60;
 
 /// A desktop notification's title and body, plain text, and the message a click opens.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,15 +20,14 @@ pub struct Notice {
     pub message: Option<i64>,
 }
 
-/// The notifications for `arrived` messages received at or after `since` (Unix seconds): one each, or a single
-/// summary when there are more than [`SUMMARY_ABOVE`].
+/// The notifications for `arrived` messages: one each, or a single summary when there are more than
+/// [`SUMMARY_ABOVE`].
 #[must_use]
-pub fn notices(arrived: &[MessageRow], since: i64) -> Vec<Notice> {
-    let news: Vec<&MessageRow> = arrived.iter().filter(|m| m.received >= since).collect();
-    if news.len() > SUMMARY_ABOVE {
-        return vec![summary(&news)];
+pub fn notices(arrived: &[MessageRow]) -> Vec<Notice> {
+    if arrived.len() > SUMMARY_ABOVE {
+        return vec![summary(arrived)];
     }
-    news.into_iter().map(notice).collect()
+    arrived.iter().map(notice).collect()
 }
 
 /// The sender as a notification names it: the name, else the address.
@@ -56,7 +53,7 @@ fn notice(message: &MessageRow) -> Notice {
 }
 
 /// One notification for many messages: how many, and the first senders.
-fn summary(news: &[&MessageRow]) -> Notice {
+fn summary(news: &[MessageRow]) -> Notice {
     const NAMED: usize = 3;
     let mut senders: Vec<&str> = Vec::new();
     for name in news.iter().filter_map(|m| sender(m)) {
@@ -81,9 +78,9 @@ fn non_empty(text: &str) -> Option<&str> {
     Some(text.trim()).filter(|t| !t.is_empty())
 }
 
-/// `text` on one line, its runs of whitespace as single spaces, cut to `max` characters with an ellipsis.
+/// `text` on one line as the list shows previews, cut to `max` characters with an ellipsis.
 fn one_line(text: &str, max: usize) -> String {
-    let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let words = pmail_core::mail::tidy(text);
     if words.chars().count() <= max {
         return words;
     }
@@ -98,8 +95,7 @@ fn one_line(text: &str, max: usize) -> String {
 pub fn tooltip(unread: u64) -> String {
     match unread {
         0 => "PMail".to_owned(),
-        1 => "PMail — 1 não lida".to_owned(),
-        n => format!("PMail — {n} não lidas"),
+        n => format!("PMail — {}", plural(n, "não lida", "não lidas")),
     }
 }
 
@@ -123,7 +119,7 @@ mod tests {
 
     #[test]
     fn up_to_three_new_messages_get_one_notification_each() {
-        let notices = notices(&[message(1), message(2), message(3)], 0);
+        let notices = notices(&[message(1), message(2), message(3)]);
         assert_eq!(notices.len(), 3);
         assert_eq!(
             notices[0],
@@ -139,7 +135,7 @@ mod tests {
     fn more_than_three_new_messages_get_one_summary() {
         let new: Vec<MessageRow> = (1..=5).map(message).collect();
         assert_eq!(
-            notices(&new, 0),
+            notices(&new),
             [Notice {
                 title: "5 novas mensagens".into(),
                 body: "De Remetente 1, Remetente 2, Remetente 3 e mais 2".into(),
@@ -154,19 +150,12 @@ mod tests {
         for m in &mut new {
             m.from_name = "Ana".into();
         }
-        assert_eq!(notices(&new, 0)[0].body, "De Ana");
+        assert_eq!(notices(&new)[0].body, "De Ana");
     }
 
     #[test]
     fn no_new_messages_send_no_notification() {
-        assert_eq!(notices(&[], 0), NO_NOTICES);
-    }
-
-    #[test]
-    fn mail_received_before_the_watch_began_is_not_news() {
-        let mut old = message(1);
-        old.received = 10;
-        assert_eq!(notices(&[old, message(2)], 50).len(), 1);
+        assert_eq!(notices(&[]), NO_NOTICES);
     }
 
     #[test]
@@ -176,7 +165,7 @@ mod tests {
             ..MessageRow::default()
         };
         assert_eq!(
-            notices(&[m], 0),
+            notices(&[m]),
             [Notice {
                 title: "Remetente desconhecido".into(),
                 body: "(sem assunto)".into(),
@@ -189,12 +178,19 @@ mod tests {
     fn the_preview_is_one_short_line() {
         let mut m = message(1);
         m.preview = format!("Primeira   linha\n\nsegunda {}", "x".repeat(200));
-        let body = &notices(&[m], 0)[0].body;
+        let body = &notices(&[m])[0].body;
         let preview = body.lines().nth(1).unwrap_or_default();
         assert!(preview.starts_with("Primeira linha segunda x"), "{preview}");
         assert_eq!(preview.chars().count(), PREVIEW_CHARS);
         assert!(preview.ends_with('…'), "{preview}");
         assert_eq!(body.lines().count(), 2);
+    }
+
+    #[test]
+    fn the_preview_leaves_out_invisible_characters_as_the_list_does() {
+        let mut m = message(1);
+        m.preview = "Oi\u{200b} \u{feff}tudo bem".into();
+        assert_eq!(notices(&[m])[0].body, "Assunto 1\nOi tudo bem");
     }
 
     #[test]
@@ -205,7 +201,7 @@ mod tests {
             from_address: "ana@exemplo.com.br".into(),
             ..MessageRow::default()
         };
-        assert_eq!(notices(&[m], 0)[0].title, "ana@exemplo.com.br");
+        assert_eq!(notices(&[m])[0].title, "ana@exemplo.com.br");
     }
 
     #[test]

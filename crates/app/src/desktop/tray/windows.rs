@@ -4,6 +4,7 @@
 
 #![expect(unsafe_code, reason = "the tray icon is only reachable through the Win32 shell API")]
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
@@ -11,7 +12,7 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_USER, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIN_BALLOONUSERCLICK,
-    NOTIFYICONDATAW, Shell_NotifyIconW,
+    NOTIFY_ICON_MESSAGE, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIcon, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DispatchMessageW,
@@ -24,12 +25,11 @@ use windows::core::{HSTRING, PCWSTR, w};
 
 use super::Picture;
 use crate::desktop::Event;
-use crate::desktop::badge::Rgba;
 use crate::newmail::{Notice, tooltip};
 
 /// The icon's clicks, as the shell reports them.
 const CALLBACK: u32 = WM_APP + 1;
-/// The unread count changed: `wparam` holds it.
+/// The unread count changed: [`UNREAD_COUNT`] holds it.
 const UNREAD: u32 = WM_APP + 2;
 /// A notice waits in [`PENDING`].
 const NOTIFY: u32 = WM_APP + 3;
@@ -44,11 +44,11 @@ static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 /// The icon is in the tray. Without it closing must not hide the window: there would be no way back.
 static ONLINE: AtomicBool = AtomicBool::new(false);
 static UNREAD_COUNT: AtomicU64 = AtomicU64::new(0);
-/// The two icons, made once on the tray's thread.
+/// The two icons, made once when the tray starts.
 static PLAIN: AtomicIsize = AtomicIsize::new(0);
 static BADGED: AtomicIsize = AtomicIsize::new(0);
-/// The notice to show next, handed from the app's thread to the tray's.
-static PENDING: Mutex<Option<Notice>> = Mutex::new(None);
+/// The notices to show, in order, handed from the app's thread to the tray's.
+static PENDING: Mutex<VecDeque<Notice>> = Mutex::new(VecDeque::new());
 /// The message the balloon on screen is about, opened when it is clicked.
 static SHOWN: Mutex<Option<i64>> = Mutex::new(None);
 
@@ -60,7 +60,6 @@ fn send(event: Event) {
 
 pub(super) struct Handle {
     hwnd: isize,
-    online: &'static AtomicBool,
 }
 
 impl Handle {
@@ -68,8 +67,12 @@ impl Handle {
         HWND(self.hwnd as _)
     }
 
+    #[expect(
+        clippy::unused_self,
+        reason = "the same call as on the other systems, where the handle knows"
+    )]
     pub(super) fn online(&self) -> bool {
-        self.online.load(Ordering::Relaxed)
+        ONLINE.load(Ordering::Relaxed)
     }
 
     pub(super) fn set_unread(&self, unread: u64) {
@@ -80,7 +83,10 @@ impl Handle {
     }
 
     pub(super) fn notify(&self, notice: &Notice) {
-        *PENDING.lock().unwrap_or_else(PoisonError::into_inner) = Some(notice.clone());
+        PENDING
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push_back(notice.clone());
         unsafe {
             let _ = PostMessageW(Some(self.window()), NOTIFY, WPARAM(0), LPARAM(0));
         }
@@ -118,17 +124,13 @@ pub(super) fn start(events: async_channel::Sender<Event>, picture: &Picture) -> 
             }
         })
         .map_err(|e| e.to_string())?;
-    wait.recv()
-        .map_err(|e| e.to_string())?
-        .map(|hwnd| Handle { hwnd, online: &ONLINE })
+    wait.recv().map_err(|e| e.to_string())?.map(|hwnd| Handle { hwnd })
 }
 
 /// `image` at the system's small icon size, as an icon handle. The executable carries no icon resource, so the icon
 /// is built from the PNG: the shell's own scaling of a 256 px icon comes out blurred.
-fn icon(image: &Rgba, side: u32) -> Result<isize, String> {
-    let frame = image::RgbaImage::from_raw(image.width, image.height, image.pixels.clone())
-        .ok_or("the icon's pixels do not fill its size")?;
-    let small = image::imageops::resize(&frame, side, side, image::imageops::FilterType::Lanczos3);
+fn icon(image: &image::RgbaImage, side: u32) -> Result<isize, String> {
+    let small = image::imageops::resize(image, side, side, image::imageops::FilterType::Lanczos3);
     // The colour bits in BGRA, with the alpha the shell blends by; the mask stays clear.
     let mut colour = small.into_raw();
     for pixel in colour.as_chunks_mut::<4>().0 {
@@ -201,18 +203,20 @@ fn icon_data(hwnd: HWND) -> NOTIFYICONDATAW {
     data
 }
 
+/// Asks the shell to `op` the icon as `data` describes it; whether it did.
+fn shell(op: NOTIFY_ICON_MESSAGE, data: &NOTIFYICONDATAW) -> bool {
+    unsafe { Shell_NotifyIconW(op, &raw const *data) }.as_bool()
+}
+
 /// Adds the icon. `TaskbarCreated` also comes with the icon still there (a scale change): then adding fails and an
 /// update confirms it is there.
 fn put_icon(hwnd: HWND) -> bool {
     let data = icon_data(hwnd);
-    unsafe {
-        Shell_NotifyIconW(NIM_ADD, &raw const data).as_bool()
-            || Shell_NotifyIconW(NIM_MODIFY, &raw const data).as_bool()
-    }
+    shell(NIM_ADD, &data) || shell(NIM_MODIFY, &data)
 }
 
 fn balloon(hwnd: HWND) {
-    let Some(notice) = PENDING.lock().unwrap_or_else(PoisonError::into_inner).take() else {
+    let Some(notice) = PENDING.lock().unwrap_or_else(PoisonError::into_inner).pop_front() else {
         return;
     };
     let mut data = icon_data(hwnd);
@@ -221,9 +225,7 @@ fn balloon(hwnd: HWND) {
     fill(&mut data.szInfoTitle, &notice.title);
     fill(&mut data.szInfo, &notice.body);
     *SHOWN.lock().unwrap_or_else(PoisonError::into_inner) = notice.message;
-    unsafe {
-        let _ = Shell_NotifyIconW(NIM_MODIFY, &raw const data);
-    }
+    shell(NIM_MODIFY, &data);
 }
 
 fn pump() {
@@ -284,10 +286,7 @@ unsafe extern "system" fn proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam:
             LRESULT(0)
         }
         UNREAD => {
-            let data = icon_data(hwnd);
-            unsafe {
-                let _ = Shell_NotifyIconW(NIM_MODIFY, &raw const data);
-            }
+            shell(NIM_MODIFY, &icon_data(hwnd));
             LRESULT(0)
         }
         NOTIFY => {
@@ -304,11 +303,8 @@ unsafe extern "system" fn proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam:
         }
         // The `WM_CLOSE` the drop sends falls to the system's default, which destroys the window and lands here.
         WM_DESTROY => {
-            let data = icon_data(hwnd);
-            unsafe {
-                let _ = Shell_NotifyIconW(NIM_DELETE, &raw const data);
-                PostQuitMessage(0);
-            }
+            shell(NIM_DELETE, &icon_data(hwnd));
+            unsafe { PostQuitMessage(0) };
             ONLINE.store(false, Ordering::Relaxed);
             LRESULT(0)
         }

@@ -135,21 +135,10 @@ impl MailWindow {
     fn update_banner(cx: &mut Context<Self>) -> Option<AnyElement> {
         let stage = cx.try_global::<Banner>()?.stage.clone()?;
         let (title, note, button) = match stage {
-            Stage::Available {
-                version,
-                installable: true,
-            } => (
+            Stage::Available { version, installable } => (
                 format!("PMail {version} disponível"),
-                None,
-                Some(("update-install", "Instalar", Ask::Install)),
-            ),
-            Stage::Available {
-                version,
-                installable: false,
-            } => (
-                format!("PMail {version} disponível"),
-                Some("Atualize pelo instalador do sistema.".into()),
-                None,
+                (!installable).then(|| "Atualize pelo instalador do sistema.".into()),
+                installable.then_some(("update-install", "Instalar", Ask::Install)),
             ),
             Stage::Installing(version) => (format!("Baixando o PMail {version}…"), None, None),
             Stage::Ready(version) => (

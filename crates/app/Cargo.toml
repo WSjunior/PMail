@@ -48,7 +48,7 @@ anyrender_vello_cpu = "0.20.0"
 # The brushes, images and blend modes in Blitz's recorded scene; the version anyrender uses.
 peniko = "0.6.1"
 # The frame gpui's RenderImage holds; the version gpui-kit's GPUI uses.
-image = { version = "0.25", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png"] }
 smallvec = "1"
 # Decodes the data: addresses mail pictures are often written as.
 data-url = "0.3.2"
@@ -65,7 +65,6 @@ taffy = { version = "0.16.1", default-features = false }
 # Registers the embedded fonts in the font context Blitz lays bodies out with; the version blitz-dom uses.
 parley = "0.14.0"
 # The desktop side: the tray icon's PNG decoded to pixels, and its errors.
-png = "0.18"
 thiserror.workspace = true
 # The sha256 an update's binary is checked against.
 ring = "0.17.14"

@@ -496,7 +496,6 @@ impl MailWindow {
         &self.inbox.place
     }
 
-    /// The messages the list holds now.
     /// Opens the inbox on message `id`, as a click on its notification asks.
     pub fn reveal(&mut self, id: i64, cx: &mut Context<Self>) {
         let id = id.to_string();
@@ -513,6 +512,7 @@ impl MailWindow {
         }
     }
 
+    /// The messages the list holds now.
     #[must_use]
     pub fn messages(&self) -> &[Message] {
         &self.inbox.messages

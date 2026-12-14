@@ -151,6 +151,15 @@ ALTER TABLE contacts ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;
 -- Kept from before the folder's sync started over and not listed again yet: gone once the fresh sync is complete.
 ALTER TABLE messages ADD COLUMN stale INTEGER NOT NULL DEFAULT 0;
 ",
+    r"
+-- The folder's first complete sync is done: what a later sync adds has just reached the server.
+ALTER TABLE folders ADD COLUMN primed INTEGER NOT NULL DEFAULT 0;
+UPDATE folders SET primed = 1 WHERE sync_state IS NOT NULL;
+-- Added by a sync of a primed folder: new mail, until the desktop has taken it to announce.
+ALTER TABLE messages ADD COLUMN fresh INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX messages_unread ON messages (folder_id) WHERE unread = 1;
+CREATE INDEX messages_fresh ON messages (folder_id) WHERE fresh = 1;
+",
 ];
 
 /// Brings the database to the latest version.

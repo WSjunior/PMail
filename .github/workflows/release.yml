@@ -21,7 +21,24 @@ jobs:
   checks:
     uses: ./.github/workflows/ci.yml
 
+  # The release's version, worked out once: the app crate's version and the commit count (as `build.rs` sums it when
+  # building locally). The binaries get it as PMAIL_RELEASE and the manifest says the same.
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.sum.outputs.version }}
+    steps:
+      # The whole history: a shallow clone counts 1 commit.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: sum
+        run: |
+          crate=$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "pmail-app") | .version')
+          echo "version=$crate.$(git rev-list --count HEAD)" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: version
     strategy:
       fail-fast: false
       matrix:
@@ -37,10 +54,7 @@ jobs:
       run:
         shell: bash
     steps:
-      # The whole history: the version built in is the crate's plus the commit count, and a shallow clone counts 1.
       - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
@@ -57,6 +71,7 @@ jobs:
             cargo build --locked --profile dist -p pmail-app
           fi
         env:
+          PMAIL_RELEASE: ${{ needs.version.outputs.version }}
           PMAIL_GOOGLE_CLIENT_ID: ${{ secrets.PMAIL_GOOGLE_CLIENT_ID }}
           PMAIL_GOOGLE_CLIENT_SECRET: ${{ secrets.PMAIL_GOOGLE_CLIENT_SECRET }}
       - run: |
@@ -69,22 +84,19 @@ jobs:
           retention-days: 1
 
   publish:
-    needs: [checks, build]
+    needs: [checks, version, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
       - uses: actions/download-artifact@v8.0.2
         with:
           path: out
           merge-multiple: true
-      # The version is the build script's sum on the same commit: the workspace version and the commit count.
       - name: Manifest
+        env:
+          version: ${{ needs.version.outputs.version }}
         run: |
-          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1).$(git rev-list --count HEAD)"
           cd out
           for f in pmail-*; do sha256sum "$f" > "$f.sha256"; done
           jq -n --arg version "$version" --arg commit "$GITHUB_SHA" \

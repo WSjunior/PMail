@@ -2,7 +2,7 @@
 //! while the process keeps syncing; the tray is the way back to it.
 
 pub mod autostart;
-pub mod badge;
+mod badge;
 #[cfg(target_os = "linux")]
 mod notify;
 pub mod tray;

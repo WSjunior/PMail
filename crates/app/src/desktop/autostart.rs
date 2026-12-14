@@ -8,17 +8,21 @@ use std::path::{Path, PathBuf};
 /// The argument that starts PMail without its window.
 pub const BACKGROUND: &str = "--background";
 
+// The XDG entry: Windows starts PMail from its `Run` key instead.
+#[cfg(not(windows))]
 /// The entry's file name under the autostart folder.
-pub const FILE_NAME: &str = "dev.wsjunior.pmail.desktop";
+const FILE_NAME: &str = "dev.wsjunior.pmail.desktop";
 
 /// The entry the separate tray program wrote before it joined the app.
 const LEGACY_FILE_NAME: &str = "dev.wsjunior.pmail.tray.desktop";
 
+// The XDG entry: Windows starts PMail from its `Run` key instead.
+#[cfg(any(not(windows), test))]
 /// The autostart entry that starts `exe` in the background.
 ///
 /// # Errors
 /// [`Error::Path`] when `exe` is not UTF-8, which a desktop entry cannot hold.
-pub fn entry(exe: &Path) -> Result<String, Error> {
+fn entry(exe: &Path) -> Result<String, Error> {
     let exe = exe.to_str().ok_or_else(|| Error::Path(exe.display().to_string()))?;
     Ok(format!(
         "[Desktop Entry]\n\
@@ -35,6 +39,8 @@ pub fn entry(exe: &Path) -> Result<String, Error> {
     ))
 }
 
+// The XDG entry: Windows starts PMail from its `Run` key instead.
+#[cfg(any(not(windows), test))]
 /// `program` as the first argument of an `Exec` key (Desktop Entry Specification, "The Exec key").
 fn exec_argument(program: &str) -> String {
     const RESERVED: &[char] = &[
@@ -58,7 +64,7 @@ fn exec_argument(program: &str) -> String {
 }
 
 /// The autostart folder: `$XDG_CONFIG_HOME/autostart`, else `~/.config/autostart`. `var` reads the environment.
-pub fn folder(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+fn folder(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
     let set = |name| var(name).filter(|v| !v.is_empty()).map(PathBuf::from);
     set("XDG_CONFIG_HOME")
         .or_else(|| set("HOME").map(|home| home.join(".config")))

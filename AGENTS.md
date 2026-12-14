@@ -43,12 +43,6 @@ Where and how everything is kept, the sync engine and the sign-in flows: [docs/a
 - `google/` (`pmail-google`): Google's installed-app sign-in (PKCE, a loopback port), access tokens and the Calendar
   API. The OAuth client comes from `PMAIL_GOOGLE_CLIENT_ID` and `PMAIL_GOOGLE_CLIENT_SECRET` at build time or a
   `google-client.json` of one's own, never the repository.
-- `tray/` (`pmail-tray`): the Linux tray companion, which watches mail with the window closed. It follows PDesk's
-  tray: `tray-icon` on a tao loop, the left click through libayatana-appindicator's `activate` signal
-  (`tray/src/indicator.rs`, the workspace's only `unsafe`), no icon when that library is missing. A worker thread
-  reads the first Exchange account from the profile and its inbox's newest 25 every minute; the first look is a
-  baseline, later ones notify each new unread message over `org.freedesktop.Notifications`, and a click opens PMail
-  (`tray/src/open.rs`). One per session (a lock under `$XDG_RUNTIME_DIR`); `--autostart` writes its autostart entry.
 - `editor/` (`pmail-editor`): the compose editor's document (text, inline styles, paragraphs) and its HTML, with no
   drawing.
 
@@ -105,5 +99,5 @@ start a headless sway (`WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 sway`), 
 `WAYLAND_DISPLAY` and take screenshots with `grim`; clicks go through a virtual pointer
 (`zwlr_virtual_pointer_v1`).
 
-`pmail-tray` is installed by hand: `cargo build --release -p pmail-tray`, then copy the binary from `target/release/`
-onto the `PATH` (`~/.local/bin`).
+The tray icon, the new-mail notifications and starting at login live in the `pmail` binary itself
+(`app/src/desktop/`, described in `docs/architecture.md`); there is no separate tray program.

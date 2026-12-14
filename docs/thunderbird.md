@@ -76,7 +76,7 @@ way Thunderbird does; "Partly" says what is missing; "No" is not there yet.
 | --- | --- | --- |
 | Keyboard shortcuts | Yes | Thunderbird's: Ctrl+N, Ctrl+R, Ctrl+Shift+R, Ctrl+L, Ctrl+K, F5, A, Delete, S, M, F/B, N/P, Ctrl+Enter, Escape. |
 | New mail check every N minutes | Yes | Per account, in the background; IMAP also by IDLE. |
-| New mail notification and tray icon | Partly | `pmail-tray` on Linux, for the first Exchange account. |
+| New mail notification and tray icon | Yes | In the app, every account's inbox; on Linux and Windows. |
 | Newsgroups, RSS, chat | No | Out of scope. |
 | Add-ons | No | Out of scope. |
 | Import and export | No | |

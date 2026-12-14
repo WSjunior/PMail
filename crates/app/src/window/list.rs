@@ -12,6 +12,7 @@ use crate::icons::icon;
 use crate::inbox::{Bundle, senders};
 use crate::look;
 use crate::source::{Act, Place};
+use crate::text::plural;
 
 const CATEGORIES: [(Category, &str, &str); 4] = [
     (Category::Primary, "Principal", "person"),
@@ -488,12 +489,4 @@ fn centred(title: &'static str, detail: Option<&'static str>) -> impl IntoElemen
         .when_some(detail, |d, detail| {
             d.child(div().text_size(px(12.5)).text_color(rgb(look::MUTED)).child(detail))
         })
-}
-
-fn plural(n: usize, one: &str, many: &str) -> String {
-    if n == 1 {
-        format!("1 {one}")
-    } else {
-        format!("{n} {many}")
-    }
 }

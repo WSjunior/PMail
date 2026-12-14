@@ -8,7 +8,6 @@ use std::time::Duration;
 use ksni::blocking::TrayMethods as _;
 
 use super::Picture;
-use crate::desktop::badge::Rgba;
 use crate::desktop::notify::Notifier;
 use crate::desktop::{APP_ID, Event};
 use crate::newmail::Notice;
@@ -219,11 +218,17 @@ impl Handle {
     }
 
     pub(super) fn notify(&self, notice: &Notice) {
-        if let Some(notifier) = self.notifier.get()
-            && let Err(error) = notifier.send(notice)
-        {
-            eprintln!("pmail: the notification did not show: {error}");
-        }
+        // Off the window's thread too: the notification server answers over the bus, and a stuck one must not
+        // freeze the window.
+        let notifier = self.notifier.clone();
+        let notice = notice.clone();
+        let _ = std::thread::Builder::new().name("pmail-notify".into()).spawn(move || {
+            if let Some(notifier) = notifier.get()
+                && let Err(error) = notifier.send(&notice)
+            {
+                eprintln!("pmail: the notification did not show: {error}");
+            }
+        });
     }
 }
 
@@ -274,14 +279,14 @@ fn connect_notifications(events: async_channel::Sender<Event>) -> Arc<OnceLock<N
 }
 
 /// The icon in ARGB32, the order the protocol asks for. It does not depend on the installed icon theme.
-fn pixmap(image: &Rgba) -> ksni::Icon {
-    let mut data = image.pixels.clone();
+fn pixmap(image: &image::RgbaImage) -> ksni::Icon {
+    let mut data = image.as_raw().clone();
     for pixel in data.as_chunks_mut::<4>().0 {
         pixel.rotate_right(1);
     }
     ksni::Icon {
-        width: i32::try_from(image.width).unwrap_or(i32::MAX),
-        height: i32::try_from(image.height).unwrap_or(i32::MAX),
+        width: i32::try_from(image.width()).unwrap_or(i32::MAX),
+        height: i32::try_from(image.height()).unwrap_or(i32::MAX),
         data,
     }
 }

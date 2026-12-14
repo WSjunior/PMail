@@ -23,6 +23,8 @@ mod legacy;
 /// The profile: the store and the engine over it.
 pub struct Profile {
     engine: Arc<Engine>,
+    /// Whether the system's login entry follows the settings: only for the profile in its folder.
+    login_entry: bool,
 }
 
 impl Profile {
@@ -35,7 +37,10 @@ impl Profile {
         let folder = pmail_store::profile().ok_or("sem pasta pessoal para guardar o perfil")?;
         let store = Store::open(&folder).map_err(say)?;
         legacy::migrate(&store);
-        Ok(Self::over(Arc::new(store)))
+        Ok(Self {
+            login_entry: true,
+            ..Self::over(Arc::new(store))
+        })
     }
 
     /// The profile over `store`, every account it keeps syncing.
@@ -43,10 +48,9 @@ impl Profile {
     pub fn over(store: Arc<Store>) -> Self {
         let profile = Self {
             engine: Arc::new(Engine::new(store)),
+            login_entry: false,
         };
-        for account in profile.store().accounts().unwrap_or_default() {
-            profile.start(&account);
-        }
+        profile.resume();
         profile
     }
 
@@ -69,7 +73,17 @@ impl Profile {
         }
     }
 
-    /// Syncs every account again after [`Profile::pause`].
+    /// Writes or removes the system's login entry for the binary running now, as `enabled` says; nothing for a
+    /// profile that is not in its folder.
+    pub fn follow_login(&self, enabled: bool) {
+        if self.login_entry
+            && let Err(error) = crate::desktop::autostart::set(enabled)
+        {
+            eprintln!("pmail: starting at login did not change: {error}");
+        }
+    }
+
+    /// Syncs every account, at the start and again after [`Profile::pause`].
     pub fn resume(&self) {
         for account in self.store().accounts().unwrap_or_default() {
             self.start(&account);
@@ -404,7 +418,12 @@ impl Accounts for Profile {
     }
 
     fn save_prefs(&self, prefs: &Prefs) -> Result<(), Failure> {
-        self.store().set_pref(prefs::KEY, &prefs.render()).map_err(say)
+        let at_login = self.prefs().desktop.start_at_login;
+        self.store().set_pref(prefs::KEY, &prefs.render()).map_err(say)?;
+        if prefs.desktop.start_at_login != at_login {
+            self.follow_login(prefs.desktop.start_at_login);
+        }
+        Ok(())
     }
 }
 

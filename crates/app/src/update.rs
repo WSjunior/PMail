@@ -18,16 +18,16 @@ pub const CURRENT: &str = env!("PMAIL_RELEASE");
 const RELEASE: &str = "https://github.com/WSjunior/PMail/releases/download/latest";
 
 /// The manifest CI uploads last, once every binary is up.
-pub const MANIFEST: &str = "pmail-latest.json";
+const MANIFEST: &str = "pmail-latest.json";
 
 /// How often a running PMail looks for a new version.
 pub const EVERY: Duration = Duration::from_hours(6);
 
 /// The variable a restarted PMail finds the file to write its process id in, as its sign of life.
-pub const ALIVE_ENV: &str = "PMAIL_ALIVE";
+const ALIVE_ENV: &str = "PMAIL_ALIVE";
 
 /// How long a restarted PMail has to say it is up: a cold GPUI window on a slow disk takes seconds.
-pub const ALIVE_WAIT: Duration = Duration::from_secs(30);
+const ALIVE_WAIT: Duration = Duration::from_secs(30);
 
 /// Where an update stands, as the window shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,7 +73,7 @@ impl Banner {
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("a consulta falhou: {0}")]
-    Network(String),
+    Network(#[from] ureq::Error),
     #[error("o manifesto da versão nova não foi entendido: {0}")]
     Manifest(String),
     #[error("o arquivo baixado não confere com o manifesto")]
@@ -86,9 +86,9 @@ pub enum Error {
 
 /// The release's manifest: its version and each file's sha256.
 #[derive(Debug, Deserialize)]
-pub struct Manifest {
-    pub version: String,
-    pub files: HashMap<String, String>,
+struct Manifest {
+    version: String,
+    files: HashMap<String, String>,
 }
 
 /// A version newer than this one, for this platform.
@@ -100,8 +100,7 @@ pub struct Offer {
 }
 
 /// This platform's binary in the release; none where CI builds none.
-#[must_use]
-pub fn asset() -> Option<&'static str> {
+fn asset() -> Option<&'static str> {
     match (std::env::consts::OS, std::env::consts::ARCH) {
         ("linux", "x86_64") => Some("pmail-linux-x86_64"),
         ("windows", "x86_64") => Some("pmail-windows-x86_64.exe"),
@@ -117,8 +116,7 @@ pub fn newer(remote: &str, local: &str) -> bool {
 }
 
 /// What `manifest`, published under `base`, offers a PMail at `current` on the platform whose binary is `asset`.
-#[must_use]
-pub fn offer(manifest: &Manifest, base: &str, current: &str, asset: &str) -> Option<Offer> {
+fn offer(manifest: &Manifest, base: &str, current: &str, asset: &str) -> Option<Offer> {
     let sha256 = manifest.files.get(asset)?;
     newer(&manifest.version, current).then(|| Offer {
         version: manifest.version.clone(),
@@ -143,11 +141,9 @@ pub fn check() -> Result<Option<Offer>, Error> {
     let base = base();
     let text = crate::net::agent(Duration::from_secs(30))
         .get(&format!("{base}/{MANIFEST}"))
-        .call()
-        .map_err(|e| Error::Network(e.to_string()))?
+        .call()?
         .body_mut()
-        .read_to_string()
-        .map_err(|e| Error::Network(e.to_string()))?;
+        .read_to_string()?;
     let manifest: Manifest = serde_json::from_str(&text).map_err(|e| Error::Manifest(e.to_string()))?;
     Ok(offer(&manifest, &base, CURRENT, asset))
 }
@@ -160,18 +156,16 @@ pub fn download(offer: &Offer) -> Result<Vec<u8>, Error> {
     // A release binary is tens of megabytes: minutes on a slow line.
     crate::net::agent(Duration::from_mins(15))
         .get(&offer.url)
-        .call()
-        .map_err(|e| Error::Network(e.to_string()))?
+        .call()?
         .body_mut()
         .with_config()
         .limit(512 * 1024 * 1024)
         .read_to_vec()
-        .map_err(|e| Error::Network(e.to_string()))
+        .map_err(Error::from)
 }
 
 /// `bytes`' sha256, in lowercase hex.
-#[must_use]
-pub fn sha256_hex(bytes: &[u8]) -> String {
+fn sha256_hex(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
     ring::digest::digest(&ring::digest::SHA256, bytes).as_ref().iter().fold(
         String::with_capacity(64),
@@ -217,8 +211,12 @@ pub fn swap(exe: &Path, bytes: &[u8], sha256: &str) -> Result<PathBuf, Error> {
         {
             use std::os::unix::fs::PermissionsExt as _;
             std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755))?;
-            // A copy, not a rename: between two renames the app's path would be empty.
-            std::fs::copy(exe, &old)?;
+            // A second name for the running binary, not a rename: between two renames the app's path would be
+            // empty. A link moves no bytes; a filesystem without links gets a copy.
+            let _ = std::fs::remove_file(&old);
+            if std::fs::hard_link(exe, &old).is_err() {
+                std::fs::copy(exe, &old)?;
+            }
             std::fs::rename(&new, exe)?;
         }
         // On Windows a running executable cannot be overwritten, but it can be renamed.
