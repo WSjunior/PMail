@@ -1,10 +1,13 @@
 //! One PMail per profile, as Thunderbird's profile lock: the first launch holds a lock file in the profile and listens
 //! on a local socket named after it; a later launch asks that one to bring its window forward, and ends. Two
 //! processes would otherwise run two sync engines over one store, and the account's turn only orders one process.
+//!
+//! A call writes one line, `show` or `run` with the command's arguments as JSON after a tab, and reads until the
+//! profile's process closes it: nothing for `show`, the [`Answer`] as JSON for `run`.
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
-use std::io::{self, Read as _};
+use std::io::{self, BufRead as _, BufReader, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,6 +28,42 @@ pub enum Claim {
     Handed,
 }
 
+/// A command's answer from the profile's process.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Answer {
+    pub ok: bool,
+    pub text: String,
+}
+
+/// Runs the command `args` in the process that holds the profile in `folder`; none when no process holds it.
+///
+/// # Errors
+/// When the profile's process cannot be reached or answers nothing a command answers.
+pub fn request(folder: &Path, args: &[String]) -> io::Result<Option<Answer>> {
+    let Ok(folder) = folder.canonicalize() else {
+        return Ok(None);
+    };
+    let Ok(lock) = File::open(folder.join("pmail.lock")) else {
+        return Ok(None);
+    };
+    match lock.try_lock_shared() {
+        Ok(()) => return Ok(None),
+        Err(TryLockError::WouldBlock) => {}
+        Err(TryLockError::Error(error)) => return Err(error),
+    }
+    let mut stream = Stream::connect(name(&folder)?)?;
+    stream.write_all(format!("{RUN}\t{}\n", serde_json::to_string(args)?).as_bytes())?;
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer)?;
+    if answer.is_empty() {
+        return Err(io::Error::other("the running PMail answers no commands: update it"));
+    }
+    Ok(Some(serde_json::from_str(&answer)?))
+}
+
+const SHOW: &str = "show";
+const RUN: &str = "run";
+
 /// The profile's lock and the socket later launches call.
 pub struct Primary {
     lock: File,
@@ -41,13 +80,22 @@ pub struct Serving {
 }
 
 impl Primary {
-    /// Calls `show` on a thread of its own each time a later launch asks for the window. The profile stays held while
-    /// the returned value lives: keep it for as long as the process runs.
+    /// Calls `show` each time a later launch asks for the window, and `run` with each command's arguments, every call on
+    /// a thread of its own. The profile stays held while the returned value lives: keep it for as long as the process
+    /// runs.
     #[must_use = "dropping it lets the profile go"]
-    pub fn serve(self, show: impl Fn() + Send + 'static) -> Serving {
+    pub fn serve(
+        self,
+        show: impl Fn() + Send + Sync + 'static,
+        run: impl Fn(Vec<String>) -> Answer + Send + Sync + 'static,
+    ) -> Serving {
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = stop.clone();
         let listener = self.listener;
+        let answer: Arc<Handler> = Arc::new(Handler {
+            show: Box::new(show),
+            run: Box::new(run),
+        });
         let thread = std::thread::Builder::new()
             .name("pmail-instance".into())
             .spawn(move || {
@@ -56,8 +104,15 @@ impl Primary {
                         break;
                     }
                     match call {
-                        // Answered by closing the call, once the window is asked for.
-                        Ok(_) => show(),
+                        Ok(stream) => {
+                            let answer = answer.clone();
+                            if let Err(error) = std::thread::Builder::new()
+                                .name("pmail-call".into())
+                                .spawn(move || answer.call(stream))
+                            {
+                                eprintln!("pmail: no thread to answer a call ({error})");
+                            }
+                        }
                         Err(error) => {
                             eprintln!("pmail: later launches will not reach this one ({error})");
                             break;
@@ -72,6 +127,45 @@ impl Primary {
             stop,
             folder: self.folder,
             thread,
+        }
+    }
+}
+
+/// What the profile's process does with each call.
+struct Handler {
+    show: Box<dyn Fn() + Send + Sync>,
+    run: Box<dyn Fn(Vec<String>) -> Answer + Send + Sync>,
+}
+
+impl Handler {
+    /// Reads the call's line and answers it; the call ends when the stream drops.
+    fn call(&self, stream: Stream) {
+        let mut reader = BufReader::new(stream);
+        let mut line = String::new();
+        if reader.read_line(&mut line).is_err() {
+            return;
+        }
+        let mut stream = reader.into_inner();
+        let (verb, rest) = line.trim_end().split_once('\t').unwrap_or((line.trim_end(), ""));
+        match verb {
+            SHOW => (self.show)(),
+            RUN => {
+                let answer = match serde_json::from_str(rest) {
+                    Ok(args) => (self.run)(args),
+                    Err(error) => Answer {
+                        ok: false,
+                        text: format!("erro: pedido ilegível ({error})"),
+                    },
+                };
+                match serde_json::to_vec(&answer) {
+                    Ok(bytes) => {
+                        let _ = stream.write_all(&bytes);
+                        let _ = stream.flush();
+                    }
+                    Err(error) => eprintln!("pmail: a command's answer did not encode ({error})"),
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -134,10 +228,11 @@ fn name(folder: &Path) -> io::Result<Name<'static>> {
     }
 }
 
-/// Calls the profile's process and waits for it to answer by closing the call. A call closed before the process takes
-/// it is lost on Windows (a named pipe the client already left is reset and waited on again).
+/// Asks the profile's process for its window and waits for it to answer by closing the call. A call closed before the
+/// process takes it is lost on Windows (a named pipe the client already left is reset and waited on again).
 fn call(name: Name<'_>) -> io::Result<()> {
     let mut stream = Stream::connect(name)?;
+    stream.write_all(format!("{SHOW}\n").as_bytes())?;
     let _ = stream.read(&mut [0]);
     Ok(())
 }
@@ -160,15 +255,51 @@ mod tests {
             panic!("the first launch found the profile taken");
         };
         let (shown, show) = channel();
-        let serving = first.serve(move || {
-            let _ = shown.send(());
-        });
+        let serving = first.serve(
+            move || {
+                let _ = shown.send(());
+            },
+            |_| Answer::default(),
+        );
 
         let second = claim(folder.path(), true).unwrap();
         let asked = show.recv_timeout(Duration::from_secs(10));
 
         serving.stop();
         assert!(matches!(second, Claim::Handed) && asked.is_ok());
+    }
+
+    #[test]
+    fn a_command_runs_in_the_profiles_process_and_answers() {
+        let folder = tempfile::tempdir().unwrap();
+        let Claim::First(first) = claim(folder.path(), true).unwrap() else {
+            panic!("the first launch found the profile taken");
+        };
+        let serving = first.serve(
+            || {},
+            |args| Answer {
+                ok: true,
+                text: args.join("+"),
+            },
+        );
+
+        let answer = request(folder.path(), &["buscar".into(), "fatura".into()]);
+
+        serving.stop();
+        assert_eq!(
+            answer.unwrap(),
+            Some(Answer {
+                ok: true,
+                text: "buscar+fatura".into()
+            })
+        );
+    }
+
+    #[test]
+    fn a_command_finds_no_process_when_the_profile_is_free() {
+        let folder = tempfile::tempdir().unwrap();
+
+        assert_eq!(request(folder.path(), &["listar".into()]).unwrap(), None);
     }
 
     #[test]

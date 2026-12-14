@@ -13,6 +13,7 @@
 //! in WAL mode, so the window reads while a sync writes.
 
 pub mod accounts;
+pub mod activity;
 pub mod contacts;
 mod crypto;
 pub mod logins;
@@ -26,6 +27,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use rusqlite::{Connection, OptionalExtension as _, params};
 
 pub use accounts::{Account, Endpoint, Kind, NewAccount, Security, Server};
+pub use activity::Activity;
 pub use contacts::{Book, BookKind, Completion, StoredContact};
 pub use mail::{FolderRow, MessageRow, Opened, Query, Restart, StoredAttachment};
 

@@ -5,7 +5,7 @@ mod common;
 use std::sync::Arc;
 
 use gpui_kit::TestAppContext;
-use pmail_app::source::{Identity, Place, Sample};
+use pmail_app::source::{Draft, Identity, Place, Sample};
 use pmail_core::Message;
 
 /// Opens a new message and fills its fields: the recipient takes the focus first, Tab walks to the next field.
@@ -178,6 +178,26 @@ fn a_new_message_should_go_from_the_first_identity(cx: &mut TestAppContext) {
     assert_eq!(
         app.label(cx, "compose-from").as_deref(),
         Some("Ana Souza <ana@example.com>")
+    );
+}
+
+#[gpui_kit::test]
+fn a_draft_an_agent_opens_should_go_from_the_identity_it_names(cx: &mut TestAppContext) {
+    let app = open_with_identities(cx);
+    let draft = Draft {
+        from: "2".into(),
+        to: "bia@example.com".into(),
+        ..Draft::default()
+    };
+
+    let view = app.view.clone();
+    app.act(cx, |window, cx| {
+        view.update(cx, |view, cx| view.open_draft(draft, window, cx))
+    });
+
+    assert_eq!(
+        app.label(cx, "compose-from").as_deref(),
+        Some("Ana Souza <ana@empresa.com>")
     );
 }
 

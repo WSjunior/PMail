@@ -12,6 +12,7 @@
 pub mod accounts;
 pub mod body;
 pub mod calendar;
+pub mod cli;
 pub mod compose;
 pub mod contacts;
 pub mod desktop;

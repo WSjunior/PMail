@@ -858,9 +858,14 @@ impl MailWindow {
     ) {
         let live = self.source.live();
         let answered = respond.and_then(|r| self.open_message().map(|m| (r, m)));
-        let draft = answered.map_or_else(Draft::default, |(respond, m)| answer(m, respond, live));
+        let draft = answered.map_or_else(Draft::default, |(respond, m)| Draft::answering(m, respond, live));
         let account = answered.map(|(_, m)| m.account.clone());
         self.open_compose(draft, account, typed, window, cx);
+    }
+
+    /// Opens the compose sheet on `draft`, as a `pmail rascunho` an agent ran asks.
+    pub fn open_draft(&mut self, draft: Draft, window: &mut Window, cx: &mut Context<Self>) {
+        self.compose_draft(draft, None, window, cx);
     }
 
     /// Opens the compose sheet on `draft`; a reply goes from the account the message came to (`account`), anything
@@ -903,6 +908,7 @@ impl MailWindow {
         let respond = draft.answers.as_ref().map(|(_, how)| *how);
         let chosen = account
             .and_then(|account| identities.iter().position(|i| i.account == account))
+            .or_else(|| identities.iter().position(|i| i.id == draft.from))
             .unwrap_or(0);
         let confirm = self.prefs.confirm_send;
         let source = self.source.clone();
@@ -1246,43 +1252,6 @@ fn file_name(name: &str) -> String {
     }
 }
 
-/// The draft that answers or forwards `m`. A real account's server puts the original below what is typed; the
-/// sample writes it in.
-fn answer(m: &Message, respond: Respond, live: bool) -> Draft {
-    let strip = |subject: &str, prefixes: &[&str]| {
-        let mut s = subject.trim();
-        while let Some(rest) = prefixes.iter().find_map(|p| s.strip_prefix(p)) {
-            s = rest.trim_start();
-        }
-        s.to_owned()
-    };
-    match respond {
-        Respond::Reply | Respond::ReplyAll => Draft {
-            to: if m.reply_to.is_empty() {
-                m.from.address.clone()
-            } else {
-                m.reply_to.clone()
-            },
-            subject: format!("Re: {}", strip(&m.subject, &["Re:", "RE:", "re:"])),
-            answers: Some((m.id.clone(), respond)),
-            ..Draft::default()
-        },
-        Respond::Forward => Draft {
-            subject: format!("Enc: {}", strip(&m.subject, &["Enc:", "ENC:", "Fwd:", "FW:", "Fw:"])),
-            body: if live {
-                String::new()
-            } else {
-                format!(
-                    "\n\n---------- Mensagem encaminhada ----------\nDe: {} <{}>\nAssunto: {}\n\n{}",
-                    m.from.name, m.from.address, m.subject, m.body
-                )
-            },
-            answers: Some((m.id.clone(), respond)),
-            ..Draft::default()
-        },
-    }
-}
-
 impl Focusable for MailWindow {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
@@ -1453,8 +1422,7 @@ impl MailWindow {
 mod tests {
     use pmail_core::{Message, Sender};
 
-    use super::answer;
-    use crate::source::Respond;
+    use crate::source::{Draft, Respond};
 
     fn from_list() -> Message {
         Message {
@@ -1469,7 +1437,10 @@ mod tests {
 
     #[test]
     fn a_reply_goes_to_the_address_the_message_asks_for() {
-        assert_eq!(answer(&from_list(), Respond::Reply, true).to, "lista@example.com");
+        assert_eq!(
+            Draft::answering(&from_list(), Respond::Reply, true).to,
+            "lista@example.com"
+        );
     }
 
     #[test]
@@ -1479,6 +1450,6 @@ mod tests {
             ..from_list()
         };
 
-        assert_eq!(answer(&m, Respond::Reply, true).to, "ana@example.com");
+        assert_eq!(Draft::answering(&m, Respond::Reply, true).to, "ana@example.com");
     }
 }

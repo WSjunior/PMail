@@ -40,6 +40,50 @@ pub fn plain(html: &str) -> String {
 }
 
 /// The common named entities and every numeric one.
+/// The visible text of `html` for reading: each paragraph, line break, list item or table row on a line of its own.
+#[must_use]
+pub fn readable(html: &str) -> String {
+    const BLOCKS: [&str; 16] = [
+        "br",
+        "p",
+        "div",
+        "tr",
+        "li",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "table",
+        "blockquote",
+        "ul",
+        "ol",
+        "hr",
+    ];
+    // A mark before every block tag that `plain` keeps as a letter, and that becomes the line break afterwards.
+    const BREAK: char = '\u{1}';
+    let mut marked = String::with_capacity(html.len() + 64);
+    let mut rest = html;
+    while let Some(at) = rest.find('<') {
+        marked.push_str(&rest[..at]);
+        let tag = rest[at + 1..].trim_start_matches('/');
+        let name: String = tag.chars().take_while(char::is_ascii_alphanumeric).collect();
+        if BLOCKS.contains(&name.to_ascii_lowercase().as_str()) {
+            marked.push(BREAK);
+        }
+        marked.push('<');
+        rest = &rest[at + 1..];
+    }
+    marked.push_str(rest);
+    plain(&marked)
+        .split(BREAK)
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn decode(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -81,7 +125,12 @@ fn decode(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::plain;
+    use super::{plain, readable};
+
+    #[test]
+    fn readable_text_keeps_paragraphs_and_line_breaks_apart() {
+        assert_eq!(readable("<p>Olá</p><p>mundo<br>tudo</p>"), "Olá\nmundo\ntudo");
+    }
 
     #[test]
     fn tags_go_and_words_stay_apart() {

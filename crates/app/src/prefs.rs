@@ -20,6 +20,51 @@ pub struct Prefs {
     pub desktop: Desktop,
     /// What PMail does with a new version.
     pub updates: Updates,
+    /// What agents (Claude Code, Codex, Antigravity) may do through the `pmail` commands.
+    pub agents: Agents,
+}
+
+/// What agents may do, and which one answers in the window's assistant.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Agents {
+    /// Send mail; without it "enviar" opens a draft for the person to send.
+    pub send: bool,
+    /// Move, archive and delete (always to the trash).
+    pub move_delete: bool,
+    /// The agent the assistant panel runs.
+    pub assistant: Agent,
+}
+
+impl Default for Agents {
+    fn default() -> Self {
+        Self {
+            send: false,
+            move_delete: true,
+            assistant: Agent::default(),
+        }
+    }
+}
+
+impl Agents {
+    /// What the `pmail` commands are allowed.
+    #[must_use]
+    pub fn allowed(&self) -> crate::cli::Allowed {
+        crate::cli::Allowed {
+            send: self.send,
+            move_delete: self.move_delete,
+        }
+    }
+}
+
+/// An agent PMail knows how to install into and to run.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Agent {
+    #[default]
+    Claude,
+    Codex,
+    Antigravity,
 }
 
 /// PMail beside its window.
@@ -61,6 +106,7 @@ impl Default for Prefs {
             confirm_send: true,
             desktop: Desktop::default(),
             updates: Updates::default(),
+            agents: Agents::default(),
         }
     }
 }

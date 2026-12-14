@@ -160,6 +160,17 @@ ALTER TABLE messages ADD COLUMN fresh INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX messages_unread ON messages (folder_id) WHERE unread = 1;
 CREATE INDEX messages_fresh ON messages (folder_id) WHERE fresh = 1;
 ",
+    r"
+-- What agents did through the `pmail` commands: the settings' activity.
+CREATE TABLE activity (
+    id    INTEGER PRIMARY KEY,
+    at    INTEGER NOT NULL,
+    kind  TEXT    NOT NULL,
+    count INTEGER NOT NULL,
+    line  TEXT    NOT NULL
+);
+CREATE INDEX activity_by_time ON activity (at);
+",
 ];
 
 /// Brings the database to the latest version.

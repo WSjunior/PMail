@@ -3,6 +3,9 @@
 //! The process outlives its window: closing it leaves PMail in the tray, syncing, when the settings keep it there and
 //! a tray shows the icon. `--background` starts that way, without the window (how the login entry starts it);
 //! `--sample` opens the sample mailbox over an empty profile, to try the app without touching the accounts.
+//!
+//! A first argument that names a command (`pmail buscar fatura`, see [`cli`]) runs it in the profile's PMail, started
+//! in the background when none runs, prints its answer and ends: how agents work the mailbox.
 
 // A release build on Windows is a windowed program: no console opens beside it, at login or from a shortcut.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
@@ -10,10 +13,11 @@
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, Stdio};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::component::Theme;
 use gpui_kit::{
@@ -25,15 +29,21 @@ use pmail_app::desktop::tray::{self, Tray};
 use pmail_app::desktop::{APP_ID, Event, autostart};
 use pmail_app::instance::{self, Claim, Serving};
 use pmail_app::prefs::Updates;
-use pmail_app::source::{Accounts as _, Mailbox, Sample};
+use pmail_app::source::{Accounts as _, Draft, Mailbox, Sample};
 use pmail_app::update::{self, Ask, Banner, Offer, Stage};
-use pmail_app::{MailWindow, Setup, bind_keys, icons, look, newmail};
+use pmail_app::{MailWindow, Setup, bind_keys, cli, icons, look, newmail};
 
 /// How often the store is looked at for new mail: a counter read, the inbox only queried once it moved.
 const WATCH: Duration = Duration::from_secs(2);
 
 /// After a look for updates that failed (no network yet at login), the next one comes sooner than [`update::EVERY`].
 const CHECK_AGAIN: Duration = Duration::from_mins(10);
+
+/// How long a command waits for the PMail it started to take calls.
+const START_WAIT: Duration = Duration::from_secs(30);
+
+/// How much of a command line the agents' history keeps.
+const LOGGED_CHARS: usize = 200;
 
 /// The app's state between windows: what opening one needs, the window open now and the tray icon.
 struct Shell {
@@ -55,6 +65,8 @@ struct Shell {
     replaced: Option<PathBuf>,
     /// The unread count the tray shows.
     unread: u64,
+    /// A draft a command asked to open, waiting for the window.
+    draft: Option<Draft>,
 }
 
 /// Where a newer version stands.
@@ -100,8 +112,11 @@ enum Window {
 
 type Shared = Rc<RefCell<Shell>>;
 
-fn main() {
+fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|first| cli::is_command(first)) {
+        return command(&args);
+    }
     let sample = args.iter().any(|arg| arg == "--sample");
     let background = !sample && args.iter().any(|arg| arg == autostart::BACKGROUND);
     // One PMail per profile: a second launch brings the first one's window forward and ends here, before it starts
@@ -110,7 +125,7 @@ fn main() {
         None
     } else {
         match pmail_store::profile().map(|folder| instance::claim(&folder, !background)) {
-            Some(Ok(Claim::Handed)) => return,
+            Some(Ok(Claim::Handed)) => return ExitCode::SUCCESS,
             Some(Ok(Claim::First(primary))) => Some(primary),
             Some(Err(error)) => {
                 eprintln!("pmail: o perfil não ficou reservado para este processo ({error})");
@@ -134,7 +149,7 @@ fn main() {
             Ok(store) => Profile::over(Arc::new(store)),
             Err(error) => {
                 eprintln!("pmail: nem um perfil em memória abriu ({error})");
-                return;
+                return ExitCode::FAILURE;
             }
         },
     };
@@ -160,6 +175,7 @@ fn main() {
         update: Update::Current,
         replaced: None,
         unread: 0,
+        draft: None,
     }));
     gpui_kit::application()
         .with_assets(icons::Assets)
@@ -193,12 +209,102 @@ fn main() {
                 while let Ok(event) = heard.recv().await {
                     cx.update(|cx| match event {
                         Event::Open(message) => show(&shell, message, cx),
+                        Event::Compose(draft) => compose(&shell, draft, cx),
                         Event::Quit => quit(&shell, cx),
                     });
                 }
             })
             .detach();
         });
+    ExitCode::SUCCESS
+}
+
+/// Runs the command `args` in the profile's PMail, starting one in the background when none runs, and prints its
+/// answer: on stdout when it worked, else on stderr with a failing exit.
+fn command(args: &[String]) -> ExitCode {
+    // The usage needs no mailbox: no PMail starts for it.
+    if args[0] == "ajuda" {
+        print!("{}", cli::HELP);
+        return ExitCode::SUCCESS;
+    }
+    let Some(folder) = pmail_store::profile() else {
+        eprintln!("erro: não há pasta de perfil (HOME ou APPDATA)");
+        return ExitCode::FAILURE;
+    };
+    let answer = match ask(&folder, args) {
+        Ok(answer) => answer,
+        Err(error) => {
+            eprintln!("erro: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if answer.ok {
+        println!("{}", answer.text);
+        ExitCode::SUCCESS
+    } else {
+        eprintln!("{}", answer.text);
+        ExitCode::FAILURE
+    }
+}
+
+/// The answer of the profile's PMail to `args`; with none running, one starts in the background and is asked once
+/// it takes calls.
+fn ask(folder: &Path, args: &[String]) -> Result<instance::Answer, String> {
+    if let Some(answer) = instance::request(folder, args).map_err(|error| error.to_string())? {
+        return Ok(answer);
+    }
+    let exe = std::env::current_exe().map_err(|error| format!("o PMail não se achou ({error})"))?;
+    let mut start = Command::new(exe);
+    start
+        .arg(autostart::BACKGROUND)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    detach(&mut start);
+    start.spawn().map_err(|error| format!("o PMail não abriu ({error})"))?;
+    let until = Instant::now() + START_WAIT;
+    loop {
+        // The lock comes before the socket: a call in between finds nobody to answer, and tries again.
+        if let Ok(Some(answer)) = instance::request(folder, args) {
+            return Ok(answer);
+        }
+        if Instant::now() > until {
+            return Err("o PMail aberto em segundo plano não respondeu".into());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// Lets the PMail a command starts outlive the command's terminal.
+fn detach(start: &mut Command) {
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(start, 0);
+    #[cfg(windows)]
+    {
+        /// `DETACHED_PROCESS`: no console of its own nor the command's.
+        const DETACHED: u32 = 0x8;
+        std::os::windows::process::CommandExt::creation_flags(start, DETACHED);
+    }
+}
+
+/// Shows the window with the compose sheet on `draft`, once it is open.
+fn compose(shell: &Shared, draft: Draft, cx: &mut App) {
+    shell.borrow_mut().draft = Some(draft);
+    show(shell, None, cx);
+    open_draft(shell, cx);
+}
+
+/// Puts the draft a command asked for in the window, when there is one and the window is open.
+fn open_draft(shell: &Shared, cx: &mut App) {
+    let Window::Open(handle, view) = shell.borrow().window.clone() else {
+        return;
+    };
+    let Some(draft) = shell.borrow_mut().draft.take() else {
+        return;
+    };
+    let _ = handle.update(cx, |_, window, cx| {
+        view.update(cx, |view, cx| view.open_draft(draft, window, cx));
+    });
 }
 
 /// The embedded fonts, and the accent the components draw with.
@@ -275,6 +381,7 @@ fn show(shell: &Shared, message: Option<i64>, cx: &mut App) {
                     if let Some(id) = reveal {
                         view.update(cx, |view, cx| view.reveal(id, cx));
                     }
+                    open_draft(&shell, cx);
                 }
                 // No logger is installed: a window that failed to open says so on stderr.
                 Err(error) => {
@@ -314,12 +421,39 @@ fn window_closed(shell: &Shared, cx: &mut App) {
     }
 }
 
-/// Holds the profile for as long as the app runs; a later launch asks for the window.
+/// Holds the profile for as long as the app runs; a later launch asks for the window, or runs a command.
 fn serve(shell: &Shared, primary: instance::Primary) {
-    let asked = shell.borrow().events.clone();
-    shell.borrow_mut().instance = Some(primary.serve(move || {
-        let _ = asked.send_blocking(Event::Open(None));
-    }));
+    let (asked, profile, source) = {
+        let state = shell.borrow();
+        (state.events.clone(), state.profile.clone(), state.source.clone())
+    };
+    let composes = asked.clone();
+    shell.borrow_mut().instance = Some(primary.serve(
+        move || {
+            let _ = asked.send_blocking(Event::Open(None));
+        },
+        move |args| {
+            let reply = cli::run(&args, &*source, profile.prefs().agents.allowed());
+            if let Some((done, count)) = reply.done {
+                let line: String = args.join(" ").chars().take(LOGGED_CHARS).collect();
+                let count = u32::try_from(count).unwrap_or(u32::MAX);
+                if let Err(error) =
+                    profile
+                        .store()
+                        .log_activity(chrono::Local::now().timestamp(), done.key(), count, &line)
+                {
+                    eprintln!("pmail: the agents' history did not keep a command ({error})");
+                }
+            }
+            if let Some(draft) = reply.compose {
+                let _ = composes.send_blocking(Event::Compose(draft));
+            }
+            instance::Answer {
+                ok: reply.ok,
+                text: reply.text,
+            }
+        },
+    ));
 }
 
 /// Moves the update to `now`, and the window's banner with it.

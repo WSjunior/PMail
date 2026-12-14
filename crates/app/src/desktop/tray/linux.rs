@@ -137,7 +137,7 @@ impl Item {
         ksni::menu::StandardItem {
             label: label.into(),
             activate: Box::new(move |item: &mut Self| {
-                let _ = item.events.try_send(event);
+                let _ = item.events.try_send(event.clone());
             }),
             ..Default::default()
         }
