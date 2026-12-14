@@ -155,6 +155,8 @@ pub struct MailWindow {
     /// Accounts already shown once: a new one starts open, as in Thunderbird, and stays as the user leaves it.
     seen_accounts: Vec<String>,
     selected: Option<String>,
+    /// The message [`MailWindow::reveal`] opens once the inbox is listed.
+    revealing: Option<String>,
     loading: bool,
     /// The last thing the app has to say (sent, archived, an error), shown at the bottom.
     toast: Option<String>,
@@ -270,6 +272,7 @@ impl MailWindow {
             open_folders: Vec::new(),
             seen_accounts: Vec::new(),
             selected: None,
+            revealing: None,
             loading: true,
             toast: None,
             toast_timer: None,
@@ -492,6 +495,22 @@ impl MailWindow {
     }
 
     /// The messages the list holds now.
+    /// Opens the inbox on message `id`, as a click on its notification asks.
+    pub fn reveal(&mut self, id: i64, cx: &mut Context<Self>) {
+        let id = id.to_string();
+        if self.inbox.place == Place::Inbox && self.inbox.messages.iter().any(|m| m.id == id) {
+            self.select(id, cx);
+            return;
+        }
+        // Opened once the inbox's listing, which a new message may not be in yet, comes back.
+        self.revealing = Some(id);
+        if self.inbox.place == Place::Inbox {
+            self.reload(cx);
+        } else {
+            self.go(Place::Inbox, cx);
+        }
+    }
+
     #[must_use]
     pub fn messages(&self) -> &[Message] {
         &self.inbox.messages
@@ -521,6 +540,11 @@ impl MailWindow {
                     Ok(listing) => {
                         this.inbox.messages = listing.messages;
                         this.sync_home();
+                        if let Some(id) = this.revealing.take()
+                            && this.inbox.messages.iter().any(|m| m.id == id)
+                        {
+                            this.select(id, cx);
+                        }
                     }
                     Err(error) => this.say(format!("Não consegui ler a conta: {error}"), cx),
                 }

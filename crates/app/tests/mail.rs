@@ -443,3 +443,14 @@ fn opening_the_window_should_read_the_accounts_off_the_ui_thread(cx: &mut TestAp
 
     assert_eq!(watched.on_ui(), Vec::<&str>::new());
 }
+
+#[gpui_kit::test]
+fn revealing_a_message_from_another_folder_should_open_it_in_the_inbox(cx: &mut TestAppContext) {
+    let app = common::open(cx);
+    app.click(cx, "box-archive");
+
+    app.view.update(cx, |view, cx| view.reveal(3, cx));
+    cx.run_until_parked();
+
+    assert_eq!(app.selected(cx).as_deref(), Some("3"));
+}

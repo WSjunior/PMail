@@ -17,8 +17,7 @@ A virtual workspace; every crate is in `crates/<folder>/` and is named `pmail-<f
 | `carddav` | runtime | `CardDAV` address books (RFC 6352): discovery, incremental sync (RFC 6578), write-back. |
 | `google` | runtime | Google's sign-in (installed-app OAuth with PKCE), access tokens, the Calendar API. |
 | `autoconfig` | runtime | Finds an address's servers, as Thunderbird's account setup does. |
-| `app` | adapter | The window (binary `pmail`), the sync engine, the accounts. |
-| `tray` | adapter | The Linux tray icon and new-mail notifications, with the window closed. |
+| `app` | adapter | The window (binary `pmail`), the sync engine, the accounts, the tray icon and the notifications. |
 
 The window never calls a server: it reads the store, and what changes something goes to the server first, then into
 the store (`app/src/stored.rs`).
@@ -226,5 +225,19 @@ then removes the old file and keyring entry (`app/src/accounts/legacy.rs`).
 
 ## The tray
 
-`pmail-tray` opens the same profile, reads the first Exchange account and its password from the store, and checks the
-inbox every minute through `pmail-ews`, notifying each new unread message.
+The process outlives its window: the profile and its sync engine belong to the app, not the window
+(`QuitMode::Explicit`), so closing the window leaves PMail syncing in the tray when the settings keep it there and a
+tray shows the icon; otherwise closing ends it. The tray's "Abrir PMail", a click on the icon or a later launch opens
+a new window; "Sair" ends the process.
+
+- `app/src/desktop/tray/linux.rs`: a StatusNotifierItem served on the session bus (ksni over zbus), watching whether a
+  bar hosts it; no GTK.
+- `app/src/desktop/tray/windows.rs`: `Shell_NotifyIcon` on a hidden window of its own thread, put back when Explorer
+  restarts; new mail shows as the icon's balloon.
+- `app/src/desktop/notify.rs`: freedesktop notifications on Linux; a click opens the window on that message.
+- `app/src/newmail.rs`: what a notification says. `main.rs` reads the store when its version moves: the inbox's
+  unread count for the icon, and the unread inbox messages kept since the last look (`Store::arrived`); mail received
+  more than 30 minutes before the look (a first sync) is not announced, and more than three at once become one
+  summary.
+- `app/src/desktop/autostart.rs`: starting at login with `--background` (an XDG autostart entry, or the user's `Run`
+  key on Windows), written as the setting says.

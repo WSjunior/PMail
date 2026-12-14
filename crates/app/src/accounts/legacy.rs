@@ -186,6 +186,7 @@ pub(super) fn move_into(
                 read_delay: s.read_delay,
                 read_seconds: s.read_seconds.unwrap_or(defaults.read_seconds),
                 confirm_send: s.confirm_send.unwrap_or(defaults.confirm_send),
+                ..defaults
             };
             store.set_pref(prefs::KEY, &prefs.render())?;
         }

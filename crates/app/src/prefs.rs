@@ -16,6 +16,40 @@ pub struct Prefs {
     pub read_seconds: u32,
     /// Ask before a keyboard shortcut sends.
     pub confirm_send: bool,
+    /// PMail in the tray and at login.
+    pub desktop: Desktop,
+    /// What PMail does with a new version.
+    pub updates: Updates,
+}
+
+/// PMail beside its window.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Desktop {
+    /// Closing the window leaves PMail in the tray, syncing and announcing new mail.
+    pub keep_in_tray: bool,
+    /// Start PMail in the tray when the person logs in.
+    pub start_at_login: bool,
+}
+
+impl Default for Desktop {
+    fn default() -> Self {
+        Self {
+            keep_in_tray: true,
+            start_at_login: false,
+        }
+    }
+}
+
+/// What PMail does with a new version, as Thunderbird's update choice.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Updates {
+    /// Download it, check it and install it without asking.
+    #[default]
+    Install,
+    /// Say there is one and let the person install it.
+    Ask,
 }
 
 impl Default for Prefs {
@@ -25,6 +59,8 @@ impl Default for Prefs {
             read_delay: false,
             read_seconds: 5,
             confirm_send: true,
+            desktop: Desktop::default(),
+            updates: Updates::Install,
         }
     }
 }

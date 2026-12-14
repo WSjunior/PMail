@@ -20,7 +20,8 @@ use interprocess::local_socket::{
 pub enum Claim {
     /// This process is the profile's: it keeps the lock while the value lives, and hears later launches.
     First(Primary),
-    /// Another process has the profile and was asked to show its window: this one has nothing to do.
+    /// Another process has the profile (and was asked to show its window, when the launch wanted one): this one has
+    /// nothing to do.
     Handed,
 }
 
@@ -40,9 +41,9 @@ pub struct Serving {
 }
 
 impl Primary {
-    /// Calls `show` on a thread of its own each time a later launch asks for the window. Dropping the returned value
-    /// leaves the thread running, and the profile held, until the process ends.
-    #[must_use = "dropping it keeps serving; stop() ends it"]
+    /// Calls `show` on a thread of its own each time a later launch asks for the window. The profile stays held while
+    /// the returned value lives: keep it for as long as the process runs.
+    #[must_use = "dropping it lets the profile go"]
     pub fn serve(self, show: impl Fn() + Send + 'static) -> Serving {
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = stop.clone();
@@ -89,11 +90,11 @@ impl Serving {
     }
 }
 
-/// Claims the profile in `folder`.
+/// Claims the profile in `folder`; when another process holds it, asks that one to show its window if `show`.
 ///
 /// # Errors
 /// When the lock file or the socket cannot be made, or the profile is held but its process cannot be reached.
-pub fn claim(folder: &Path) -> io::Result<Claim> {
+pub fn claim(folder: &Path, show: bool) -> io::Result<Claim> {
     std::fs::create_dir_all(folder)?;
     let folder = folder.canonicalize()?;
     let lock = OpenOptions::new()
@@ -111,7 +112,9 @@ pub fn claim(folder: &Path) -> io::Result<Claim> {
             Ok(Claim::First(Primary { lock, listener, folder }))
         }
         Err(TryLockError::WouldBlock) => {
-            Stream::connect(name(&folder)?)?;
+            if show {
+                Stream::connect(name(&folder)?)?;
+            }
             Ok(Claim::Handed)
         }
         Err(TryLockError::Error(error)) => Err(error),
@@ -144,7 +147,7 @@ mod tests {
     #[test]
     fn a_second_launch_shows_the_first_ones_window_and_ends() {
         let folder = tempfile::tempdir().unwrap();
-        let Claim::First(first) = claim(folder.path()).unwrap() else {
+        let Claim::First(first) = claim(folder.path(), true).unwrap() else {
             panic!("the first launch found the profile taken");
         };
         let (shown, show) = channel();
@@ -152,7 +155,7 @@ mod tests {
             let _ = shown.send(());
         });
 
-        let second = claim(folder.path()).unwrap();
+        let second = claim(folder.path(), true).unwrap();
         let asked = show.recv_timeout(Duration::from_secs(10));
 
         serving.stop();
@@ -162,9 +165,9 @@ mod tests {
     #[test]
     fn two_profiles_are_each_their_own() {
         let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let first = claim(a.path()).unwrap();
+        let first = claim(a.path(), true).unwrap();
 
-        let other = claim(b.path()).unwrap();
+        let other = claim(b.path(), true).unwrap();
 
         drop(first);
         assert!(matches!(other, Claim::First(_)));
@@ -173,10 +176,10 @@ mod tests {
     #[test]
     fn a_profile_let_go_is_claimed_again() {
         let folder = tempfile::tempdir().unwrap();
-        let first = claim(folder.path()).unwrap();
+        let first = claim(folder.path(), true).unwrap();
         drop(first);
 
-        let again = claim(folder.path()).unwrap();
+        let again = claim(folder.path(), true).unwrap();
 
         assert!(matches!(again, Claim::First(_)));
     }

@@ -50,7 +50,9 @@ impl Profile {
         profile
     }
 
-    fn store(&self) -> &Store {
+    /// The store the engine syncs into.
+    #[must_use]
+    pub fn store(&self) -> &Store {
         self.engine.store()
     }
 

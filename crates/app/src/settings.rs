@@ -22,7 +22,7 @@ use pmail_store::{Endpoint, Kind, Security};
 
 use crate::icons::icon;
 use crate::look;
-use crate::prefs::Prefs;
+use crate::prefs::{Prefs, Updates};
 use crate::source::{Account, AccountServer, Accounts, Failure, NewAccount};
 
 actions!(settings, [CloseSettings]);
@@ -837,6 +837,42 @@ impl SettingsView {
                 p.confirm_send,
                 cx.listener(|this, on: &bool, _, cx| this.change(|p| p.confirm_send = *on, cx)),
             ))
+            .child(section("Integração com o sistema"))
+            .child(check(
+                "settings-keep-in-tray",
+                "Ao fechar a janela, manter o PMail na bandeja avisando de mensagens novas",
+                p.desktop.keep_in_tray,
+                cx.listener(|this, on: &bool, _, cx| this.change(|p| p.desktop.keep_in_tray = *on, cx)),
+            ))
+            .child(check(
+                "settings-start-at-login",
+                "Iniciar o PMail na bandeja ao entrar no sistema",
+                p.desktop.start_at_login,
+                cx.listener(|this, on: &bool, _, cx| this.change(|p| p.desktop.start_at_login = *on, cx)),
+            ))
+            .child(section("Atualizações do PMail"))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(
+                        Radio::new("settings-update-auto")
+                            .label("Instalar atualizações automaticamente (recomendado)")
+                            .checked(p.updates == Updates::Install)
+                            .on_click(
+                                cx.listener(|this, _: &bool, _, cx| this.change(|p| p.updates = Updates::Install, cx)),
+                            ),
+                    )
+                    .child(
+                        Radio::new("settings-update-ask")
+                            .label("Verificar atualizações, mas deixar você escolher se quer instalar")
+                            .checked(p.updates == Updates::Ask)
+                            .on_click(
+                                cx.listener(|this, _: &bool, _, cx| this.change(|p| p.updates = Updates::Ask, cx)),
+                            ),
+                    ),
+            )
             .into_any_element()
     }
 

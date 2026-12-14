@@ -1,9 +1,9 @@
 //! The tray icon's pixels: the PMail icon decoded once, and the copy with a red dot for unread mail.
 
-use crate::error::Error;
+use super::Error;
 
 /// The icon the tray and the notifications show.
-pub const ICON_PNG: &[u8] = include_bytes!("../../../assets/icon/icon-256.png");
+pub const ICON_PNG: &[u8] = include_bytes!("../../../../assets/icon/icon-256.png");
 
 /// The dot's colour (a clear red) and the ring that sets it off from the icon.
 const RED: [u8; 3] = [0xE5, 0x2B, 0x2B];

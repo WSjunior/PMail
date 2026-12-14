@@ -1,0 +1,45 @@
+//! PMail beside its window: the tray icon, the new-mail notifications and starting at login. The window may close
+//! while the process keeps syncing; the tray is the way back to it.
+
+pub mod autostart;
+pub mod badge;
+#[cfg(target_os = "linux")]
+mod notify;
+pub mod tray;
+
+/// The app's name on the desktop: the window's class, the desktop entry and the notifications' sender.
+pub const APP_ID: &str = "dev.wsjunior.pmail";
+
+/// What the tray or a notification asks of the app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Event {
+    /// Show the window, on this message when there is one.
+    Open(Option<i64>),
+    /// End PMail.
+    Quit,
+}
+
+/// Why the desktop side could not do something. These reach stderr, never the window.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("icon: {0}")]
+    Icon(String),
+    #[error("{0}")]
+    Io(#[from] std::io::Error),
+    #[cfg(target_os = "linux")]
+    #[error("D-Bus: {0}")]
+    Bus(#[from] zbus::Error),
+    #[error("tray: {0}")]
+    Tray(String),
+    #[error("the path is not UTF-8: {0}")]
+    Path(String),
+    #[error("no HOME or XDG_CONFIG_HOME to find the config folder")]
+    NoHome,
+}
+
+#[cfg(target_os = "linux")]
+impl From<zbus::fdo::Error> for Error {
+    fn from(error: zbus::fdo::Error) -> Self {
+        Self::Bus(error.into())
+    }
+}

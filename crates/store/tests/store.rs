@@ -915,3 +915,49 @@ fn a_password_reads_back_under_its_origin() {
         Some("segredo")
     );
 }
+
+#[test]
+fn what_arrived_is_the_unread_inbox_mail_after_a_mark() {
+    let store = store();
+    let account = exchange(&store);
+    let folder = inbox(&store, account);
+    store.apply(folder, &upserts(&[("old", 10)], "s1")).unwrap();
+    let mark = store.last_message_id().unwrap();
+    store
+        .replace_folders(
+            account,
+            &[remote("in", None, Some(Role::Inbox)), remote("other", None, None)],
+        )
+        .unwrap();
+    let other = store
+        .folders(Some(account))
+        .unwrap()
+        .into_iter()
+        .find(|f| f.remote_id == "other")
+        .unwrap()
+        .id;
+    store.apply(other, &upserts(&[("elsewhere", 30)], "o1")).unwrap();
+    store.apply(folder, &upserts(&[("new", 20)], "s2")).unwrap();
+
+    let arrived = store.arrived(mark, 10).unwrap();
+
+    assert_eq!(
+        arrived.iter().map(|r| r.remote_id.as_str()).collect::<Vec<_>>(),
+        ["new"]
+    );
+}
+
+#[test]
+fn the_unread_count_is_every_inbox_unread_message() {
+    let store = store();
+    let first = exchange(&store);
+    let second = exchange(&store);
+    let a = inbox(&store, first);
+    let b = inbox(&store, second);
+    store.apply(a, &upserts(&[("x", 10), ("y", 11)], "s")).unwrap();
+    store.apply(b, &upserts(&[("z", 20)], "s")).unwrap();
+    let read = store.list(&Query::Folder(a), false, 10).unwrap().0[0].id;
+    store.set_flags(&[read], Some(false), None).unwrap();
+
+    assert_eq!(store.inbox_unread().unwrap(), 2);
+}

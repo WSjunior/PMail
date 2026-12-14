@@ -49,9 +49,13 @@ or put the client's JSON, as the console downloads it, in `~/.config/pmail/googl
 built-in one. A desktop client's secret is not secret once built into a program (Google's installed-app flow assumes
 so and relies on PKCE); keeping it out of the repository only keeps it out of others' builds.
 
-## Tray icon (Linux)
+## Tray and notifications
 
-`pmail-tray` keeps PMail in the system tray with the window closed: a red dot and the count for unread mail, a notification for each new message, and a click that opens PMail. Build it with `cargo build --release -p pmail-tray`, copy `target/release/pmail-tray` to `~/.local/bin`, start it, and run `pmail-tray --autostart` to start it at login (`--no-autostart` undoes that). It needs `libayatana-appindicator`.
+Closing the window leaves PMail in the system tray, still syncing: a red dot and the count for unread mail, a
+notification for each new message (a click opens it) and a menu to open or quit PMail. On Linux the icon is a
+StatusNotifierItem over D-Bus (KDE, Waybar, the GNOME AppIndicator extension), with no library to install; on Windows
+it sits in the notification area. Settings > General turns off keeping it in the tray, and turns on starting PMail at
+login, in the tray, without the window (`pmail --background`).
 
 ## Accounts
 

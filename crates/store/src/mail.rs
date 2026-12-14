@@ -712,6 +712,43 @@ impl Store {
         Ok(u64::try_from(n).unwrap_or(0))
     }
 
+    /// The id of the newest message kept; 0 with none.
+    ///
+    /// # Errors
+    /// When the database cannot be read.
+    pub fn last_message_id(&self) -> Result<i64, Error> {
+        Ok(self
+            .db()
+            .query_row("SELECT COALESCE(MAX(id), 0) FROM messages", [], |r| r.get(0))?)
+    }
+
+    /// The unread inbox messages kept after message `after`, oldest first, up to `limit`: what arrived since.
+    ///
+    /// # Errors
+    /// When the database cannot be read.
+    pub fn arrived(&self, after: i64, limit: u32) -> Result<Vec<MessageRow>, Error> {
+        let db = self.db();
+        let mut q = db.prepare(&format!(
+            "SELECT {MESSAGE} FROM messages m JOIN folders f ON f.id = m.folder_id
+             WHERE m.id > ?1 AND m.unread = 1 AND f.role = 'inbox' ORDER BY m.id LIMIT ?2"
+        ))?;
+        Ok(q.query_map(params![after, limit], message)?.collect::<Result<_, _>>()?)
+    }
+
+    /// How many inbox messages are unread, across every account.
+    ///
+    /// # Errors
+    /// When the database cannot be read.
+    pub fn inbox_unread(&self) -> Result<u64, Error> {
+        let n: i64 = self.db().query_row(
+            "SELECT COUNT(*) FROM messages m JOIN folders f ON f.id = m.folder_id
+             WHERE m.unread = 1 AND f.role = 'inbox'",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(u64::try_from(n).unwrap_or(0))
+    }
+
     /// The newest messages of a folder whose body is not kept yet, up to `limit`: Thunderbird's autosync order.
     ///
     /// # Errors

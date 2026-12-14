@@ -5,7 +5,7 @@ mod common;
 use std::time::Duration;
 
 use gpui_kit::TestAppContext;
-use pmail_app::prefs::Prefs;
+use pmail_app::prefs::{Prefs, Updates};
 use pmail_app::source::{Account, AccountServer, Accounts as _, NewAccount, Place};
 use pmail_store::{Endpoint, Security};
 
@@ -1017,4 +1017,34 @@ fn a_moved_account_should_be_read_again_off_the_ui_thread(cx: &mut TestAppContex
     });
 
     assert_eq!(watched.on_ui(), Vec::<&str>::new());
+}
+
+#[gpui_kit::test]
+fn unchecking_keep_in_tray_should_save_it(cx: &mut TestAppContext) {
+    let app = common::open_with(cx, Prefs::default());
+    app.click(cx, "rail-settings");
+
+    app.click(cx, "settings-keep-in-tray");
+
+    assert!(!app.prefs(cx).desktop.keep_in_tray);
+}
+
+#[gpui_kit::test]
+fn checking_start_at_login_should_save_it(cx: &mut TestAppContext) {
+    let app = common::open_with(cx, Prefs::default());
+    app.click(cx, "rail-settings");
+
+    app.click(cx, "settings-start-at-login");
+
+    assert!(app.prefs(cx).desktop.start_at_login);
+}
+
+#[gpui_kit::test]
+fn choosing_to_be_asked_about_updates_should_turn_automatic_updates_off(cx: &mut TestAppContext) {
+    let app = common::open_with(cx, Prefs::default());
+    app.click(cx, "rail-settings");
+
+    app.click(cx, "settings-update-ask");
+
+    assert_eq!(app.prefs(cx).updates, Updates::Ask);
 }

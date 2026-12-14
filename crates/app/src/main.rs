@@ -1,25 +1,66 @@
-//! PMail's desktop app.
+//! PMail's desktop app: the window, and beside it the tray icon, the new-mail notifications and starting at login.
+//!
+//! The process outlives its window: closing it leaves PMail in the tray, syncing, when the settings keep it there and
+//! a tray shows the icon. `--background` starts that way, without the window (how the login entry starts it);
+//! `--sample` opens the sample mailbox over an empty profile, to try the app without touching the accounts.
 
 use std::borrow::Cow;
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui_kit::component::Theme;
-use gpui_kit::{AppContext as _, Bounds, Focusable as _, WindowBounds, WindowOptions, px, size};
+use gpui_kit::{
+    AnyWindowHandle, App, AppContext as _, Bounds, Entity, Focusable as _, QuitMode, WindowBounds, WindowOptions, px,
+    size,
+};
 use pmail_app::accounts::Profile;
-use pmail_app::instance::{self, Claim};
-use pmail_app::source::{Mailbox, Sample};
-use pmail_app::{MailWindow, Setup, bind_keys, icons, look};
+use pmail_app::desktop::tray::{self, Tray};
+use pmail_app::desktop::{APP_ID, Event, autostart};
+use pmail_app::instance::{self, Claim, Serving};
+use pmail_app::source::{Accounts as _, Mailbox, Sample};
+use pmail_app::{MailWindow, Setup, bind_keys, icons, look, newmail};
+
+/// How often the store is looked at for new mail: a counter read, the inbox only queried once it moved.
+const WATCH: Duration = Duration::from_secs(2);
+
+/// How many new messages one look reads; past [`newmail::SUMMARY_ABOVE`] they become one summary anyway.
+const ARRIVED_LIMIT: u32 = 50;
+
+/// The app's state between windows: what opening one needs, the window open now and the tray icon.
+struct Shell {
+    profile: Arc<Profile>,
+    source: Arc<dyn Mailbox>,
+    /// Whether this is a real profile: the sample one is not watched, kept in the tray nor started at login.
+    live: bool,
+    window: Window,
+    tray: Option<Tray>,
+    /// Holds the profile and hears later launches, for as long as the app runs.
+    instance: Option<Serving>,
+}
+
+/// The mail window, from the app's side.
+#[derive(Clone)]
+enum Window {
+    Closed,
+    /// On its way; the message to reveal in it once it opens.
+    Opening(Option<i64>),
+    Open(AnyWindowHandle, Entity<MailWindow>),
+}
+
+type Shared = Rc<RefCell<Shell>>;
 
 fn main() {
-    let today = chrono::Local::now().date_naive();
-    // The profile in its folder; one that does not open runs on an empty one in memory, and says why.
-    let sample = std::env::args().any(|arg| arg == "--sample");
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let sample = args.iter().any(|arg| arg == "--sample");
+    let background = !sample && args.iter().any(|arg| arg == autostart::BACKGROUND);
     // One PMail per profile: a second launch brings the first one's window forward and ends here, before it starts
-    // syncing the same store.
+    // syncing the same store. A background launch (at login) leaves a running one as it is.
     let primary = if sample {
         None
     } else {
-        match pmail_store::profile().map(|folder| instance::claim(&folder)) {
+        match pmail_store::profile().map(|folder| instance::claim(&folder, !background)) {
             Some(Ok(Claim::Handed)) => return,
             Some(Ok(Claim::First(primary))) => Some(primary),
             Some(Err(error)) => {
@@ -29,6 +70,7 @@ fn main() {
             None => None,
         }
     };
+    // The profile in its folder; one that does not open runs on an empty one in memory, and says why.
     let profile = if sample {
         None
     } else {
@@ -36,7 +78,7 @@ fn main() {
             .map_err(|error| eprintln!("pmail: o perfil não abriu ({error}); nada será guardado"))
             .ok()
     };
-    // `--sample` opens the sample mailbox over an empty profile, to try the app without touching the accounts.
+    let live = profile.is_some();
     let profile = match profile {
         Some(profile) => profile,
         None => match pmail_store::Store::in_memory() {
@@ -49,71 +91,271 @@ fn main() {
     };
     let profile = Arc::new(profile);
     let source: Arc<dyn Mailbox> = if sample {
-        Arc::new(Sample::new(today))
+        Arc::new(Sample::new(chrono::Local::now().date_naive()))
     } else {
         profile.mailbox()
     };
-    gpui_kit::application().with_assets(icons::Assets).run(move |cx| {
-        gpui_kit::init(cx);
-        bind_keys(cx);
-        if let Err(error) = cx
-            .text_system()
-            .add_fonts(look::FONTS.iter().map(|&font| Cow::Borrowed(font)).collect())
-        {
-            eprintln!("pmail: the embedded fonts did not load: {error}");
-        }
-        let theme = Theme::global_mut(cx);
-        theme.font_family = look::TEXT.into();
-        theme.mono_font_family = look::MONO.into();
-        // Checked boxes and radios in the accent blue, as the Exact version drew them.
-        let (blue, white): (gpui_kit::Hsla, gpui_kit::Hsla) = (gpui_kit::rgb(look::BLUE).into(), gpui_kit::white());
-        theme.primary = blue;
-        theme.primary_foreground = white;
-        theme.tokens.primary = blue.into();
-        theme.tokens.primary_foreground = white.into();
-        let bounds = Bounds::centered(None, size(px(1280.), px(820.)), cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            // The window's class: the tray finds PMail's window by it, and the desktop entry carries the same name.
-            app_id: Some("dev.wsjunior.pmail".into()),
-            ..Default::default()
-        };
-        let opening = gpui_kit::open_window(options, cx, move |window, cx| {
-            let setup = Setup {
-                source,
-                accounts: profile.clone(),
-                books: profile,
-                files: files_folder(),
-                today,
-            };
-            let view = cx.new(|cx| MailWindow::new(setup, window, cx));
-            window.focus(&view.focus_handle(cx), cx);
-            view
+    if live {
+        start_at_login(&profile);
+    }
+    let shell = Rc::new(RefCell::new(Shell {
+        profile,
+        source,
+        live,
+        window: Window::Closed,
+        tray: None,
+        instance: None,
+    }));
+    gpui_kit::application()
+        .with_assets(icons::Assets)
+        // The window closing ends the app only when nothing else keeps it: see `window_closed`.
+        .with_quit_mode(QuitMode::Explicit)
+        .run(move |cx| {
+            gpui_kit::init(cx);
+            bind_keys(cx);
+            style(cx);
+            let (events, heard) = async_channel::unbounded();
+            if let Some(primary) = primary {
+                let asked = events.clone();
+                shell.borrow_mut().instance = Some(primary.serve(move || {
+                    let _ = asked.send_blocking(Event::Open(None));
+                }));
+            }
+            cx.on_window_closed({
+                let shell = shell.clone();
+                move |cx, _| window_closed(&shell, cx)
+            })
+            .detach();
+            if !background {
+                show(&shell, None, cx);
+            }
+            if live {
+                start_tray(&shell, events, cx);
+                watch(&shell, cx);
+            }
+            let shell = shell.clone();
+            cx.spawn(async move |cx| {
+                while let Ok(event) = heard.recv().await {
+                    cx.update(|cx| match event {
+                        Event::Open(message) => show(&shell, message, cx),
+                        Event::Quit => quit(&shell, cx),
+                    });
+                }
+            })
+            .detach();
         });
-        // No logger is installed: a window that failed to open says so on stderr and ends the app.
-        cx.spawn(async move |cx| {
-            let window = match opening.await {
-                Ok((window, _)) => window,
+}
+
+/// The embedded fonts, and the accent the components draw with.
+fn style(cx: &mut App) {
+    if let Err(error) = cx
+        .text_system()
+        .add_fonts(look::FONTS.iter().map(|&font| Cow::Borrowed(font)).collect())
+    {
+        eprintln!("pmail: the embedded fonts did not load: {error}");
+    }
+    let theme = Theme::global_mut(cx);
+    theme.font_family = look::TEXT.into();
+    theme.mono_font_family = look::MONO.into();
+    // Checked boxes and radios in the accent blue, as the Exact version drew them.
+    let (blue, white): (gpui_kit::Hsla, gpui_kit::Hsla) = (gpui_kit::rgb(look::BLUE).into(), gpui_kit::white());
+    theme.primary = blue;
+    theme.primary_foreground = white;
+    theme.tokens.primary = blue.into();
+    theme.tokens.primary_foreground = white.into();
+}
+
+/// Brings the window forward, opening it when it is closed, on `message` when there is one.
+fn show(shell: &Shared, message: Option<i64>, cx: &mut App) {
+    let now = shell.borrow().window.clone();
+    match now {
+        Window::Open(handle, view) => {
+            let _ = handle.update(cx, |_, window, _| window.activate_window());
+            if let Some(id) = message {
+                view.update(cx, |view, cx| view.reveal(id, cx));
+            }
+            return;
+        }
+        Window::Opening(waiting) => {
+            shell.borrow_mut().window = Window::Opening(message.or(waiting));
+            return;
+        }
+        Window::Closed => {}
+    }
+    let (profile, source) = {
+        let mut state = shell.borrow_mut();
+        state.window = Window::Opening(message);
+        (state.profile.clone(), state.source.clone())
+    };
+    let bounds = Bounds::centered(None, size(px(1280.), px(820.)), cx);
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        // The window's class: the desktop entry and the notifications carry the same name.
+        app_id: Some(APP_ID.into()),
+        ..Default::default()
+    };
+    let opening = gpui_kit::open_window(options, cx, move |window, cx| {
+        let setup = Setup {
+            source,
+            accounts: profile.clone(),
+            books: profile,
+            files: files_folder(),
+            today: chrono::Local::now().date_naive(),
+        };
+        let view = cx.new(|cx| MailWindow::new(setup, window, cx));
+        window.focus(&view.focus_handle(cx), cx);
+        view
+    });
+    let shell = shell.clone();
+    cx.spawn(async move |cx| {
+        let opened = opening.await;
+        cx.update(|cx| {
+            let reveal = match &shell.borrow().window {
+                Window::Opening(reveal) => *reveal,
+                _ => None,
+            };
+            match opened {
+                Ok((handle, view)) => {
+                    shell.borrow_mut().window = Window::Open(handle, view.clone());
+                    if let Some(id) = reveal {
+                        view.update(cx, |view, cx| view.reveal(id, cx));
+                    }
+                }
+                // No logger is installed: a window that failed to open says so on stderr.
                 Err(error) => {
                     eprintln!("pmail: the window did not open: {error}");
-                    cx.update(|cx| cx.quit());
-                    return;
+                    shell.borrow_mut().window = Window::Closed;
+                    window_closed(&shell, cx);
                 }
-            };
-            let Some(primary) = primary else {
-                return;
-            };
-            let (asked, asks) = async_channel::unbounded();
-            // Serves for as long as the app runs.
-            drop(primary.serve(move || {
-                let _ = asked.send_blocking(());
-            }));
-            while asks.recv().await.is_ok() {
-                let _ = cx.update_window(window, |_, window, _| window.activate_window());
             }
-        })
-        .detach();
-    });
+        });
+    })
+    .detach();
+}
+
+/// A window closed: PMail stays in the tray when the settings keep it there and a tray shows the icon, else ends.
+fn window_closed(shell: &Shared, cx: &mut App) {
+    let windows = cx.windows();
+    {
+        let mut state = shell.borrow_mut();
+        if matches!(&state.window, Window::Open(handle, _) if !windows.contains(handle)) {
+            state.window = Window::Closed;
+        }
+    }
+    let state = shell.borrow();
+    if !windows.is_empty() || matches!(state.window, Window::Opening(_)) {
+        return;
+    }
+    let stays =
+        state.live && state.profile.prefs().desktop.keep_in_tray && state.tray.as_ref().is_some_and(Tray::online);
+    drop(state);
+    if !stays {
+        quit(shell, cx);
+    }
+}
+
+/// Ends PMail, the tray icon first so it does not linger.
+fn quit(shell: &Shared, cx: &mut App) {
+    drop(shell.borrow_mut().tray.take());
+    cx.quit();
+}
+
+/// Puts the icon in the tray, off the window's thread. Started in the background with no tray to come back by,
+/// PMail opens its window instead of running unseen.
+fn start_tray(shell: &Shared, events: async_channel::Sender<Event>, cx: &mut App) {
+    let shell = shell.clone();
+    cx.spawn(async move |cx| {
+        let started = cx.background_spawn(async move { tray::start(events) }).await;
+        cx.update(|cx| match started {
+            Ok(tray) => {
+                let unread = shell.borrow().profile.store().inbox_unread().unwrap_or(0);
+                tray.set_unread(unread);
+                shell.borrow_mut().tray = Some(tray);
+            }
+            Err(error) => {
+                eprintln!("pmail: no tray icon: {error}");
+                let unseen = matches!(shell.borrow().window, Window::Closed);
+                if unseen {
+                    show(&shell, None, cx);
+                }
+            }
+        });
+    })
+    .detach();
+}
+
+/// Follows the store for as long as the app runs: the tray's unread count, a notification for each message that
+/// reaches an inbox while the window is not in front, and the login entry as the settings say.
+fn watch(shell: &Shared, cx: &mut App) {
+    let profile = shell.borrow().profile.clone();
+    let shell = shell.clone();
+    cx.spawn(async move |cx| {
+        let mut mark = profile.store().last_message_id().unwrap_or(0);
+        let mut at_login = profile.prefs().desktop.start_at_login;
+        let mut seen = None;
+        loop {
+            cx.background_executor().timer(WATCH).await;
+            let version = profile.store().version();
+            if seen == Some(version) {
+                continue;
+            }
+            seen = Some(version);
+            let reading = profile.clone();
+            let (unread, arrived, prefs) = cx
+                .background_spawn(async move {
+                    let store = reading.store();
+                    let arrived = store.arrived(mark, ARRIVED_LIMIT).unwrap_or_default();
+                    (store.inbox_unread().ok(), arrived, reading.prefs())
+                })
+                .await;
+            if let Some(last) = arrived.last() {
+                mark = mark.max(last.id);
+            }
+            if prefs.desktop.start_at_login != at_login {
+                at_login = prefs.desktop.start_at_login;
+                if let Err(error) = autostart::set(at_login) {
+                    eprintln!("pmail: starting at login did not change: {error}");
+                }
+            }
+            let since = chrono::Utc::now().timestamp() - newmail::FRESH_SECONDS;
+            cx.update(|cx| {
+                let state = shell.borrow();
+                let Some(tray) = &state.tray else {
+                    return;
+                };
+                if let Some(unread) = unread {
+                    tray.set_unread(unread);
+                }
+                let in_front = match &state.window {
+                    Window::Open(handle, _) => handle
+                        .update(cx, |_, window, _| window.is_window_active())
+                        .unwrap_or(false),
+                    _ => false,
+                };
+                if !in_front {
+                    for notice in newmail::notices(&arrived, since) {
+                        tray.notify(&notice);
+                    }
+                }
+            });
+        }
+    })
+    .detach();
+}
+
+/// Writes or removes the login entry as the settings say, for the binary running now. The separate tray program's
+/// entry, from before it joined the app, is taken away, and starting at login stays on for whoever had it.
+fn start_at_login(profile: &Profile) {
+    let mut prefs = profile.prefs();
+    if autostart::take_legacy().unwrap_or(false) && !prefs.desktop.start_at_login {
+        prefs.desktop.start_at_login = true;
+        if let Err(error) = profile.save_prefs(&prefs) {
+            eprintln!("pmail: the settings were not saved: {error}");
+        }
+    }
+    if let Err(error) = autostart::set(prefs.desktop.start_at_login) {
+        eprintln!("pmail: starting at login did not change: {error}");
+    }
 }
 
 /// Where an opened attachment is written: the session's own runtime folder, which only this user reads and the system
