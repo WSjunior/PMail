@@ -182,25 +182,9 @@ const LARGEST: u64 = 32 * 1024 * 1024;
 
 /// Fetches `url` over HTTP(S); a status other than 2xx is an error.
 fn get(url: &str) -> Result<Vec<u8>, String> {
-    use ureq::Agent;
-    use ureq::tls::{TlsConfig, TlsProvider};
-
-    static AGENT: std::sync::OnceLock<Agent> = std::sync::OnceLock::new();
-    let agent = AGENT.get_or_init(|| {
-        Agent::config_builder()
-            .user_agent("PMail")
-            .timeout_connect(Some(Duration::from_secs(10)))
-            .timeout_global(Some(Duration::from_secs(30)))
-            .tls_config(
-                TlsConfig::builder()
-                    .provider(TlsProvider::Rustls)
-                    .unversioned_rustls_crypto_provider(Arc::new(ring()))
-                    .build(),
-            )
-            .build()
-            .into()
-    });
-    agent
+    static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+    AGENT
+        .get_or_init(|| crate::net::agent(Duration::from_secs(30)))
         .get(url)
         .call()
         .map_err(|e| e.to_string())?
@@ -209,13 +193,6 @@ fn get(url: &str) -> Result<Vec<u8>, String> {
         .limit(LARGEST)
         .read_to_vec()
         .map_err(|e| e.to_string())
-}
-
-/// rustls's *ring* provider, deprecated for lacking post-quantum key exchange; aws-lc-rs needs cmake and a C
-/// toolchain at build, which the Windows cross-build avoids (as `pmail-ews` does).
-#[expect(deprecated, reason = "the only provider that builds without a C toolchain")]
-fn ring() -> rustls::crypto::CryptoProvider {
-    rustls::crypto::ring::default_provider()
 }
 
 /// What a layout's provider did: how many resources it handed over, and which it left out to fetch first.

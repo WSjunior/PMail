@@ -67,6 +67,8 @@ parley = "0.14.0"
 # The desktop side: the tray icon's PNG decoded to pixels, and its errors.
 png = "0.18"
 thiserror.workspace = true
+# The sha256 an update's binary is checked against.
+ring = "0.17.14"
 
 # The tray icon is a StatusNotifierItem served on the session bus, and notifications go over the same bus: no GTK.
 # Without ksni's default `tokio`: it would swap zbus's executor for every user of it.

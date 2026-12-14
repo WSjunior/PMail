@@ -16,6 +16,7 @@ use crate::icons::icon;
 use crate::look;
 use crate::settings::Pane;
 use crate::source::{Folder, Place};
+use crate::update::{Ask, Banner, Stage};
 
 impl MailWindow {
     /// The rail at the window's edge: what the window shows (mail, calendar, contacts), the settings and the person.
@@ -118,6 +119,7 @@ impl MailWindow {
             .my(px(10.))
             .mr(px(10.))
             .overflow_y_scroll()
+            .children(Self::update_banner(cx))
             .child(look::heading("Favoritos").px(px(10.)).pt(px(10.)).pb(px(6.)))
             .children(favourites)
             .child(section_with(
@@ -127,6 +129,76 @@ impl MailWindow {
                 ),
             ))
             .children(self.folder_rows(cx))
+    }
+
+    /// What the app says about a new PMail, with the button that moves it on: install it, or restart into it.
+    fn update_banner(cx: &mut Context<Self>) -> Option<AnyElement> {
+        let stage = cx.try_global::<Banner>()?.stage.clone()?;
+        let (title, note, button) = match stage {
+            Stage::Available {
+                version,
+                installable: true,
+            } => (
+                format!("PMail {version} disponível"),
+                None,
+                Some(("update-install", "Instalar", Ask::Install)),
+            ),
+            Stage::Available {
+                version,
+                installable: false,
+            } => (
+                format!("PMail {version} disponível"),
+                Some("Atualize pelo instalador do sistema.".into()),
+                None,
+            ),
+            Stage::Installing(version) => (format!("Baixando o PMail {version}…"), None, None),
+            Stage::Ready(version) => (
+                format!("PMail {version} instalado"),
+                Some("Reinicia sozinho ao fechar a janela.".into()),
+                Some(("update-restart", "Reiniciar", Ask::Restart)),
+            ),
+            Stage::Failed(reason) => (
+                "A atualização falhou".into(),
+                Some(reason),
+                Some(("update-install", "Tentar de novo", Ask::Install)),
+            ),
+        };
+        Some(
+            div()
+                .id("update-banner")
+                .test_support()
+                .aria_label(title.clone())
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .mx(px(6.))
+                .mt(px(8.))
+                .p(px(10.))
+                .rounded(px(10.))
+                .bg(look::white(0.7))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(icon("download", look::BLUE, 14.))
+                        .child(title),
+                )
+                .when_some(note, |card, note| {
+                    card.child(div().text_size(px(12.)).text_color(rgb(look::MUTED)).child(note))
+                })
+                .when_some(button, |card, (id, label, ask)| {
+                    card.child(
+                        div().flex().child(
+                            look::accent_button(id, label)
+                                .on_click(move |_: &ClickEvent, _, cx| cx.global::<Banner>().ask(ask)),
+                        ),
+                    )
+                })
+                .into_any_element(),
+        )
     }
 
     /// The field where a folder's name is typed: Enter saves, Esc gives up.

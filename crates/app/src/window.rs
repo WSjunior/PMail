@@ -302,6 +302,8 @@ impl MailWindow {
         this.reload(cx);
         this.load_folders(cx);
         this.watch(cx);
+        // The app tells of updates through a global: redraw when it changes.
+        cx.observe_global::<crate::update::Banner>(|_, cx| cx.notify()).detach();
         this
     }
 

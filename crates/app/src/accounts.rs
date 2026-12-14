@@ -62,6 +62,20 @@ impl Profile {
         Arc::new(Stored::new(self.engine.clone()))
     }
 
+    /// Stops every account's sync, so another process can take the profile over (a restart into a new version).
+    pub fn pause(&self) {
+        for account in self.store().accounts().unwrap_or_default() {
+            self.engine.stop(account.id);
+        }
+    }
+
+    /// Syncs every account again after [`Profile::pause`].
+    pub fn resume(&self) {
+        for account in self.store().accounts().unwrap_or_default() {
+            self.start(&account);
+        }
+    }
+
     /// Starts syncing an account; one whose server cannot be built says why in its status, shown by the sidebar and
     /// the settings, and its folders show the mail kept.
     fn start(&self, account: &Account) {

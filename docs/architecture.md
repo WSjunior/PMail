@@ -241,3 +241,19 @@ a new window; "Sair" ends the process.
   summary.
 - `app/src/desktop/autostart.rs`: starting at login with `--background` (an XDG autostart entry, or the user's `Run`
   key on Windows), written as the setting says.
+
+## Updates
+
+CI publishes every push to main as the GitHub release `latest`: one binary per platform (`pmail-linux-x86_64`,
+`pmail-windows-x86_64.exe`) and, last, the manifest `pmail-latest.json` with the version and each file's sha256. A
+build's version is the crate's plus the commit count (`0.1.0.412`, `app/build.rs`).
+
+`app/src/update.rs` reads the manifest at start and every six hours. With "Instalar atualizações automaticamente" (the
+default) the binary is downloaded, checked against the sha256 and put in place of the running one, which is kept as
+`<exe>.old`; with the window closed PMail restarts into it at once, otherwise when the window closes, and a quit
+leaves the new one for the next start. Set to ask, or when the binary is not the user's to replace (a system
+package), the window only offers it.
+
+A restart hands the profile over: the old process stops syncing, releases the profile lock and the tray, starts the
+new binary with `PMAIL_ALIVE` and waits up to 30 seconds for it to write its process id there, then ends. A new binary
+that does not come up is stopped and the old one put back, and the old process carries on.

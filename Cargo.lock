@@ -6569,6 +6569,7 @@ dependencies = [
  "pmail-imap",
  "pmail-store",
  "png",
+ "ring",
  "rustls",
  "serde",
  "serde_json",

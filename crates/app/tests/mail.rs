@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use chrono::NaiveDateTime;
 use gpui_kit::TestAppContext;
 use pmail_app::source::{Act, Draft, Event, Failure, Folder, Listing, Mailbox, NewEvent, Place, Sample};
+use pmail_app::update::{Ask, Banner, Stage};
 
 #[gpui_kit::test]
 fn clicking_a_message_should_open_it_in_the_reader(cx: &mut TestAppContext) {
@@ -453,4 +454,52 @@ fn revealing_a_message_from_another_folder_should_open_it_in_the_inbox(cx: &mut 
     cx.run_until_parked();
 
     assert_eq!(app.selected(cx).as_deref(), Some("3"));
+}
+
+/// The window over the sample, told by the app that an update is at `stage`; the asks its buttons send come out of
+/// the receiver.
+fn with_update(cx: &mut TestAppContext, stage: Stage) -> (common::Harness, async_channel::Receiver<Ask>) {
+    let app = common::open(cx);
+    let (asks, heard) = async_channel::unbounded();
+    cx.update(|cx| {
+        let mut banner = Banner::new(asks);
+        banner.stage = Some(stage);
+        cx.set_global(banner);
+    });
+    cx.run_until_parked();
+    (app, heard)
+}
+
+#[gpui_kit::test]
+fn an_installed_update_should_offer_a_restart(cx: &mut TestAppContext) {
+    let (app, heard) = with_update(cx, Stage::Ready("0.1.0.9".into()));
+
+    app.click(cx, "update-restart");
+
+    assert_eq!(heard.try_recv().ok(), Some(Ask::Restart));
+}
+
+#[gpui_kit::test]
+fn an_update_left_to_the_person_should_offer_to_install_it(cx: &mut TestAppContext) {
+    let (app, heard) = with_update(
+        cx,
+        Stage::Available {
+            version: "0.1.0.9".into(),
+            installable: true,
+        },
+    );
+
+    app.click(cx, "update-install");
+
+    assert_eq!(heard.try_recv().ok(), Some(Ask::Install));
+}
+
+#[gpui_kit::test]
+fn the_window_should_say_which_version_is_ready(cx: &mut TestAppContext) {
+    let (app, _heard) = with_update(cx, Stage::Ready("0.1.0.9".into()));
+
+    assert_eq!(
+        app.label(cx, "update-banner").as_deref(),
+        Some("PMail 0.1.0.9 instalado")
+    );
 }

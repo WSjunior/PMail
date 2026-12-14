@@ -6,20 +6,24 @@
 
 use std::borrow::Cow;
 use std::cell::RefCell;
+use std::ffi::OsString;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::component::Theme;
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Bounds, Entity, Focusable as _, QuitMode, WindowBounds, WindowOptions, px,
-    size,
+    AnyWindowHandle, App, AppContext as _, AsyncApp, BorrowAppContext as _, Bounds, Entity, Focusable as _, QuitMode,
+    WindowBounds, WindowOptions, px, size,
 };
 use pmail_app::accounts::Profile;
 use pmail_app::desktop::tray::{self, Tray};
 use pmail_app::desktop::{APP_ID, Event, autostart};
 use pmail_app::instance::{self, Claim, Serving};
+use pmail_app::prefs::Updates;
 use pmail_app::source::{Accounts as _, Mailbox, Sample};
+use pmail_app::update::{self, Ask, Banner, Offer, Stage};
 use pmail_app::{MailWindow, Setup, bind_keys, icons, look, newmail};
 
 /// How often the store is looked at for new mail: a counter read, the inbox only queried once it moved.
@@ -27,6 +31,9 @@ const WATCH: Duration = Duration::from_secs(2);
 
 /// How many new messages one look reads; past [`newmail::SUMMARY_ABOVE`] they become one summary anyway.
 const ARRIVED_LIMIT: u32 = 50;
+
+/// After a look for updates that failed (no network yet at login), the next one comes sooner than [`update::EVERY`].
+const CHECK_AGAIN: Duration = Duration::from_mins(10);
 
 /// The app's state between windows: what opening one needs, the window open now and the tray icon.
 struct Shell {
@@ -38,6 +45,14 @@ struct Shell {
     tray: Option<Tray>,
     /// Holds the profile and hears later launches, for as long as the app runs.
     instance: Option<Serving>,
+    /// Where the tray, the notifications and later launches send what they ask.
+    events: async_channel::Sender<Event>,
+    /// This binary, read before an update replaces it (on Linux the running file's path then reads "(deleted)").
+    exe: Option<PathBuf>,
+    /// The newer version found, not yet installed.
+    offer: Option<Offer>,
+    /// The binary an installed update replaced, put back if the new one does not start.
+    replaced: Option<PathBuf>,
 }
 
 /// The mail window, from the app's side.
@@ -98,6 +113,7 @@ fn main() {
     if live {
         start_at_login(&profile);
     }
+    let (events, heard) = async_channel::unbounded();
     let shell = Rc::new(RefCell::new(Shell {
         profile,
         source,
@@ -105,6 +121,10 @@ fn main() {
         window: Window::Closed,
         tray: None,
         instance: None,
+        events,
+        exe: std::env::current_exe().ok(),
+        offer: None,
+        replaced: None,
     }));
     gpui_kit::application()
         .with_assets(icons::Assets)
@@ -114,12 +134,10 @@ fn main() {
             gpui_kit::init(cx);
             bind_keys(cx);
             style(cx);
-            let (events, heard) = async_channel::unbounded();
+            // A PMail restarted into a new version is up: the previous one may end.
+            update::report_alive();
             if let Some(primary) = primary {
-                let asked = events.clone();
-                shell.borrow_mut().instance = Some(primary.serve(move || {
-                    let _ = asked.send_blocking(Event::Open(None));
-                }));
+                serve(&shell, primary);
             }
             cx.on_window_closed({
                 let shell = shell.clone();
@@ -130,8 +148,9 @@ fn main() {
                 show(&shell, None, cx);
             }
             if live {
-                start_tray(&shell, events, cx);
+                start_tray(&shell, cx);
                 watch(&shell, cx);
+                look_for_updates(&shell, cx);
             }
             let shell = shell.clone();
             cx.spawn(async move |cx| {
@@ -248,10 +267,168 @@ fn window_closed(shell: &Shared, cx: &mut App) {
     }
     let stays =
         state.live && state.profile.prefs().desktop.keep_in_tray && state.tray.as_ref().is_some_and(Tray::online);
+    let ready = state.replaced.is_some();
     drop(state);
     if !stays {
         quit(shell, cx);
+    } else if ready {
+        // In the tray with a new version on disk: nothing on screen to lose, so it takes over now.
+        let shell = shell.clone();
+        cx.spawn(async move |cx| restart(&shell, cx).await).detach();
     }
+}
+
+/// Holds the profile for as long as the app runs; a later launch asks for the window.
+fn serve(shell: &Shared, primary: instance::Primary) {
+    let asked = shell.borrow().events.clone();
+    shell.borrow_mut().instance = Some(primary.serve(move || {
+        let _ = asked.send_blocking(Event::Open(None));
+    }));
+}
+
+/// Shows `stage` in the window; none takes the word away.
+fn tell(stage: Option<Stage>, cx: &mut App) {
+    cx.update_global::<Banner, _>(|banner, _| banner.stage = stage);
+}
+
+/// Looks for a new version at start and every few hours, and follows the window's update buttons. With the setting
+/// on, a new version installs on its own; otherwise, or when PMail cannot replace its binary, the window offers it.
+fn look_for_updates(shell: &Shared, cx: &mut App) {
+    let (asks, heard) = async_channel::unbounded();
+    cx.set_global(Banner::new(asks.clone()));
+    let looking = shell.clone();
+    cx.spawn(async move |cx| {
+        loop {
+            let found = cx.background_spawn(async { update::check() }).await;
+            let wait = if found.is_ok() { update::EVERY } else { CHECK_AGAIN };
+            cx.update(|cx| match found {
+                Ok(Some(offer)) => offered(&looking, offer, &asks, cx),
+                Ok(None) => {}
+                Err(error) => eprintln!("pmail: no update check: {error}"),
+            });
+            cx.background_executor().timer(wait).await;
+        }
+    })
+    .detach();
+    let shell = shell.clone();
+    cx.spawn(async move |cx| {
+        while let Ok(ask) = heard.recv().await {
+            match ask {
+                Ask::Install => install(&shell, cx).await,
+                Ask::Restart => restart(&shell, cx).await,
+            }
+        }
+    })
+    .detach();
+}
+
+/// A newer version was found: installed on its own when the settings say so and PMail may replace its binary,
+/// else offered in the window.
+fn offered(shell: &Shared, offer: Offer, asks: &async_channel::Sender<Ask>, cx: &mut App) {
+    let underway = cx.global::<Banner>().stage.clone();
+    if matches!(&underway, Some(Stage::Installing(v) | Stage::Ready(v)) if !update::newer(&offer.version, v)) {
+        return;
+    }
+    let mut state = shell.borrow_mut();
+    let installable = state.exe.as_deref().is_some_and(update::writable);
+    let automatic = state.profile.prefs().updates == Updates::Install;
+    let version = offer.version.clone();
+    state.offer = Some(offer);
+    drop(state);
+    if automatic && installable {
+        let _ = asks.try_send(Ask::Install);
+    } else {
+        tell(Some(Stage::Available { version, installable }), cx);
+    }
+}
+
+/// Downloads the version found and puts it in place of this binary; with the window closed, restarts into it.
+async fn install(shell: &Shared, cx: &mut AsyncApp) {
+    let (offer, exe) = {
+        let state = shell.borrow();
+        (state.offer.clone(), state.exe.clone())
+    };
+    let (Some(offer), Some(exe)) = (offer, exe) else {
+        return;
+    };
+    let version = offer.version.clone();
+    cx.update(|cx| tell(Some(Stage::Installing(version.clone())), cx));
+    let placed = cx
+        .background_spawn(async move {
+            let bytes = update::download(&offer)?;
+            update::swap(&exe, &bytes, &offer.sha256)
+        })
+        .await;
+    let closed = cx.update(|cx| match placed {
+        Ok(replaced) => {
+            let mut state = shell.borrow_mut();
+            state.offer = None;
+            // A second update over the first keeps the first replaced binary: the one this process runs.
+            state.replaced.get_or_insert(replaced);
+            let closed = matches!(state.window, Window::Closed);
+            drop(state);
+            tell(Some(Stage::Ready(version)), cx);
+            closed
+        }
+        Err(error) => {
+            tell(Some(Stage::Failed(error.to_string())), cx);
+            false
+        }
+    });
+    if closed {
+        restart(shell, cx).await;
+    }
+}
+
+/// Hands the profile to the new binary: this process stops syncing, lets the profile and the tray go, starts it and
+/// waits for its sign of life, then ends. A new binary that does not come up is put back by the previous one, and
+/// this process carries on as it was.
+async fn restart(shell: &Shared, cx: &mut AsyncApp) {
+    let (exe, open) = {
+        let state = shell.borrow();
+        (state.exe.clone(), !matches!(state.window, Window::Closed))
+    };
+    let Some(exe) = exe else {
+        return;
+    };
+    let args: Vec<OsString> = if open {
+        Vec::new()
+    } else {
+        vec![autostart::BACKGROUND.into()]
+    };
+    cx.update(|_| {
+        let mut state = shell.borrow_mut();
+        if let Some(serving) = state.instance.take() {
+            serving.stop();
+        }
+        state.profile.pause();
+        drop(state.tray.take());
+    });
+    let started = cx
+        .background_spawn({
+            let exe = exe.clone();
+            async move { update::start_and_wait(&exe, &args) }
+        })
+        .await;
+    cx.update(|cx| {
+        let Err(error) = started else {
+            quit(shell, cx);
+            return;
+        };
+        let replaced = shell.borrow_mut().replaced.take();
+        let restored = replaced.map(|old| update::rollback(&exe, &old));
+        let say = match restored {
+            Some(Err(back)) => format!("{error}; o PMail anterior não voltou ao lugar: {back}"),
+            _ => format!("{error}; o PMail continua na versão anterior"),
+        };
+        if let Some(Ok(Claim::First(primary))) = pmail_store::profile().map(|folder| instance::claim(&folder, false)) {
+            serve(shell, primary);
+        }
+        shell.borrow().profile.resume();
+        start_tray(shell, cx);
+        eprintln!("pmail: the new version did not start: {say}");
+        tell(Some(Stage::Failed(say)), cx);
+    });
 }
 
 /// Ends PMail, the tray icon first so it does not linger.
@@ -262,7 +439,8 @@ fn quit(shell: &Shared, cx: &mut App) {
 
 /// Puts the icon in the tray, off the window's thread. Started in the background with no tray to come back by,
 /// PMail opens its window instead of running unseen.
-fn start_tray(shell: &Shared, events: async_channel::Sender<Event>, cx: &mut App) {
+fn start_tray(shell: &Shared, cx: &mut App) {
+    let events = shell.borrow().events.clone();
     let shell = shell.clone();
     cx.spawn(async move |cx| {
         let started = cx.background_spawn(async move { tray::start(events) }).await;

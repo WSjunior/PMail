@@ -22,6 +22,7 @@ pub mod imap;
 pub mod inbox;
 pub mod instance;
 pub mod look;
+mod net;
 pub mod newmail;
 pub mod prefs;
 pub mod remote;
@@ -30,6 +31,7 @@ pub mod settings;
 pub mod source;
 pub mod stored;
 pub mod text;
+pub mod update;
 mod window;
 
 pub use window::{MailWindow, Setup, bind_keys};
