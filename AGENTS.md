@@ -61,9 +61,10 @@ entry in `[workspace.dependencies]` when another crate uses it. A third-party cr
 - A message's body is mail HTML, which needs a browser's layout: `body.rs` lays it out with Blitz and paints it on
   the CPU, off the UI thread, into an image the reader shows. gpui-kit's `TextView` drops the CSS, and a child
   webview embeds only under X11 on Linux. Blitz drops a table cell whose `display` is no longer a cell, so the
-  phone rules of responsive mail (`max-width` media queries) are turned off; the root's scroll width misses tables
-  that overflow, so the body's width is measured from its boxes. Links are areas over the image, listed while
-  painting.
+  phone rules of responsive mail (`max-width` media queries) are turned off and a cell styled as a block is put
+  back as a cell; the root's size misses tables that overflow it (and `html,body{height:100%}` holds it to the
+  one-pixel viewport the page is laid out in), so the body's width and height are measured from its boxes. Links
+  are areas over the image, listed while painting.
 - The window has no title bar of its own: the system draws the frame.
 
 ## Rust
