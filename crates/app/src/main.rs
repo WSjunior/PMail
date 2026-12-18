@@ -28,6 +28,7 @@ use pmail_app::accounts::Profile;
 use pmail_app::desktop::tray::{self, Tray};
 use pmail_app::desktop::{APP_ID, Event, autostart};
 use pmail_app::instance::{self, Claim, Serving};
+use pmail_app::organization::{Organizations, SampleOrganizations};
 use pmail_app::prefs::Updates;
 use pmail_app::source::{Accounts as _, Draft, Mailbox, Sample};
 use pmail_app::update::{self, Ask, Banner, Offer, Stage};
@@ -49,6 +50,8 @@ const LOGGED_CHARS: usize = 200;
 struct Shell {
     profile: Arc<Profile>,
     source: Arc<dyn Mailbox>,
+    /// The organizations the Administração screen and `pmail admin` reach.
+    organizations: Arc<dyn Organizations>,
     /// Whether this is a real profile: the sample one is not watched, kept in the tray nor started at login.
     live: bool,
     window: Window,
@@ -154,11 +157,7 @@ fn main() -> ExitCode {
         },
     };
     let profile = Arc::new(profile);
-    let source: Arc<dyn Mailbox> = if sample {
-        Arc::new(Sample::new(chrono::Local::now().date_naive()))
-    } else {
-        profile.mailbox()
-    };
+    let (source, organizations) = sources(&profile, sample);
     if live {
         start_at_login(&profile);
     }
@@ -166,6 +165,7 @@ fn main() -> ExitCode {
     let shell = Rc::new(RefCell::new(Shell {
         profile,
         source,
+        organizations,
         live,
         window: Window::Closed,
         tray: None,
@@ -217,6 +217,18 @@ fn main() -> ExitCode {
             .detach();
         });
     ExitCode::SUCCESS
+}
+
+/// What the window reads and administers: the sample's (`--sample`) or the profile's.
+fn sources(profile: &Arc<Profile>, sample: bool) -> (Arc<dyn Mailbox>, Arc<dyn Organizations>) {
+    if sample {
+        (
+            Arc::new(Sample::new(chrono::Local::now().date_naive())),
+            Arc::new(SampleOrganizations::new()),
+        )
+    } else {
+        (profile.mailbox(), profile.clone())
+    }
 }
 
 /// Runs the command `args` in the profile's PMail, starting one in the background when none runs, and prints its
@@ -343,10 +355,10 @@ fn show(shell: &Shared, message: Option<i64>, cx: &mut App) {
         }
         Window::Closed => {}
     }
-    let (profile, source) = {
+    let (profile, source, organizations) = {
         let mut state = shell.borrow_mut();
         state.window = Window::Opening(message);
-        (state.profile.clone(), state.source.clone())
+        (state.profile.clone(), state.source.clone(), state.organizations.clone())
     };
     let bounds = Bounds::centered(None, size(px(1280.), px(820.)), cx);
     let options = WindowOptions {
@@ -360,6 +372,7 @@ fn show(shell: &Shared, message: Option<i64>, cx: &mut App) {
             source,
             accounts: profile.clone(),
             books: profile,
+            organizations,
             runner: Arc::new(pmail_app::assistant::Headless),
             files: files_folder(),
             today: chrono::Local::now().date_naive(),
@@ -424,9 +437,14 @@ fn window_closed(shell: &Shared, cx: &mut App) {
 
 /// Holds the profile for as long as the app runs; a later launch asks for the window, or runs a command.
 fn serve(shell: &Shared, primary: instance::Primary) {
-    let (asked, profile, source) = {
+    let (asked, profile, source, organizations) = {
         let state = shell.borrow();
-        (state.events.clone(), state.profile.clone(), state.source.clone())
+        (
+            state.events.clone(),
+            state.profile.clone(),
+            state.source.clone(),
+            state.organizations.clone(),
+        )
     };
     let composes = asked.clone();
     shell.borrow_mut().instance = Some(primary.serve(
@@ -434,7 +452,7 @@ fn serve(shell: &Shared, primary: instance::Primary) {
             let _ = asked.send_blocking(Event::Open(None));
         },
         move |args| {
-            let reply = cli::run(&args, &*source, profile.prefs().agents.allowed());
+            let reply = cli::run(&args, &*source, &*organizations, profile.prefs().agents.allowed());
             if let Some((done, count)) = reply.done {
                 let line: String = args.join(" ").chars().take(LOGGED_CHARS).collect();
                 let count = u32::try_from(count).unwrap_or(u32::MAX);

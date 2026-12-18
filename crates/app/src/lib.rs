@@ -10,6 +10,7 @@
 )]
 
 pub mod accounts;
+pub mod administration;
 pub mod agents;
 pub mod assistant;
 pub mod body;
@@ -27,6 +28,7 @@ pub mod instance;
 pub mod look;
 mod net;
 pub mod newmail;
+pub mod organization;
 pub mod prefs;
 pub mod remote;
 pub mod sample;

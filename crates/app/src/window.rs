@@ -23,12 +23,14 @@ use gpui_kit::{
 };
 use pmail_core::{Attachment, Message};
 
+use crate::administration::AdminView;
 use crate::body;
 use crate::calendar::CalendarView;
 use crate::compose::{Compose, ComposeEvent};
 use crate::contacts::{ContactsEvent, ContactsView};
 use crate::inbox::Inbox;
 use crate::look;
+use crate::organization::Organizations;
 use crate::prefs::Prefs;
 use crate::settings::{Pane, SettingsEvent, SettingsView};
 use crate::source::{Accounts, Act, AddressBooks, Draft, Folder, Identity, Mailbox, Place, Respond};
@@ -64,6 +66,8 @@ pub struct Setup {
     pub source: Arc<dyn Mailbox>,
     pub accounts: Arc<dyn Accounts>,
     pub books: Arc<dyn AddressBooks>,
+    /// The organizations the Administração screen reaches.
+    pub organizations: Arc<dyn Organizations>,
     /// Runs the assistant's agent.
     pub runner: Arc<dyn crate::assistant::Runner>,
     /// Where an attachment is written for the system to open it.
@@ -131,6 +135,11 @@ pub struct MailWindow {
     settings: Option<Entity<SettingsView>>,
     /// The address books, made when Contatos first opens.
     contacts: Option<Entity<ContactsView>>,
+    organizations: Arc<dyn Organizations>,
+    /// The accounts whose organization is administered: the rail's Administração shows when there is one.
+    administered: Vec<(i64, String)>,
+    /// The Administração screen, made when it first opens.
+    admin: Option<Entity<AdminView>>,
     /// The first account's identity, for the rail's avatar.
     me: Option<Identity>,
     /// Accounts whose last sync failed, by name, with why.
@@ -234,6 +243,7 @@ impl MailWindow {
             source,
             accounts: accounts_file,
             books,
+            organizations,
             runner,
             files,
             today,
@@ -264,6 +274,9 @@ impl MailWindow {
             files,
             settings: None,
             contacts: None,
+            organizations,
+            administered: Vec::new(),
+            admin: None,
             me: None,
             problems: Vec::new(),
             asking: false,
@@ -324,15 +337,23 @@ impl MailWindow {
         self.accounts_generation += 1;
         let mark = self.accounts_generation;
         let source = self.source.clone();
+        let organizations = self.organizations.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let (accounts, identities) = cx
-                .background_spawn(async move { (source.accounts(), source.identities()) })
+            let (accounts, identities, administered) = cx
+                .background_spawn(async move { (source.accounts(), source.identities(), organizations.administered()) })
                 .await;
             this.update_in(cx, |this, window, cx| {
                 if this.accounts_generation != mark {
                     return;
                 }
                 this.accounts = accounts;
+                if administered != this.administered {
+                    this.admin = None;
+                    if this.inbox.place == Place::Admin && administered.is_empty() {
+                        this.go(Place::Inbox, cx);
+                    }
+                }
+                this.administered = administered;
                 this.me = identities.into_iter().next();
                 if let Place::Account(name) = &this.inbox.place
                     && !this.accounts.contains(name)
@@ -398,7 +419,8 @@ impl MailWindow {
     /// Opens the settings on `pane`.
     pub(crate) fn open_settings(&mut self, pane: Pane, window: &mut Window, cx: &mut Context<Self>) {
         let accounts = self.accounts_file.clone();
-        let view = cx.new(|cx| SettingsView::new(pane, accounts, window, cx));
+        let organizations = self.organizations.clone();
+        let view = cx.new(|cx| SettingsView::new(pane, accounts, organizations, window, cx));
         let events = cx.subscribe_in(
             &view,
             window,
@@ -459,6 +481,18 @@ impl MailWindow {
             self.contacts = Some(view);
         }
         self.go(Place::Contacts, cx);
+    }
+
+    /// Shows the Administração screen, made on first use (and again when the organizations administered change).
+    pub(crate) fn open_admin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.administered.is_empty() {
+            return;
+        }
+        if self.admin.is_none() {
+            let (organizations, administered) = (self.organizations.clone(), self.administered.clone());
+            self.admin = Some(cx.new(|cx| AdminView::new(organizations, administered, window, cx)));
+        }
+        self.go(Place::Admin, cx);
     }
 
     /// Shows `text` in the toast for a while: a few seconds for news, longer for what went wrong.
@@ -545,7 +579,7 @@ impl MailWindow {
 
     /// Asks the source for the place's messages again.
     fn reload(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.inbox.place, Place::Calendar | Place::Contacts) {
+        if matches!(self.inbox.place, Place::Calendar | Place::Contacts | Place::Admin) {
             return;
         }
         self.generation += 1;
@@ -1284,7 +1318,8 @@ impl Render for MailWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let calendar = self.inbox.place == Place::Calendar;
         let contacts = self.inbox.place == Place::Contacts;
-        let mail = !calendar && !contacts;
+        let administering = self.inbox.place == Place::Admin;
+        let mail = !calendar && !contacts && !administering;
         if mail {
             self.paint_body(window, cx);
         }
@@ -1331,6 +1366,9 @@ impl Render for MailWindow {
             .when(calendar, |root| root.child(self.calendar.clone()))
             .when(contacts, |root| {
                 root.when_some(self.contacts.clone(), gpui_kit::ParentElement::child)
+            })
+            .when(administering, |root| {
+                root.when_some(self.admin.clone(), gpui_kit::ParentElement::child)
             })
             .when(mail, |root| {
                 root.child(self.sidebar(cx))

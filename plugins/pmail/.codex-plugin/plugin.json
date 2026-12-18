@@ -1,6 +1,6 @@
 {
   "name": "pmail",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Work your PMail mailbox from the agent: search, read, file, mark and draft mail through the pmail commands, which answer in a few tokens.",
   "author": {
     "name": "WSjunior",

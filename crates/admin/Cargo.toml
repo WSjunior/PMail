@@ -1,0 +1,35 @@
+# pmail-admin: runs an on-premises Exchange organization and its Active Directory from the app: distribution
+# groups, mailboxes, mail contacts and users. Exchange through its remote PowerShell (WinRM, Kerberos-encrypted),
+# the directory over LDAPS.
+[package]
+name = "pmail-admin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64.workspace = true
+chrono.workspace = true
+roxmltree.workspace = true
+rustls.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+ureq.workspace = true
+webpki-roots.workspace = true
+# Kerberos in Rust: Exchange's PowerShell takes nothing else. Without its default features (aws-lc-rs, built with
+# cmake, and a reqwest client for the KDC): the KDC is reached over TCP here.
+sspi = { version = "0.24.0", default-features = false }
+# PowerShell remoting's messages over the WinRM transport written here; the version that speaks to Exchange 2013+.
+psrp-rs = "5.1.1"
+# psrp-rs is async: one current-thread runtime drives it from the blocking calls the app makes.
+tokio = { version = "1.54.2", default-features = false, features = ["rt"] }
+async-trait = "0.1.92"
+uuid = { version = "1.29.3", features = ["v4"] }
+# Active Directory over LDAPS, with rustls on ring as the rest of the workspace.
+ldap3 = { version = "0.12.1", default-features = false, features = ["sync", "tls-rustls-ring"] }
+# The domain controller's certificate fingerprint, and the random passwords.
+ring = "0.17.14"
+
+[lints]
+workspace = true

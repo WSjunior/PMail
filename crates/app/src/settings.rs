@@ -7,6 +7,8 @@
 //! keeps them. The app's settings apply as they change. Whatever signs in (adding an account, saving a server,
 //! looking up an address's configuration, removing an account) runs off the UI thread with a waiting note.
 
+mod admin;
+
 use std::sync::Arc;
 
 use gpui_kit::component::checkbox::Checkbox;
@@ -24,6 +26,7 @@ use pmail_store::{Endpoint, Kind, Security};
 use crate::agents::{self, Seen};
 use crate::icons::icon;
 use crate::look;
+use crate::organization::Organizations;
 use crate::prefs::{Agent, Prefs, Updates};
 use crate::source::{Account, AccountServer, Accounts, Failure, NewAccount};
 
@@ -48,6 +51,8 @@ pub enum Pane {
     Server(i64),
     /// "Redação e endereçamento".
     Composition(i64),
+    /// "Administração do Exchange": where an Exchange account's organization is reached.
+    Admin(i64),
     /// Thunderbird's Account Setup.
     AddAccount,
 }
@@ -55,7 +60,7 @@ pub enum Pane {
 impl Pane {
     const fn account(self) -> Option<i64> {
         match self {
-            Self::Account(id) | Self::Server(id) | Self::Composition(id) => Some(id),
+            Self::Account(id) | Self::Server(id) | Self::Composition(id) | Self::Admin(id) => Some(id),
             Self::General | Self::Agents | Self::AddAccount => None,
         }
     }
@@ -150,6 +155,9 @@ const SMTP_PORT: u16 = 465;
 pub struct SettingsView {
     pane: Pane,
     accounts: Arc<dyn Accounts>,
+    organizations: Arc<dyn Organizations>,
+    /// The Administração do Exchange page's state.
+    admin: admin::AdminPage,
     prefs: Prefs,
     /// Every account, as [`Accounts::list`] last gave them.
     list: Vec<Account>,
@@ -212,7 +220,13 @@ struct AgentsPage {
 }
 
 impl SettingsView {
-    pub fn new(pane: Pane, accounts: Arc<dyn Accounts>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        pane: Pane,
+        accounts: Arc<dyn Accounts>,
+        organizations: Arc<dyn Organizations>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let name = input("", window, cx);
         let full_name = input("", window, cx);
         let email = input("", window, cx);
@@ -254,10 +268,13 @@ impl SettingsView {
         }
         let server = ServerFields::new(window, cx);
         let add_server = ServerFields::new(window, cx);
+        let admin = admin::AdminPage::new(window, cx);
         let mut this = Self {
             pane: Pane::General,
             list: accounts.list(),
             accounts,
+            organizations,
+            admin,
             prefs,
             draft: None,
             name,
@@ -318,6 +335,9 @@ impl SettingsView {
         }
         if pane == Pane::Agents {
             self.look_for_agents(cx);
+        }
+        if let Pane::Admin(id) = pane {
+            self.load_admin(id, window, cx);
         }
         cx.notify();
     }
@@ -796,6 +816,7 @@ impl SettingsView {
             Pane::Account(id) => format!("Configurações da conta - {}", name(id)),
             Pane::Server(_) => "Configurações do servidor".into(),
             Pane::Composition(_) => "Redação e endereçamento".into(),
+            Pane::Admin(_) => "Administração do Exchange".into(),
             Pane::AddAccount => "Configurar uma conta de email existente".into(),
         }
     }
@@ -835,6 +856,16 @@ impl SettingsView {
                     .child("Redação e endereçamento")
                     .into_any_element(),
             );
+            if account.kind() == Kind::Exchange {
+                accounts.push(
+                    item(format!("settings-admin-{id}").into(), Pane::Admin(id), cx)
+                        .pl(px(34.))
+                        .text_size(px(13.))
+                        .aria_label("Administração do Exchange")
+                        .child("Administração do Exchange")
+                        .into_any_element(),
+                );
+            }
         }
         look::glass_panel(250.)
             // The settings' tree has no edge of its own.
@@ -982,6 +1013,13 @@ impl SettingsView {
                     "Apagar sempre vai para a Lixeira",
                     p.move_delete,
                     cx.listener(|this, on: &bool, _, cx| this.change(|p| p.agents.move_delete = *on, cx)),
+                ),
+                switch_row(
+                    "settings-agents-admin",
+                    "Agentes podem administrar o Exchange e o AD",
+                    "Grupos, caixas, usuários e senhas pelo “pmail admin”, com o seu acesso de administrador",
+                    p.admin,
+                    cx.listener(|this, on: &bool, _, cx| this.change(|p| p.agents.admin = *on, cx)),
                 ),
             ]))
             .child(section("Assistente da janela"))
@@ -1715,6 +1753,7 @@ impl Render for SettingsView {
             Pane::Account(id) => self.account(id, cx),
             Pane::Server(id) => self.server_page(id, cx),
             Pane::Composition(_) => self.composition(cx),
+            Pane::Admin(id) => self.admin_page(id, cx),
             Pane::AddAccount => self.add_account(cx),
         };
         let title = self.title();

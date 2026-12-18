@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use gpui_kit::TestAppContext;
 use pmail_app::agents::Seen;
+use pmail_app::organization::Organizations as _;
 use pmail_app::prefs::{Agent, Prefs, Updates};
 use pmail_app::source::{Account, AccountServer, Accounts as _, NewAccount, Place};
 use pmail_store::{Activity, Endpoint, Security};
@@ -1181,5 +1182,96 @@ fn the_history_should_list_the_commands_agents_ran(cx: &mut TestAppContext) {
             .is_some_and(|line| line.contains("buscar fatura")),
         "{:?}",
         app.label(cx, "agents-history-0")
+    );
+}
+
+#[gpui_kit::test]
+fn letting_agents_administer_should_save_it(cx: &mut TestAppContext) {
+    let app = on_agents(cx);
+
+    app.click(cx, "settings-agents-admin");
+
+    assert!(app.prefs(cx).agents.admin);
+}
+
+// Administração do Exchange.
+
+#[gpui_kit::test]
+fn only_an_exchange_account_should_have_an_administration_page(cx: &mut TestAppContext) {
+    let app = with_accounts(cx);
+
+    app.click(cx, "rail-settings");
+
+    assert_eq!(
+        (app.shows(cx, "settings-admin-1"), app.shows(cx, "settings-admin-2")),
+        (true, false)
+    );
+}
+
+#[gpui_kit::test]
+fn detectar_should_show_a_certificate_the_system_does_not_trust(cx: &mut TestAppContext) {
+    let app = with_accounts(cx);
+    open_page(&app, cx, "settings-admin-1");
+
+    retype(&app, cx, "admin-settings-controller", "10.0.0.10");
+    app.click(cx, "admin-settings-detect");
+
+    assert_eq!(
+        app.label(cx, "admin-settings-fingerprint").as_deref(),
+        Some(pmail_app::organization::SAMPLE_PIN)
+    );
+}
+
+#[gpui_kit::test]
+fn trusting_the_certificate_should_fill_in_the_organization(cx: &mut TestAppContext) {
+    let app = with_accounts(cx);
+    open_page(&app, cx, "settings-admin-1");
+    retype(&app, cx, "admin-settings-controller", "10.0.0.10");
+    app.click(cx, "admin-settings-detect");
+
+    app.click(cx, "admin-settings-trust");
+
+    assert_eq!(
+        (
+            app.value(cx, "admin-settings-domain"),
+            app.label(cx, "admin-settings-pin")
+        ),
+        (
+            Some("exemplo.local".to_owned()),
+            Some(pmail_app::organization::SAMPLE_PIN.to_owned())
+        )
+    );
+}
+
+#[gpui_kit::test]
+fn saving_the_administration_should_add_it_to_the_rail(cx: &mut TestAppContext) {
+    let app = with_accounts(cx);
+    open_page(&app, cx, "settings-admin-1");
+    retype(&app, cx, "admin-settings-controller", "10.0.0.10");
+    app.click(cx, "admin-settings-detect");
+    app.click(cx, "admin-settings-trust");
+
+    app.click(cx, "admin-settings-save");
+    app.click(cx, "settings-close");
+
+    assert_eq!(
+        (
+            app.organizations.administered().first().map(|(id, _)| *id),
+            app.shows(cx, "rail-admin")
+        ),
+        (Some(1), true)
+    );
+}
+
+#[gpui_kit::test]
+fn saving_without_the_organization_should_say_what_is_missing(cx: &mut TestAppContext) {
+    let app = with_accounts(cx);
+    open_page(&app, cx, "settings-admin-1");
+
+    app.click(cx, "admin-settings-save");
+
+    assert_eq!(
+        app.label(cx, "admin-settings-note").as_deref(),
+        Some("Preencha o controlador, o domínio, o servidor e o endereço do PowerShell, ou use Detectar.")
     );
 }
