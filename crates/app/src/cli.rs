@@ -5,9 +5,12 @@
 //! Message lines are tab-separated: `id`, when it arrived, its marks (`n` unread, `s` flagged), the sender and the
 //! subject. Ids are the ones every other command takes.
 
+pub mod admin;
+
 use chrono::{DateTime, Duration, Local, NaiveDate, NaiveTime};
 use pmail_core::Message;
 
+use crate::organization::Organizations;
 use crate::source::{Act, Draft, Folder, Mailbox, Place, Respond};
 
 /// What the settings let an agent do.
@@ -17,6 +20,8 @@ pub struct Allowed {
     pub send: bool,
     /// Move, archive and delete (always to the trash).
     pub move_delete: bool,
+    /// Read and change the Exchange organization and its directory (`pmail admin`).
+    pub admin: bool,
 }
 
 /// A command's answer.
@@ -40,6 +45,8 @@ pub enum Done {
     Marked,
     Drafted,
     Sent,
+    /// A `pmail admin` command.
+    Administered,
 }
 
 impl Done {
@@ -53,6 +60,7 @@ impl Done {
             Self::Marked => "marcada",
             Self::Drafted => "rascunho",
             Self::Sent => "envio",
+            Self::Administered => "administração",
         }
     }
 }
@@ -77,6 +85,7 @@ pmail: o seu e-mail pelo terminal (o PMail aberto executa).
                                        abre a mensagem no PMail para conferir e enviar
   pmail enviar   (os mesmos argumentos) envia, se os Ajustes deixarem; senão vira rascunho
   pmail agenda [AAAA-MM-DD] [--dias 7] compromissos a partir do dia
+  pmail admin ...                      o Exchange e o AD da organização (veja pmail admin ajuda)
 
 Linhas de mensagem: id, data, marcas (n = não lida, s = sinalizada), remetente e assunto,
 separados por tabulação.";
@@ -96,12 +105,12 @@ pub fn is_command(word: &str) -> bool {
 /// The commands [`run`] knows.
 const COMMANDS: &[&str] = &[
     "ajuda", "contas", "pastas", "listar", "buscar", "ler", "mover", "arquivar", "apagar", "marcar", "rascunho",
-    "enviar", "agenda",
+    "enviar", "agenda", "admin",
 ];
 
-/// Runs the command `args` (without the program's name) on `mailbox`.
+/// Runs the command `args` (without the program's name) on `mailbox`, or on the `organizations` for `admin`.
 #[must_use]
-pub fn run(args: &[String], mailbox: &dyn Mailbox, allowed: Allowed) -> Reply {
+pub fn run(args: &[String], mailbox: &dyn Mailbox, organizations: &dyn Organizations, allowed: Allowed) -> Reply {
     let Some((command, rest)) = args.split_first() else {
         return text(HELP);
     };
@@ -122,6 +131,7 @@ pub fn run(args: &[String], mailbox: &dyn Mailbox, allowed: Allowed) -> Reply {
         }
         "enviar" => send(mailbox, &parsed, allowed),
         "agenda" => agenda(mailbox, &parsed),
+        "admin" => return admin::run(rest, organizations, allowed.admin),
         other => Err(format!("comando desconhecido: {other}. Veja pmail ajuda.")),
     };
     result.unwrap_or_else(|error| Reply {

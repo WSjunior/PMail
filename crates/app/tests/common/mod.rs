@@ -16,6 +16,7 @@ use gpui_kit::{
 use pmail_app::accounts::Profile;
 use pmail_app::agents::Seen;
 use pmail_app::assistant::{Ask, Runner, Said};
+use pmail_app::organization::SampleOrganizations;
 use pmail_app::prefs::{Agent, Prefs};
 use pmail_app::source::{
     Account, AccountServer, Accounts, Act, Activity as AgentActivity, Draft, Event, Failure, Folder, GoogleSignIn,
@@ -258,6 +259,8 @@ pub struct Harness {
     pub mailbox: Arc<Sample>,
     pub accounts: Arc<FakeAccounts>,
     pub agent: Arc<ScriptedAgent>,
+    /// The organizations the Administração screen reaches: none administered unless the test opened them.
+    pub organizations: Arc<SampleOrganizations>,
 }
 
 /// The settings the tests start from: Thunderbird's, except that Send goes at once, without the question.
@@ -275,12 +278,18 @@ pub fn open(cx: &mut TestAppContext) -> Harness {
 /// The window over the sample with `prefs` as the settings.
 pub fn open_with(cx: &mut TestAppContext, prefs: Prefs) -> Harness {
     let mailbox = Arc::new(Sample::new(today()));
-    open_full(cx, mailbox.clone(), mailbox, prefs, None)
+    open_full(cx, mailbox.clone(), mailbox, prefs, None, SampleOrganizations::none())
+}
+
+/// The window over the sample with the sample's organization administered through the account "Trabalho" (id 1).
+pub fn open_administered(cx: &mut TestAppContext) -> Harness {
+    let mailbox = Arc::new(Sample::new(today()));
+    open_full(cx, mailbox.clone(), mailbox, quick(), None, SampleOrganizations::new())
 }
 
 /// The window over `source`, which may wrap `mailbox` to change how some calls answer.
 pub fn open_over(cx: &mut TestAppContext, source: Arc<dyn Mailbox>, mailbox: Arc<Sample>) -> Harness {
-    open_full(cx, source, mailbox, quick(), None)
+    open_full(cx, source, mailbox, quick(), None, SampleOrganizations::none())
 }
 
 /// The sample, noting which of the calls that read the store's accounts (`accounts`, `identities`) came while the
@@ -364,7 +373,14 @@ pub fn open_watched(cx: &mut TestAppContext, identities: Vec<Identity>) -> (Harn
         on_ui: AtomicBool::new(false),
         seen: Mutex::new(Vec::new()),
     });
-    let app = open_full(cx, watched.clone(), sample, quick(), Some(&watched.on_ui));
+    let app = open_full(
+        cx,
+        watched.clone(),
+        sample,
+        quick(),
+        Some(&watched.on_ui),
+        SampleOrganizations::none(),
+    );
     (app, watched)
 }
 
@@ -375,7 +391,9 @@ fn open_full(
     mailbox: Arc<Sample>,
     prefs: Prefs,
     ui: Option<&AtomicBool>,
+    organizations: SampleOrganizations,
 ) -> Harness {
+    let organizations = Arc::new(organizations);
     cx.update(|cx| {
         gpui_kit::init(cx);
         pmail_app::bind_keys(cx);
@@ -393,6 +411,7 @@ fn open_full(
         accounts: accounts.clone(),
         books,
         runner: agent.clone(),
+        organizations: organizations.clone(),
         // Each test runs in a process of its own, so its files do not meet another test's.
         files: std::env::temp_dir().join(format!("pmail-test-{}", std::process::id())),
         today: today(),
@@ -413,6 +432,7 @@ fn open_full(
         mailbox,
         accounts,
         agent,
+        organizations,
     }
 }
 

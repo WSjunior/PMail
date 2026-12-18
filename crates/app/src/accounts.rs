@@ -18,6 +18,7 @@ use crate::remote::Remote;
 use crate::source::{Accounts, AddressBooks, Book, Contact, Failure, GoogleSignIn, Mailbox, StoredContact, say};
 use crate::stored::Stored;
 
+mod admin;
 mod legacy;
 
 /// The profile: the store and the engine over it.
@@ -25,6 +26,8 @@ pub struct Profile {
     engine: Arc<Engine>,
     /// Whether the system's login entry follows the settings: only for the profile in its folder.
     login_entry: bool,
+    /// The organizations administered, reached once and kept while their settings stay.
+    admins: admin::Reached,
 }
 
 impl Profile {
@@ -49,6 +52,7 @@ impl Profile {
         let profile = Self {
             engine: Arc::new(Engine::new(store)),
             login_entry: false,
+            admins: admin::Reached::default(),
         };
         profile.resume();
         profile

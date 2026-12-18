@@ -32,6 +32,8 @@ pub struct Agents {
     pub send: bool,
     /// Move, archive and delete (always to the trash).
     pub move_delete: bool,
+    /// Read and change the Exchange organization and its directory through `pmail admin`.
+    pub admin: bool,
     /// The agent the assistant panel runs.
     pub assistant: Agent,
 }
@@ -41,6 +43,7 @@ impl Default for Agents {
         Self {
             send: false,
             move_delete: true,
+            admin: false,
             assistant: Agent::default(),
         }
     }
@@ -53,6 +56,7 @@ impl Agents {
         crate::cli::Allowed {
             send: self.send,
             move_delete: self.move_delete,
+            admin: self.admin,
         }
     }
 }

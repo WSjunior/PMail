@@ -16,7 +16,7 @@ Where and how everything is kept, the sync engine and the sign-in flows: [docs/a
 
 - `app/` (`pmail-app`, binary `pmail`): the window. `window.rs` holds the state and actions, with the panes in
   `window/` (rail, sidebar, list, reader); `compose.rs` is the compose sheet, `calendar.rs` the week calendar,
-  `contacts.rs` the address books, `settings.rs` the settings screen and `prefs.rs` the Geral settings it writes.
+  `contacts.rs` the address books, `administration.rs` the Administração screen over `organization.rs`, `settings.rs` the settings screen and `prefs.rs` the Geral settings it writes.
   `source.rs` holds the traits the window calls off the UI thread: `Mailbox` (mail and calendar), `Accounts` (the
   settings screen) and `AddressBooks`, plus `Sample`, the in-memory inbox the UI tests drive. `accounts.rs` is
   `Profile`, the real implementation: it opens the profile's store, moves older versions' files in
@@ -44,6 +44,10 @@ Where and how everything is kept, the sync engine and the sign-in flows: [docs/a
 - `google/` (`pmail-google`): Google's installed-app sign-in (PKCE, a loopback port), access tokens and the Calendar
   API. The OAuth client comes from `PMAIL_GOOGLE_CLIENT_ID` and `PMAIL_GOOGLE_CLIENT_SECRET` at build time or a
   `google-client.json` of one's own, never the repository.
+- `admin/` (`pmail-admin`): administers an Exchange organization and its Active Directory without Windows: remote
+  PowerShell over WinRM with Kerberos (`kerberos.rs`, `winrm.rs`) and PSRP (`powershell.rs`), the Exchange cmdlets
+  (`exchange.rs`), LDAPS to the domain controller (`directory.rs`) and finding the organization (`detect.rs`). Its
+  live tests, read-only, read the controller and a login from the file `PMAIL_ADMIN_ENV` names.
 - `editor/` (`pmail-editor`): the compose editor's document (text, inline styles, paragraphs) and its HTML, with no
   drawing.
 

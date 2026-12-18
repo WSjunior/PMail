@@ -11,6 +11,7 @@ name = "pmail"
 path = "src/main.rs"
 
 [dependencies]
+pmail-admin.workspace = true
 pmail-autoconfig.workspace = true
 pmail-carddav.workspace = true
 pmail-core.workspace = true

@@ -17,6 +17,7 @@ A virtual workspace; every crate is in `crates/<folder>/` and is named `pmail-<f
 | `carddav` | runtime | `CardDAV` address books (RFC 6352): discovery, incremental sync (RFC 6578), write-back. |
 | `google` | runtime | Google's sign-in (installed-app OAuth with PKCE), access tokens, the Calendar API. |
 | `autoconfig` | runtime | Finds an address's servers, as Thunderbird's account setup does. |
+| `admin` | runtime | Administers an Exchange organization and its Active Directory: remote PowerShell over WinRM with Kerberos and PSRP, LDAPS to the domain controller. |
 | `app` | adapter | The window (binary `pmail`), the sync engine, the accounts, the tray icon and the notifications. |
 
 The window never calls a server: it reads the store, and what changes something goes to the server first, then into
@@ -123,7 +124,10 @@ Sending a message adds its recipients to "Endereços coletados" when no book has
 Settings that belong to no account, as `key → value`. `app.settings` holds the settings screen as JSON: `autoRead`,
 `readDelay`, `readSeconds`, `confirmSend`, the desktop's and the updates' choices, and `agents`: whether agents may
 send (`send`, off by default) and move or delete (`moveDelete`, on), and which one the window's assistant runs
-(`assistant`) (`app/src/prefs.rs`).
+(`assistant`), and administer Exchange and the directory (`admin`, off) (`app/src/prefs.rs`).
+`admin.<account id>` holds an Exchange account's administration settings as JSON (`app/src/accounts/admin.rs`): the
+domain controller, the domain and its base, the Exchange server, the remote PowerShell address and the controller's
+pinned certificate. No key, or an empty one, is administration turned off.
 
 ### `activity`
 
@@ -200,9 +204,32 @@ The OAuth client is not in the repository: it is built in from `PMAIL_GOOGLE_CLI
 EWS with NTLM: the account keeps the EWS URL and the sign-in user, the password is the `ews://<host>` login. Mail,
 calendar and the Contacts folder all go through the same URL.
 
+### Administration
+
+An Exchange account may also administer its organization: mailboxes, distribution groups, mail contacts and the
+directory's user accounts, with the account's own login (it has to be an Exchange and domain administrator).
+`pmail-admin` reaches both without Windows:
+
+- **Exchange**: the cmdlets of Exchange's remote PowerShell (`/PowerShell/` on the Exchange server), over WinRM on
+  HTTP sealed with Kerberos (`kerberos.rs`, `winrm.rs`). The ticket comes straight from the domain controller with the
+  login (`sspi`, pure Rust); the messages are PSRP (`psrp-rs`) over that transport (`powershell.rs`). Exchange's
+  session allows only its cmdlets, so each operation is a few cmdlets with typed parameters, never a script, and a
+  password goes as a `SecureString` sealed with the session's key (`exchange.rs`).
+- **Directory**: LDAPS (port 636) with a simple bind of `user@domain` (`directory.rs`): users, groups, units,
+  password resets (`unicodePwd`), unlocking, enabling. A certificate the system does not trust is used only once it is
+  trusted in the settings, by its SHA-256, and pinned from then on.
+- **Detection** (`detect.rs`): the controller's root DSE gives the domain and the configuration partition, which lists
+  the Exchange servers; their names are looked up through the controller's own DNS first (`dns.rs`).
+
+PMail never resets the password of the account it signs in with, nor disables it. A new password is generated when
+none is typed (`password.rs`) and shown once. `app/src/organization.rs` is what the window and the commands call
+(`Organizations`, `Organization`); the profile answers with a `pmail_admin::Admin` per account, reached on first use
+and kept, and `SampleOrganizations` answers in memory for `--sample` and the tests.
+
 ## The window
 
-- **Rail** (left edge): Mail, Calendário, Contatos, then Configurações and the avatar (the first account's settings).
+- **Rail** (left edge): Mail, Calendário, Contatos, Administração (when an organization is set up), then
+  Configurações and the avatar (the first account's settings).
 - **Sidebar**: Favoritos (the unified Entrada, VIPs, Sinalizadas, Enviadas, Arquivo, Lixeira across every account),
   then each account under its name, collapsible, with its own folders, its sync problem, "+" for a new folder and a
   gear for its settings; "+" by Contas adds an account.
@@ -225,8 +252,15 @@ calendar and the Contacts folder all go through the same URL.
   `max-height` and `max-width`, as in browsers, even against the mail's `!important`. Links are areas over the page.
 - **Compose**: "De" picks the identity (one per account); To and Cc complete from the address books, most-used first.
 - **Settings**: Geral, then per account Configurações da conta (name, identity, signature), Configurações do servidor
-  (server, password, check interval, deleting), Redação (signing replies and forwards), and Adicionar conta.
+  (server, password, check interval, deleting), Redação (signing replies and forwards), for an Exchange account
+  Administração do Exchange (Detectar, the certificate to trust, Salvar, Testar conexão, Desativar), and Adicionar
+  conta.
 - **Contatos**: the books, a contact list with search, the card editor, and "Escrever" to compose to a contact.
+- **Administração** (`administration.rs`, `administration/`): the organization, its sections (Caixas de correio, Grupos
+  de distribuição, Contatos de email, Usuários do AD), the section's list with search and "Novo", and the picked
+  item's card: a group's members, a mailbox's use and delegates (full access, send as, send on behalf), a user's
+  account state and groups, each list adding through a search and taking away with ✕. The forms make and change
+  each kind; deleting, disabling and removing a mailbox ask first; a password set is shown once with Copiar.
 
 ## Moving from older versions
 
@@ -267,7 +301,9 @@ stderr with exit code 1.
 
 The settings' `agents` decide what a command may change: with sending off, `pmail enviar` opens the message in the
 window's compose sheet instead, as `pmail rascunho` always does; with moving off, `mover`, `arquivar` and `apagar`
-fail. `apagar` only moves to the trash.
+fail. `apagar` only moves to the trash. `pmail admin` (`app/src/cli/admin.rs`) reads and changes the organization
+(groups and their members, mailboxes, mail contacts, users, password resets and unlocking) only when the settings let
+agents administer; a reset never takes a password on the command line, it makes one and answers it.
 
 `plugins/pmail` is the plugin that teaches an agent the commands (`skills/pmail/SKILL.md`), with a manifest for each
 agent: `.claude-plugin`, `.codex-plugin` and `.antigravity-plugin`. The repository is its marketplace:

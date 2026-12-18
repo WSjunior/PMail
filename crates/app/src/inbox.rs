@@ -106,6 +106,7 @@ impl Inbox {
             Place::Folder(_) => folder_name.unwrap_or("Pasta").into(),
             Place::Calendar => "Calendário".into(),
             Place::Contacts => "Contatos".into(),
+            Place::Admin => "Administração".into(),
         }
     }
 

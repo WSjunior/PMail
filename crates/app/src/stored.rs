@@ -72,7 +72,7 @@ impl Stored {
                 ),
                 None => Query::Folder(id.parse().map_err(|_| format!("pasta inválida: {id}"))?),
             },
-            Place::Calendar | Place::Contacts => return Ok(None),
+            Place::Calendar | Place::Contacts | Place::Admin => return Ok(None),
         }))
     }
 

@@ -2,6 +2,7 @@
 
 use chrono::NaiveDate;
 use pmail_app::cli::{self, Allowed};
+use pmail_app::organization::{SAMPLE_PASSWORD, SampleOrganization, SampleOrganizations};
 use pmail_app::source::{Identity, Mailbox, Place, Respond, Sample};
 
 fn sample() -> Sample {
@@ -11,16 +12,23 @@ fn sample() -> Sample {
 const ALL: Allowed = Allowed {
     send: true,
     move_delete: true,
+    admin: true,
 };
 
 const CAUTIOUS: Allowed = Allowed {
     send: false,
     move_delete: false,
+    admin: false,
 };
 
 fn run(mailbox: &Sample, line: &str, allowed: Allowed) -> cli::Reply {
     let args: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
-    cli::run(&args, mailbox, allowed)
+    cli::run(
+        &args,
+        mailbox,
+        &pmail_app::organization::SampleOrganizations::none(),
+        allowed,
+    )
 }
 
 fn ids(mailbox: &Sample, place: &Place) -> Vec<String> {
@@ -258,4 +266,79 @@ fn the_help_names_every_command() {
     ] {
         assert!(reply.text.contains(command), "{command}");
     }
+}
+
+// pmail admin
+
+/// Runs an admin command over the sample organization; the reply, and the organization to check.
+fn admin(line: &str, allowed: Allowed) -> (cli::Reply, std::sync::Arc<SampleOrganization>) {
+    let organizations = SampleOrganizations::new();
+    let args: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
+    let reply = cli::run(&args, &sample(), &organizations, allowed);
+    (reply, organizations.sample())
+}
+
+#[test]
+fn administering_is_refused_when_the_settings_do_not_allow_it() {
+    let (reply, org) = admin("admin criar-grupo Suporte", CAUTIOUS);
+
+    assert_eq!((reply.ok, org.kept_groups().len()), (false, 2));
+}
+
+#[test]
+fn the_groups_are_listed_with_their_addresses() {
+    let (reply, _) = admin("admin grupos", ALL);
+
+    assert!(
+        reply.text.lines().any(|l| l.contains("vendas@exemplo.com.br")),
+        "{}",
+        reply.text
+    );
+}
+
+#[test]
+fn a_group_is_made_by_its_name() {
+    let (reply, org) = admin("admin criar-grupo Suporte", ALL);
+
+    assert!(org.kept_groups().iter().any(|g| g.name == "Suporte"), "{}", reply.text);
+}
+
+#[test]
+fn a_member_is_added_by_alias() {
+    let (reply, org) = admin("admin adicionar-membro g-vendas bruno.lima", ALL);
+
+    assert!(
+        org.member_ids("g-vendas").contains(&"m-bruno".to_owned()),
+        "{}",
+        reply.text
+    );
+}
+
+#[test]
+fn a_member_that_could_not_be_added_should_fail_the_command() {
+    let (reply, org) = admin("admin adicionar-membro g-vendas bruno.lima ninguem.aqui", ALL);
+
+    assert_eq!(
+        (reply.ok, org.member_ids("g-vendas").contains(&"m-bruno".to_owned())),
+        (false, true),
+        "{}",
+        reply.text
+    );
+}
+
+#[test]
+fn a_reset_answers_the_password_it_made() {
+    let (reply, org) = admin("admin resetar-senha ana.souza --trocar", ALL);
+
+    let ana = org
+        .kept_users()
+        .into_iter()
+        .find(|u| u.account == "ana.souza")
+        .expect("the user");
+    assert_eq!(
+        (reply.text.contains(SAMPLE_PASSWORD), ana.must_change),
+        (true, true),
+        "{}",
+        reply.text
+    );
 }

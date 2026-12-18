@@ -22,7 +22,7 @@ impl MailWindow {
     /// The rail at the window's edge: what the window shows (mail, calendar, contacts), the settings and the person.
     pub(super) fn rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let place = &self.inbox.place;
-        let mail = !matches!(place, Place::Calendar | Place::Contacts);
+        let mail = !matches!(place, Place::Calendar | Place::Contacts | Place::Admin);
         let me = self.me.clone();
         let (name, address) = me.as_ref().map_or_else(
             || ("PMail".to_owned(), String::new()),
@@ -40,7 +40,7 @@ impl MailWindow {
             .gap(px(6.))
             .child(rail_button("rail-mail", "mail", "E-mail", mail).on_click(cx.listener(
                 |this, _: &ClickEvent, _, cx| {
-                    if matches!(this.inbox.place, Place::Calendar | Place::Contacts) {
+                    if matches!(this.inbox.place, Place::Calendar | Place::Contacts | Place::Admin) {
                         this.go(Place::Inbox, cx);
                     }
                 },
@@ -53,6 +53,12 @@ impl MailWindow {
                 rail_button("rail-contacts", "contacts", "Contatos", *place == Place::Contacts)
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_contacts(window, cx))),
             )
+            .when(!self.administered.is_empty(), |rail| {
+                rail.child(
+                    rail_button("rail-admin", "shield", "Administração", *place == Place::Admin)
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_admin(window, cx))),
+                )
+            })
             .child(div().flex_1())
             .child(rail_button("rail-settings", "gear", "Configurações", false).on_click(
                 cx.listener(|this, _: &ClickEvent, window, cx| this.open_settings(Pane::General, window, cx)),

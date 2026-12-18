@@ -32,6 +32,8 @@ pub enum Place {
     Folder(String),
     Calendar,
     Contacts,
+    /// The Administração screen: an Exchange organization and its directory.
+    Admin,
 }
 
 impl Place {
@@ -487,7 +489,7 @@ impl Mailbox for Sample {
                 .filter(|(f, _)| f == id)
                 .map(|(_, m)| m.clone())
                 .collect(),
-            Place::Calendar | Place::Contacts => Vec::new(),
+            Place::Calendar | Place::Contacts | Place::Admin => Vec::new(),
         };
         Ok(Listing { messages, more: false })
     }

@@ -9,6 +9,7 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
+pmail-admin = { path = "crates/admin" }
 pmail-autoconfig = { path = "crates/autoconfig" }
 pmail-carddav = { path = "crates/carddav" }
 pmail-core = { path = "crates/core" }
