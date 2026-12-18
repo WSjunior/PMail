@@ -217,7 +217,7 @@ pub fn render(html: &str, width: f32, scale: f32, web: &Web) -> Page {
     let view_width = width.round().max(1.) as u32;
     let watch = Arc::new(Watch::default());
     let mut document = lay_out(html, view_width, 1., scale, web, &watch);
-    let wide = content_width(document.as_ref());
+    let (wide, _) = content_extent(document.as_ref());
     // Logical pixels per CSS pixel. Half a pixel of slack: rounding alone must not shrink a body that fits.
     let fit = if wide > width + 0.5 {
         (width / wide).max(MIN_FIT)
@@ -228,7 +228,7 @@ pub fn render(html: &str, width: f32, scale: f32, web: &Web) -> Page {
         document = lay_out(html, view_width, fit, scale * fit, web, &watch);
     }
     let links = links(document.as_ref(), fit);
-    let height = document.as_ref().root_element().final_layout().size.height * fit;
+    let height = content_extent(document.as_ref()).1 * fit;
     let runs = Runs::of(document.as_ref(), fit);
     let mut scene = Scene::new();
     blitz_paint::paint_scene(
@@ -1238,14 +1238,18 @@ fn followable(href: &str) -> bool {
         .any(|scheme| href.starts_with(scheme))
 }
 
-/// How far right the laid-out boxes reach, in CSS pixels.
+/// How far right and down the laid-out boxes reach, in CSS pixels: the page's size.
 ///
 /// The root's scroll width misses a table that overflows the full-width table around it, which is how mail centers
-/// its fixed-width content. A box that clips its overflow (`overflow: hidden`) counts, but what it hides does not.
-fn content_width(document: &BaseDocument) -> f32 {
-    let mut right = 0_f32;
-    let mut pending = vec![document.root_element().id];
-    while let Some(id) = pending.pop() {
+/// its fixed-width content. The root's height misses what overflows it, and a mail that holds `html` and `body` to
+/// the viewport's height (`height: 100%`) puts all of its content there, as the page is laid out one pixel tall. A
+/// box that clips its overflow (`overflow: hidden`) counts, but what it hides does not.
+fn content_extent(document: &BaseDocument) -> (f32, f32) {
+    let root = document.root_element();
+    let (mut right, mut bottom) = (0_f32, root.final_layout().size.height);
+    // Each box with whether what it holds may widen the page and lengthen it: a box clipping an axis stops it.
+    let mut pending = vec![(root.id, true, true)];
+    while let Some((id, wide, tall)) = pending.pop() {
         let Some(node) = document.get_node(id) else {
             continue;
         };
@@ -1253,12 +1257,24 @@ fn content_width(document: &BaseDocument) -> f32 {
         if !node.is_element() || node.primary_styles().is_none() {
             continue;
         }
-        right = right.max(node.absolute_position(0., 0.).x + node.final_layout().size.width);
-        if taffy::CoreStyle::overflow(&node.layout_style()).x == taffy::Overflow::Visible {
-            pending.extend(node.children.iter().copied());
+        let corner = node.absolute_position(0., 0.);
+        let size = node.final_layout().size;
+        if wide {
+            right = right.max(corner.x + size.width);
+        }
+        if tall {
+            bottom = bottom.max(corner.y + size.height);
+        }
+        let overflow = taffy::CoreStyle::overflow(&node.layout_style());
+        let (wide, tall) = (
+            wide && overflow.x == taffy::Overflow::Visible,
+            tall && overflow.y == taffy::Overflow::Visible,
+        );
+        if wide || tall {
+            pending.extend(node.children.iter().map(|&child| (child, wide, tall)));
         }
     }
-    right
+    (right, bottom)
 }
 
 /// Where browsers part from what Blitz does with a mail's `align` attribute, which Blitz only reads as
@@ -1366,7 +1382,8 @@ fn lay_out(html: &str, width: u32, scale: f32, density: f32, web: &Web, watch: &
         taken = delivered;
         document_mut.handle_messages();
         document_mut.resolve_at_time_origin();
-        if pass == 0 && markup::column_widths(document_mut) {
+        // Both run (`|`, not `||`), each on the first pass's styles.
+        if pass == 0 && (markup::cells_kept(document_mut) | markup::column_widths(document_mut)) {
             taken = usize::MAX;
         }
     }

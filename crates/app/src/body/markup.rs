@@ -1,10 +1,12 @@
 //! What a mail's markup asks for that Blitz does not lay out, rewritten into markup it does: a picture named only
 //! by `srcset` or by its `<picture>`'s sources, a video's poster, a table's caption, and the columns a table's
-//! later rows size (see [`column_widths`]). Image maps become links in [`areas`].
+//! later rows size (see [`column_widths`]), and the cells a mail turns into blocks (see [`cells_kept`]). Image maps
+//! become links in [`areas`].
 
 use super::Link;
 use blitz_dom::{Attribute, BaseDocument, CopyStyleGetters as _, Node, NodeId, local_name, qual_name};
 use style::computed_values::table_layout::T as TableLayout;
+use style::values::computed::Display;
 
 /// Rewrites `document` before it is laid out; `density`, the screen's pixels per CSS pixel, picks among a
 /// picture's sizes.
@@ -186,6 +188,50 @@ pub(super) fn column_widths(document: &mut BaseDocument) -> bool {
         mutator.prepend_nodes(table, &[group]);
     }
     wrote
+}
+
+/// A row's cell styled as something else than a cell (`display:block`, often with `!important`, to stack a mail's
+/// columns) stays in its row in a browser, wrapped in a cell of its own; Blitz drops it, words and all. Such a cell
+/// is put back as a cell, which shows it where a browser does; one hidden (`display:none`) stays hidden. `document`
+/// must have been laid out once, for the cells' styles. Says whether it changed any.
+pub(super) fn cells_kept(document: &mut BaseDocument) -> bool {
+    let mut cells = Vec::new();
+    for (_, node) in document.tree().iter() {
+        let Some(element) = node.element_data().filter(|_| is_any(node, &["td", "th"])) else {
+            continue;
+        };
+        let in_row = node
+            .parent
+            .and_then(|p| document.get_node(p))
+            .is_some_and(|row| is_any(row, &["tr"]));
+        let Some(display) = node.primary_styles().map(|s| s.clone_display()) else {
+            continue;
+        };
+        if in_row && display != Display::TableCell && display != Display::None {
+            let mut attrs: Vec<Attribute> = element
+                .attrs()
+                .iter()
+                .filter(|a| a.name.local != local_name!("style"))
+                .cloned()
+                .collect();
+            let style = element.attr(local_name!("style")).unwrap_or_default();
+            attrs.push(Attribute {
+                name: qual_name!("style"),
+                value: format!("{style};display:table-cell!important"),
+            });
+            cells.push((node.id, element.name.clone(), attrs));
+        }
+    }
+    let changed = !cells.is_empty();
+    // Blitz keeps the boxes it built for a table when a cell's display changes: the cell is built anew.
+    let mut mutator = document.mutate();
+    for (old, name, attrs) in cells {
+        let cell = mutator.create_element(name, attrs);
+        mutator.reparent_children(old, cell);
+        mutator.insert_nodes_before(old, &[cell]);
+        mutator.remove_node(old);
+    }
+    changed
 }
 
 /// Whether a `<source>`'s media query picks it for a dark screen: the reader shows mail light.

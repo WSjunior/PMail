@@ -28,6 +28,27 @@ fn page_should_be_as_tall_as_its_content() {
 }
 
 #[test]
+fn a_page_held_to_the_viewport_height_should_be_as_tall_as_its_content() {
+    let html = format!(
+        "<style>html,body{{height:100%!important;margin:0}}</style><body>{}</body>",
+        LINE.repeat(3)
+    );
+
+    let page = page(&html, 400.);
+
+    assert_eq!((page.height, page.texts.len()), (60., 3));
+}
+
+#[test]
+fn a_cell_styled_as_a_block_should_keep_its_words() {
+    let html = "<table><tr><td></td><td style=\"display:block!important\"><p>Olá</p></td></tr></table>";
+
+    let page = page(html, 400.);
+
+    assert_eq!(page.text, "Olá");
+}
+
+#[test]
 fn page_should_keep_the_words_as_text() {
     let page = page(LINE, 400.);
 
