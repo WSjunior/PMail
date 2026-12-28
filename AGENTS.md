@@ -14,7 +14,10 @@ A virtual workspace, one crate per folder in `crates/`:
 
 Where and how everything is kept, the sync engine and the sign-in flows: [docs/architecture.md](docs/architecture.md).
 
-- `app/` (`pmail-app`, binary `pmail`): the window. `window.rs` holds the state and actions, with the panes in
+- `app/` (`pmail-app`, binary `pmail`): two processes, the service and the window ("Two processes" in the
+  architecture). `service.rs` is the service (`service/`: its updates and the windows it tells), `shell.rs` the window's
+  process, `link.rs` what joins them over the socket of `instance.rs`, and `wire.rs` the traits of `source.rs` as
+  calls: a method added to one of those traits goes in its list there. `window.rs` holds the state and actions, with the panes in
   `window/` (rail, sidebar, list, reader); `compose.rs` is the compose sheet, `calendar.rs` the week calendar,
   `contacts.rs` the address books, `administration.rs` the Administração screen over `organization.rs`, `settings.rs` the settings screen and `prefs.rs` the Geral settings it writes.
   `source.rs` holds the traits the window calls off the UI thread: `Mailbox` (mail and calendar), `Accounts` (the
@@ -25,9 +28,8 @@ Where and how everything is kept, the sync engine and the sign-in flows: [docs/a
   `pmail-ews` and `imap.rs` over `pmail-imap` (Gmail included, with Google Calendar and `CardDAV` contacts).
   `inbox.rs` builds the list's sections, groups, tabs and search, `body.rs` paints a message's HTML, `look.rs` the
   colours, fonts, avatars and capsules, and the pieces the screens share (the side panels' glass, rows and headings,
-  the forms' rows and fields), `icons.rs` serves `assets/icons`. `main.rs` only opens the profile (or the sample with
-  `--sample`) and the window, so the UI tests drive the same view, or hands a command (`cli.rs`, see "Agents" in the
-  architecture) to the running PMail. `plugins/pmail` is the agents' plugin and skill for those commands.
+  the forms' rows and fields), `icons.rs` serves `assets/icons`. `main.rs` only picks what to run: the
+  service, the window (over the sample with `--sample`) or a command (`cli.rs`, see "Agents" in the architecture). `plugins/pmail` is the agents' plugin and skill for those commands.
 - `core/` (`pmail-core`): the mail model, with no I/O: messages, folders and sync batches (`sync.rs`), contacts and
   vCard (`contact.rs`, `vcard.rs`), the cleaned page a message's HTML is shown in (`html.rs`) and the list's dates,
   sizes and addresses (`mail.rs`). The app depends on it, never the other way.
@@ -105,5 +107,6 @@ start a headless sway (`WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 sway`), 
 `WAYLAND_DISPLAY` and take screenshots with `grim`; clicks go through a virtual pointer
 (`zwlr_virtual_pointer_v1`).
 
-The tray icon, the new-mail notifications and starting at login live in the `pmail` binary itself
-(`app/src/desktop/`, described in `docs/architecture.md`); there is no separate tray program.
+The tray icon, the new-mail notifications and starting at login are the service's (`app/src/desktop/`, described in
+`docs/architecture.md`); there is no separate tray program. To try the two processes, give them a `HOME` and an
+`XDG_RUNTIME_DIR` of their own; `PMAIL_UPDATE_URL` points the updates at a local folder served over HTTP.

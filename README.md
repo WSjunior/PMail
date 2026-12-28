@@ -57,11 +57,12 @@ so and relies on PKCE); keeping it out of the repository only keeps it out of ot
 
 ## Tray and notifications
 
-Closing the window leaves PMail in the system tray, still syncing: a red dot and the count for unread mail, a
-notification for each new message (a click opens it) and a menu to open or quit PMail. On Linux the icon is a
-StatusNotifierItem over D-Bus (KDE, Waybar, the GNOME AppIndicator extension), with no library to install; on Windows
-it sits in the notification area. Settings > General turns off keeping it in the tray, and turns on starting PMail at
-login, in the tray, without the window (`pmail --background`).
+PMail is a service that syncs in the background and a window that comes and goes over it: closing the window, or
+updating PMail with it open, does not stop the mail. The service shows the tray icon, with a red dot and the count for
+unread mail, a notification for each new message (a click opens it) and a menu to open or quit PMail. On Linux the icon is
+a StatusNotifierItem over D-Bus (KDE, Waybar, the GNOME AppIndicator extension), with no library to install; on Windows
+it sits in the notification area. Settings > General turns off keeping PMail running when the window closes, and turns on
+starting it at login, without the window (`pmail --background`).
 
 ## Agents
 

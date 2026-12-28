@@ -1,8 +1,11 @@
 //! A contact as the address book keeps it, with the fields Thunderbird's contact card edits, and what a server's
 //! address book hands the local store when it syncs (`CardDAV` for Google, the Contacts folder for Exchange).
 
+use serde::{Deserialize, Serialize};
+
 /// One person in an address book.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Contact {
     /// The vCard `UID`: stable across syncs.
     pub uid: String,

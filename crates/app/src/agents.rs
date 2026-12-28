@@ -7,9 +7,10 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::prefs::Agent;
+use serde::{Deserialize, Serialize};
 
 /// An agent as Ajustes › Agentes shows it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Seen {
     pub agent: Agent,
     /// Its command is on this machine.

@@ -97,7 +97,7 @@ impl Server {
 }
 
 /// An account as kept.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[expect(clippy::struct_excessive_bools, reason = "each is one of Thunderbird's checkboxes")]
 pub struct Account {
     pub id: i64,
@@ -127,7 +127,7 @@ impl Account {
 }
 
 /// An account to add: the rest takes Thunderbird's defaults.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewAccount {
     pub name: String,
     pub full_name: String,

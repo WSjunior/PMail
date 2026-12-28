@@ -1,11 +1,11 @@
-//! Starting PMail at login, in the background (`--background`: the tray and the sync, no window). On Linux an XDG
+//! Starting PMail's service at login (`--background`: the tray and the sync, no window). On Linux an XDG
 //! autostart entry; on Windows a value under the user's `Run` key.
 
 use super::Error;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-/// The argument that starts PMail without its window.
+/// The argument that starts the service.
 pub const BACKGROUND: &str = "--background";
 
 // The XDG entry: Windows starts PMail from its `Run` key instead.

@@ -410,6 +410,12 @@ impl MailWindow {
         }));
     }
 
+    /// Whether a message is being written: what a restart of the window would lose.
+    #[must_use]
+    pub fn writing(&self) -> bool {
+        self.compose.is_some()
+    }
+
     /// The settings as they stand.
     #[must_use]
     pub fn prefs(&self) -> &Prefs {

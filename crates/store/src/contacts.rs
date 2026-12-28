@@ -4,6 +4,7 @@
 
 use pmail_core::{Contact, ContactBatch, ContactChange};
 use rusqlite::{Connection, OptionalExtension as _, Row, Transaction, params};
+use serde::{Deserialize, Serialize};
 
 use crate::{Error, Store, now};
 
@@ -11,7 +12,7 @@ use crate::{Error, Store, now};
 pub const PERSONAL: &str = "Catálogo pessoal";
 pub const COLLECTED: &str = "Endereços coletados";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BookKind {
     Personal,
     Collected,
@@ -45,7 +46,7 @@ impl BookKind {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Book {
     pub id: i64,
     pub account_id: Option<i64>,
@@ -65,7 +66,8 @@ impl Book {
 }
 
 /// A contact as kept.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct StoredContact {
     pub id: i64,
     pub book_id: i64,

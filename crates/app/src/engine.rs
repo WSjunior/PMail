@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use pmail_core::sync::Role;
 use pmail_store::{BookKind, FolderRow, Store};
+use serde::{Deserialize, Serialize};
 
 use crate::remote::{Remote, Synced};
 
@@ -31,7 +32,8 @@ const IDLE: Duration = Duration::from_mins(25);
 const IDLE_RETRY: Duration = Duration::from_secs(60);
 
 /// What the window shows of an account's sync.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Status {
     /// Why the last cycle failed; none when it did not, or while the next one runs.
     pub error: Option<String>,

@@ -22,6 +22,7 @@ use pmail_app::source::{
     Account, AccountServer, Accounts, Act, Activity as AgentActivity, Draft, Event, Failure, Folder, GoogleSignIn,
     Identity, Listing, Mailbox, NewAccount, NewEvent, Place, Sample, Status,
 };
+use pmail_app::wire::{Loopback, Remote, Served};
 use pmail_app::{MailWindow, Setup};
 use pmail_core::Message;
 
@@ -406,12 +407,20 @@ fn open_full(
         pmail_store::Store::in_memory().expect("an in-memory profile"),
     )));
     let agent = Arc::new(ScriptedAgent::default());
-    let setup = Setup {
+    // Everything the screens read and change crosses as it does to the service. The accounts stay on this side: a
+    // Google sign-in is waited for in the service, and here that wait would hold the test's one thread.
+    let service = Arc::new(Remote::new(Arc::new(Loopback(Served::new(
         source,
-        accounts: accounts.clone(),
+        accounts.clone(),
         books,
+        organizations.clone(),
+    )))));
+    let setup = Setup {
+        source: service.clone(),
+        accounts: accounts.clone(),
+        books: service.clone(),
         runner: agent.clone(),
-        organizations: organizations.clone(),
+        organizations: service,
         // Each test runs in a process of its own, so its files do not meet another test's.
         files: std::env::temp_dir().join(format!("pmail-test-{}", std::process::id())),
         today: today(),

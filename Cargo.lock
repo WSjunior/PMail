@@ -1309,6 +1309,7 @@ dependencies = [
  "iana-time-zone",
  "js-sys",
  "num-traits",
+ "serde",
  "wasm-bindgen",
  "windows-link 0.2.1",
 ]
@@ -7222,6 +7223,7 @@ dependencies = [
  "ammonia",
  "base64 0.23.1",
  "chrono",
+ "serde",
 ]
 
 [[package]]

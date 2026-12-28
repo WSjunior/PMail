@@ -1,5 +1,8 @@
+use serde::{Deserialize, Serialize};
+
 /// One email as the inbox shows it.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Message {
     pub id: String,
     pub from: Sender,
@@ -31,13 +34,14 @@ pub struct Message {
     pub reply_to: String,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Sender {
     pub name: String,
     pub address: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Attachment {
     /// What the mailbox fetches the file by.
     pub id: String,
@@ -47,7 +51,7 @@ pub struct Attachment {
 }
 
 /// Where a message sits in the list, top to bottom.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Section {
     Priority,
     Today,
@@ -71,7 +75,7 @@ impl Section {
 }
 
 /// The inbox tab a message belongs to.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Category {
     #[default]
     Primary,

@@ -20,7 +20,7 @@ pmail-store = { path = "crates/store" }
 
 # Third-party crates more than one member uses, at one version.
 base64 = "0.23.1"
-chrono = { version = "0.4.46", default-features = false, features = ["clock", "std"] }
+chrono = { version = "0.4.46", default-features = false, features = ["clock", "serde", "std"] }
 roxmltree = "0.21.3"
 # ring rather than ureq's default aws-lc-rs: it builds without cmake.
 rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
@@ -45,6 +45,7 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = false
 
+# Without LTO across the crates: it was most of a release's build, minutes in which an installed PMail waits for the
+# version.
 [profile.release]
-lto = "thin"
 strip = true

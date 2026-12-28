@@ -1,16 +1,17 @@
-//! PMail beside its window: the tray icon, the new-mail notifications and starting at login. The window may close
-//! while the process keeps syncing; the tray is the way back to it.
+//! PMail beside its window: the tray icon, the new-mail notifications and starting at login, all the service's
+//! ([`crate::service`]). The window closes and the service goes on; the tray is the way back to it.
 
 pub mod autostart;
 mod badge;
 #[cfg(target_os = "linux")]
 mod notify;
+pub mod session;
 pub mod tray;
 
 /// The app's name on the desktop: the window's class, the desktop entry and the notifications' sender.
 pub const APP_ID: &str = "dev.wsjunior.pmail";
 
-/// What the tray, a notification or a later launch asks of the app.
+/// What the tray, a notification or a request asks of the service.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     /// Show the window, on this message when there is one.
@@ -20,6 +21,20 @@ pub enum Event {
     /// End PMail.
     Quit,
 }
+
+/// Lets another process bring its window forward: Windows only lets the program the person just used do it, and that is
+/// the service (its icon was clicked) or a second launch, never the window behind them.
+#[cfg(windows)]
+#[expect(unsafe_code, reason = "the permission is only given through the Win32 API")]
+pub fn yield_front() {
+    use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
+    // Refused when this process has no such right to give: the window then only asks for attention.
+    let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+}
+
+/// The compositor decides by itself.
+#[cfg(not(windows))]
+pub fn yield_front() {}
 
 /// Why the desktop side could not do something. These reach stderr, never the window.
 #[derive(Debug, thiserror::Error)]
