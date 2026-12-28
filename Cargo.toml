@@ -48,8 +48,3 @@ debug = false
 [profile.release]
 lto = "thin"
 strip = true
-
-# The binary that ships, built by CI: `cargo build --profile dist`.
-[profile.dist]
-inherits = "release"
-lto = "fat"

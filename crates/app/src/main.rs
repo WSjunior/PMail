@@ -17,7 +17,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::Theme;
@@ -37,9 +37,6 @@ use pmail_app::{MailWindow, Setup, bind_keys, cli, icons, look, newmail};
 
 /// How often the store is looked at for new mail: a counter read, the inbox only queried once it moved.
 const WATCH: Duration = Duration::from_secs(2);
-
-/// After a look for updates that failed (no network yet at login), the next one comes sooner than [`update::EVERY`].
-const CHECK_AGAIN: Duration = Duration::from_mins(10);
 
 /// Runs PMail with no window, tray nor notifications: see [`headless`].
 const HEADLESS: &str = "--headless";
@@ -519,22 +516,93 @@ fn headless() -> ExitCode {
         }
     };
     let (source, organizations) = sources(&profile, false);
+    // Read by each command while it runs and written by the update: a restart waits for a message being sent.
+    let running = Arc::new(RwLock::new(()));
+    let (commands, reading) = (running.clone(), profile.clone());
     let _serving = primary.serve(
         || eprintln!("pmail: sem janela para mostrar (--headless)"),
-        move |args| match answer(&args, &profile, &*source, &*organizations) {
-            // There is no compose sheet to open it in, and an answer saying it opened would lose the message.
-            (_, Some(_)) => instance::Answer {
-                ok: false,
-                text: "erro: este PMail roda sem janela e não abre rascunho; use pmail enviar, com o envio por \
-                       agentes ligado nos Ajustes"
-                    .into(),
-            },
-            (answer, None) => answer,
+        move |args| {
+            let _running = commands.read().unwrap_or_else(PoisonError::into_inner);
+            headless_answer(&args, &reading, &*source, &*organizations)
         },
     );
-    loop {
-        std::thread::park();
+    update_headless(&profile, &running)
+}
+
+/// A command's answer where there is no window: a draft fails, as there is no compose sheet to open it in and an
+/// answer saying it opened would lose the message.
+fn headless_answer(
+    args: &[String],
+    profile: &Profile,
+    source: &dyn Mailbox,
+    organizations: &dyn Organizations,
+) -> instance::Answer {
+    match answer(args, profile, source, organizations) {
+        (_, Some(_)) => instance::Answer {
+            ok: false,
+            text: "erro: este PMail roda sem janela e não abre rascunho; use pmail enviar, com o envio por agentes \
+                   ligado nos Ajustes"
+                .into(),
+        },
+        (answer, None) => answer,
     }
+}
+
+/// Puts each new version in place and restarts into it, when the settings let PMail update itself; a version that does
+/// not run here is put back and not tried again. Never returns but to end the process.
+fn update_headless(profile: &Profile, running: &RwLock<()>) -> ExitCode {
+    let exe = std::env::current_exe().ok().filter(|exe| update::writable(exe));
+    let mut refused = String::new();
+    loop {
+        // First a pause: a release whose binary says another version than its manifest is not a tight loop.
+        std::thread::sleep(update::EVERY);
+        if let Some(exe) = &exe
+            && profile.prefs().updates == Updates::Install
+            && let Ok(Some(offer)) = update::check()
+            && offer.version != refused
+        {
+            match place(exe, &offer) {
+                Ok(()) => {
+                    let _idle = running.write().unwrap_or_else(PoisonError::into_inner);
+                    profile.pause();
+                    eprintln!("pmail: atualizado para {}", offer.version);
+                    let error = relaunch(exe);
+                    eprintln!("pmail: a versão nova não abriu ({error})");
+                    return ExitCode::FAILURE;
+                }
+                Err(error) => {
+                    eprintln!("pmail: a versão {} não entrou: {error}", offer.version);
+                    // A download cut short is tried again; a binary that does not match or run is not.
+                    if !matches!(error, update::Error::Network(_)) {
+                        refused = offer.version;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Downloads `offer` over `exe`, leaving the previous binary there when the new one does not run.
+fn place(exe: &Path, offer: &Offer) -> Result<(), update::Error> {
+    let old = update::swap(exe, &update::download(offer)?, &offer.sha256, None)?;
+    update::try_out(exe).inspect_err(|_| {
+        if let Err(error) = update::rollback(exe, &old) {
+            eprintln!("pmail: o PMail anterior não voltou ao lugar: {error}");
+        }
+    })
+}
+
+/// Becomes the binary now in `exe`, in this same process: whatever started PMail keeps following it. Returns only
+/// when that failed.
+#[cfg(unix)]
+fn relaunch(exe: &Path) -> std::io::Error {
+    std::os::unix::process::CommandExt::exec(Command::new(exe).arg(HEADLESS))
+}
+
+/// Ends for whatever started PMail to start it again: Windows has no way to become another program.
+#[cfg(windows)]
+fn relaunch(_exe: &Path) -> std::io::Error {
+    std::io::Error::other("reinicie o PMail")
 }
 
 /// Moves the update to `now`, and the window's banner with it.
@@ -551,15 +619,18 @@ fn look_for_updates(shell: &Shared, cx: &mut App) {
     cx.set_global(Banner::new(asks.clone()));
     let looking = shell.clone();
     cx.spawn(async move |cx| {
+        let mut unreachable = false;
         loop {
             let found = cx.background_spawn(async { update::check() }).await;
-            let wait = if found.is_ok() { update::EVERY } else { CHECK_AGAIN };
+            let failed = found.is_err();
             cx.update(|cx| match found {
                 Ok(Some(offer)) => offered(&looking, offer, &asks, cx),
-                Ok(None) => {}
-                Err(error) => eprintln!("pmail: no update check: {error}"),
+                // Once per outage, not once a minute.
+                Err(error) if !unreachable => eprintln!("pmail: no update check: {error}"),
+                Ok(None) | Err(_) => {}
             });
-            cx.background_executor().timer(wait).await;
+            unreachable = failed;
+            cx.background_executor().timer(update::EVERY).await;
         }
     })
     .detach();
@@ -576,13 +647,17 @@ fn look_for_updates(shell: &Shared, cx: &mut App) {
 }
 
 /// A newer version was found: installed on its own when the settings say so and PMail may replace its binary,
-/// else offered in the window. One being installed or restarted into is left to finish; one in place gives way only
-/// to a newer one.
+/// else offered in the window. One being installed or restarted into is left to finish; one already offered, in place
+/// or failed gives way only to a newer one, so a look a minute does not download a failing version again and again.
 fn offered(shell: &Shared, offer: Offer, asks: &async_channel::Sender<Ask>, cx: &mut App) {
     let state = shell.borrow();
     match &state.update {
         Update::Installing(_) | Update::Restarting(_) => return,
-        Update::Ready(placed) if !update::newer(&offer.version, &placed.version) => return,
+        Update::Available(known, _) | Update::Ready(known) | Update::Failed(known, _)
+            if !update::newer(&offer.version, &known.version) =>
+        {
+            return;
+        }
         _ => {}
     }
     let installable = state.exe.as_deref().is_some_and(update::writable);

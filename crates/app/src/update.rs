@@ -1,6 +1,6 @@
 //! Updating PMail itself from the `latest` release on GitHub, which CI publishes on every push to main (as Hangar's
 //! desktop app does). Only the release's manifest is read, through its download address (no API quota): at start and
-//! every 6 hours. Installing downloads this platform's binary, checks its sha256 against the manifest and swaps the
+//! every minute. Installing downloads this platform's binary, checks its sha256 against the manifest and swaps the
 //! file, keeping the previous one as `<exe>.old`. A restart runs the new binary and waits for it to say it is up;
 //! when it does not, the previous one goes back in place and this process carries on.
 
@@ -20,8 +20,9 @@ const RELEASE: &str = "https://github.com/WSjunior/PMail/releases/download/lates
 /// The manifest CI uploads last, once every binary is up.
 const MANIFEST: &str = "pmail-latest.json";
 
-/// How often a running PMail looks for a new version.
-pub const EVERY: Duration = Duration::from_hours(6);
+/// How often a running PMail looks for a new version: the manifest is a few hundred bytes from a CDN, and a version
+/// published is wanted at once.
+pub const EVERY: Duration = Duration::from_mins(1);
 
 /// The variable a restarted PMail finds the file to write its process id in, as its sign of life.
 const ALIVE_ENV: &str = "PMAIL_ALIVE";
@@ -288,6 +289,21 @@ pub fn rollback(exe: &Path, old: &Path) -> std::io::Result<()> {
         let _ = std::fs::remove_file(exe);
     }
     std::fs::rename(old, exe)
+}
+
+/// Whether `exe` runs on this system: it prints its help and ends. A binary built for a newer system library fails here.
+///
+/// # Errors
+/// [`Error::Start`] when it does not run, or ends in failure.
+pub fn try_out(exe: &Path) -> Result<(), Error> {
+    let out = std::process::Command::new(exe)
+        .arg("ajuda")
+        .output()
+        .map_err(|e| Error::Start(e.to_string()))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    Err(Error::Start(String::from_utf8_lossy(&out.stderr).trim().to_owned()))
 }
 
 /// Starts `exe` with `args` and waits for its sign of life; a PMail that ends, or says nothing in [`ALIVE_WAIT`], is

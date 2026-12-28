@@ -43,7 +43,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          # Fixed, not `ubuntu-latest`: the binary asks for the glibc it was linked with, and the newest image's left
+          # out Debian 13 and Ubuntu 24.04.
+          - os: ubuntu-24.04
             asset: pmail-linux-x86_64
             exe: ""
           - os: windows-latest
@@ -62,13 +64,13 @@ jobs:
             libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan-dev libzstd-dev mold
       - uses: Swatinem/rust-cache@v2.9.3
         with:
-          key: dist
-      # The `dist` profile: fat LTO, for the binary people run.
+          # The image is in the key: build scripts cached on a newer one do not run on an older glibc.
+          key: dist-${{ matrix.os }}
       - run: |
           if [ "$RUNNER_OS" = Linux ]; then
-            mold -run cargo build --locked --profile dist -p pmail-app
+            mold -run cargo build --locked --release -p pmail-app
           else
-            cargo build --locked --profile dist -p pmail-app
+            cargo build --locked --release -p pmail-app
           fi
         env:
           PMAIL_RELEASE: ${{ needs.version.outputs.version }}
@@ -76,7 +78,7 @@ jobs:
           PMAIL_GOOGLE_CLIENT_SECRET: ${{ secrets.PMAIL_GOOGLE_CLIENT_SECRET }}
       - run: |
           mkdir out
-          cp "target/dist/pmail${{ matrix.exe }}" "out/${{ matrix.asset }}"
+          cp "target/release/pmail${{ matrix.exe }}" "out/${{ matrix.asset }}"
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: ${{ matrix.asset }}
