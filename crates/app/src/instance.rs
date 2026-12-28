@@ -353,13 +353,15 @@ fn take(stream: Stream, answers: &dyn Answers, gate: &Gate) {
             let _ = stream.flush();
         }
         RUN => {
-            let answer = match (gate.enter(), serde_json::from_str(rest)) {
+            // Held until the answer is written: a service that ends in between would leave a command done and unanswered.
+            let inside = gate.enter();
+            let answer = match (&inside, serde_json::from_str(rest)) {
                 (None, _) => Answer {
                     ok: false,
                     text: "erro: o PMail está entrando na versão nova; tente de novo".into(),
                     later: true,
                 },
-                (Some(_inside), Ok(args)) => answers.run(args),
+                (Some(_), Ok(args)) => answers.run(args),
                 (_, Err(error)) => Answer {
                     ok: false,
                     text: format!("erro: pedido ilegível ({error})"),
