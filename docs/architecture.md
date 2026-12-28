@@ -18,10 +18,67 @@ A virtual workspace; every crate is in `crates/<folder>/` and is named `pmail-<f
 | `google` | runtime | Google's sign-in (installed-app OAuth with PKCE), access tokens, the Calendar API. |
 | `autoconfig` | runtime | Finds an address's servers, as Thunderbird's account setup does. |
 | `admin` | runtime | Administers an Exchange organization and its Active Directory: remote PowerShell over WinRM with Kerberos and PSRP, LDAPS to the domain controller. |
-| `app` | adapter | The window (binary `pmail`), the sync engine, the accounts, the tray icon and the notifications. |
+| `app` | adapter | The binary `pmail`: the service (the sync engine, the accounts, the tray icon, the notifications, the commands) and the window. |
 
-The window never calls a server: it reads the store, and what changes something goes to the server first, then into
-the store (`app/src/stored.rs`).
+The window never calls a server, nor opens the database: it asks the service, which reads the store, and takes what
+changes something to the server first, then into the store (`app/src/stored.rs`).
+
+## Two processes
+
+PMail is one binary and two processes, so that nothing the window does (close, crash, freeze, update) stops the mail:
+
+| Process | Started as | What it has |
+| --- | --- | --- |
+| The **service** (`app/src/service.rs`) | `pmail --background`, or `pmail --headless` on a machine with no screen | The profile, the sync engine, the commands, sending, the tray icon, the notifications and the updates. It never starts GPUI. |
+| The **window** (`app/src/shell.rs`) | `pmail` | The screens. It keeps nothing: closing it ends its process. |
+
+The tray is the service's because it has to be there with no window open: its "Abrir PMail" and a notification's click
+start the window. The icon needs no window of its own on either system.
+
+### Starting
+
+The window and the commands start the service when none has the profile (`app/src/link.rs`), so the login entry only
+saves the wait. That entry (`app/src/desktop/autostart.rs`) runs `pmail --background`: an XDG autostart entry on Linux,
+the user's `Run` key on Windows. It is not a systemd unit: the desktop's service belongs to the graphical session, whose
+compositor and bar it needs, and PMail installs itself with no installer to enable a unit. A server with no screen has
+its own unit, running `pmail --headless`.
+
+A service may be started where there is no desktop (an agent's shell). Each window, and a login that finds the service
+running, tells it the session it is in (`app/src/desktop/session.rs`): windows open there from then on. On Linux the
+service also ends with that session, by a connection to its compositor that closes with it.
+
+### Talking
+
+The window calls the same traits as ever (`Mailbox`, `Accounts`, `AddressBooks`, `Organizations`). `app/src/wire.rs`
+implements them by carrying each call as JSON over the profile's socket (`app/src/instance.rs`, whose head lists the
+requests), and the service answers each with the profile's own. The UI tests drive the window through the same calls,
+in one process. Only the profile's owner is answered.
+
+A window also keeps one connection open, by which the service tells it to come forward, to open a draft, that an
+update moved on, or to quit. It is how each side learns that the other is gone. One window is open per profile: a
+second launch brings it forward.
+
+With the service away (restarting, or killed), the window goes on: what it reads without fail keeps its last answer,
+what may fail waits up to 20 seconds for the next service, and the window starts one when nobody took the profile. A
+call the service took and did not answer is never sent again by itself: it may have been done, and the window says so.
+
+### Closing
+
+Closing the window leaves the service running. With "manter o PMail na bandeja" off, the window tells the service that
+the person closed it, and the service ends too; a window that crashes says nothing, and the service stays. "Sair" in
+the tray ends both.
+
+### Different versions
+
+The service updates itself with the window open, so the two may be different releases until the window restarts:
+
+- The window stays as it is, finds the new service, and shows the banner with "Reiniciar". A restarted window takes the
+  place of the old one only once it is up; closing and opening does the same.
+- What crosses only grows: a method keeps its name and arguments, a new field has a default, and a method the other side
+  does not know is refused in words.
+- A change that cannot follow that raises `wire::PROTOCOL`. The window then asks nothing more of the service and restarts
+  itself, once no message is being written.
+- A window newer than the service, both of one file (a binary put in place by hand), makes the service step into it.
 
 ## The profile
 
@@ -37,27 +94,22 @@ It holds three files:
 | --- | --- | --- |
 | `pmail.db` | The SQLite database, in WAL mode (with its `-wal` and `-shm` beside it). | `prefs.js`, the `.msf` summaries, the offline mbox files, `logins.json`, `abook.sqlite`, `history.sqlite`, gloda |
 | `key.bin` | 32 random bytes, mode 600: the key the logins are sealed with. | `key4.db` |
-| `pmail.lock` | Empty; the running PMail holds a lock on it (`app/src/instance.rs`). | `parent.lock` |
+| `pmail.lock` | The service holds a lock on it; empty but during an update (`app/src/instance.rs`). | `parent.lock` |
 
 Nothing else is written: no `.env`, no JSON settings file, no keyring entry. Copying the folder moves the whole
 profile; losing `key.bin` loses the passwords (the accounts ask for them again), not the mail.
 
-One PMail runs per profile, as Thunderbird's profile lock: the first launch locks `pmail.lock` and listens on a local
-socket named after the profile folder (an abstract Unix socket on Linux, a named pipe on Windows, `pmail.sock` in the
-profile elsewhere). A later launch finds the lock taken, connects to the socket, which brings the first one's window
-forward, and ends before opening the store. Two processes would otherwise run two sync engines over one database,
-and an account's turn (below) only orders the threads of one process. The lock goes with the process, so a crash
-leaves nothing to clean up.
-
-The socket also takes the agents' commands (below): a call writes one line, `show` or `run` and the command's
-arguments as JSON after a tab, and reads until the first PMail closes it, the answer (`{ok, text}`) for `run`. Each
-call is answered on a thread of its own.
+One service runs per profile, as Thunderbird's profile lock: it locks `pmail.lock` and listens on a local socket named
+after the profile folder (an abstract Unix socket on Linux, a named pipe on Windows, `pmail.sock` in the profile
+elsewhere). Two processes would otherwise run two sync engines over one database, and an account's turn (below) only
+orders the threads of one process. The lock goes with the process, so a crash leaves nothing to clean up. While a service
+hands the profile to a new version, the file says so, and nobody starts another in between.
 
 ## The database
 
 The tables are created on first open and upgraded by `PRAGMA user_version` (`store/src/schema.rs`); every write
 that belongs together runs in one transaction, and each write the window shows bumps a counter (`Store::version`)
-the window polls every 2 seconds to reload.
+the window asks for every 2 seconds, to reload.
 
 ### `accounts`
 
@@ -138,7 +190,7 @@ Ajustes › Agentes shows today's totals and the history from it.
 ## Getting mail: the sync engine
 
 `app/src/engine.rs`, as Thunderbird's biff, folder updates and autosync. Each account has its own background
-thread; the window only reads the database. A panic in a cycle (a bug, a message nothing expected) becomes that
+thread, in the service. A panic in a cycle (a bug, a message nothing expected) becomes that
 cycle's error in the account's status, and the worker carries on with the next one.
 
 One cycle:
@@ -271,29 +323,25 @@ then removes the old file and keyring entry (`app/src/accounts/legacy.rs`).
 
 ## The tray
 
-The process outlives its window: the profile and its sync engine belong to the app, not the window
-(`QuitMode::Explicit`), so closing the window leaves PMail syncing in the tray when the settings keep it there and a
-tray shows the icon; otherwise closing ends it. The tray's "Abrir PMail", a click on the icon or a later launch opens
-a new window; "Sair" ends the process.
+The icon, its menu and the notifications are the service's: "Abrir PMail", a click on the icon or on a notification
+opens the window or brings it forward, and "Sair" ends PMail. With no tray in the session the service runs without the
+icon, and tries again every 30 seconds.
 
-- `app/src/desktop/tray/linux.rs`: a StatusNotifierItem served on the session bus (ksni over zbus), watching whether a
-  bar hosts it; no GTK.
+- `app/src/desktop/tray/linux.rs`: a StatusNotifierItem served on the session bus (ksni over zbus), no GTK.
 - `app/src/desktop/tray/windows.rs`: `Shell_NotifyIcon` on a hidden window of its own thread, put back when Explorer
   restarts; new mail shows as the icon's balloon.
 - `app/src/desktop/notify.rs`: freedesktop notifications on Linux; a click opens the window on that message.
-- `app/src/newmail.rs`: what a notification says. `main.rs` reads the store when its version moves: the inbox's
-  unread count for the icon, and the mail that has arrived (`Store::take_arrived`). A message is new when a sync of a
-  folder whose first complete sync is done adds it (`messages.fresh`, `folders.primed`): a new account's first fill,
-  a sync started over and older messages fetched below the kept ones are not. More than three at once become one
-  summary.
-- `app/src/desktop/autostart.rs`: starting at login with `--background` (an XDG autostart entry, or the user's `Run`
-  key on Windows), written as the setting says.
+- `app/src/newmail.rs`: what a notification says. The service reads the store when its version moves: the inbox's
+  unread count for the icon, and the mail that has arrived (`Store::take_arrived`), announced unless the window says it
+  is in front. A message is new when a sync of a folder whose first complete sync is done adds it (`messages.fresh`,
+  `folders.primed`): a new account's first fill, a sync started over and older messages fetched below the kept ones are
+  not. More than three at once become one summary.
 
 ## Agents
 
 Agents (Claude Code, Codex, Antigravity, or anything that runs a command) work the mailbox through the binary itself:
 a first argument that names a command (`pmail buscar fatura`, `pmail ler 42`, `pmail rascunho --responder 42`) runs
-it in the profile's PMail over the instance socket, starting `pmail --background` when none runs, prints the answer
+it in the profile's service over its socket, starting `pmail --background` when none runs, prints the answer
 and ends. `app/src/cli.rs` parses and runs the commands against the same `Mailbox` the window uses, so a command and
 the window always agree. Answers are built to cost few tokens: one tab-separated line per message (id, date, marks,
 sender, subject), a message's text as plain paragraphs cut at 4000 characters, and errors as one `erro:` line on
@@ -324,20 +372,29 @@ question with the same agent. The window gets its `assistant::Runner` through `S
 ## Updates
 
 CI publishes every push to main as the GitHub release `latest`: one binary per platform (`pmail-linux-x86_64`,
-`pmail-windows-x86_64.exe`) and, last, the manifest `pmail-latest.json` with the version and each file's sha256. A
-build's version is the crate's plus the commit count (`0.1.0.412`, `app/build.rs`); the release workflow works it out
-once and builds with it as `PMAIL_RELEASE`, so the binaries and the manifest say the same.
+`pmail-windows-x86_64.exe`), each as soon as it is built, and the manifest `pmail-latest.json` with the version and each
+file's sha256. The first system ready starts the version's manifest and the other adds its entry; a PMail that finds no
+file for its system there has nothing to install yet. A build's version is the crate's plus the commit count
+(`0.1.0.412`, `app/build.rs`); the release workflow works it out once and builds with it as `PMAIL_RELEASE`, so the
+binaries and the manifest say the same.
 
-`app/src/update.rs` reads the manifest at start and every minute, so a version is in place as soon as CI publishes it. With "Instalar atualizações automaticamente" (the
-default) the binary is downloaded, checked against the sha256 and put in place of the running one, which is kept as
-`<exe>.old`; with the window closed PMail restarts into it at once, otherwise when the window closes, and a quit
-leaves the new one for the next start. Set to ask, or when the binary is not the user's to replace (a system
-package), the window only offers it.
+The service reads the manifest every minute (`app/src/service/updates.rs`, `app/src/update.rs`), so a version is in
+place as soon as CI publishes it, whether a window is open or not. With "Instalar atualizações automaticamente" (the
+default) the binary is downloaded, checked against the sha256, put in place of the running one, which is kept as
+`<exe>.old`, and has to run (`pmail ajuda`) or the old one goes back. Set to ask, or when the binary is not the user's to
+replace (a system package), the window only offers it.
 
-A restart hands the profile over: the old process stops syncing, releases the profile lock and the tray, starts the
-new binary with `PMAIL_ALIVE` and waits up to 30 seconds for it to write its process id there, then ends. A new binary
-that does not come up is stopped and the old one put back, and the old process carries on.
+Then the service hands the profile over: it waits for the requests under way to end (a message being sent, a Google
+sign-in being waited for), takes no more, stops syncing, lets the tray and the profile go, starts the new binary with
+`PMAIL_ALIVE` and waits up to 30 seconds for it to write its process id there, then ends. A command or a window's call
+that comes meanwhile asks again. A new binary that does not come up is stopped and the old one put back, and the old
+service carries on; that version is not tried again by itself.
 
-`pmail --headless` installs on its own under the same setting: the new binary has to run (`pmail ajuda`) or the old one
-goes back, and then, once no command is running, the process becomes the new one (`exec`), so a service manager keeps
-following it. The Linux binary is built on Ubuntu 24.04 for its glibc: an image change would leave older systems out.
+`pmail --headless` becomes the new version in the same process instead (`exec`), so a service manager keeps following
+it. On Windows it ends, for whatever started it to start it again.
+
+A PMail from before the service had its own process moves by itself: its own update starts the new binary with
+`--background`, which is the service, or without it when its window was open, which is the window, and that starts the
+service. The login entry runs the same command as before.
+
+The Linux binary is built on Ubuntu 24.04 for its glibc: an image change would leave older systems out.

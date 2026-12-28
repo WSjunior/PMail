@@ -1,10 +1,12 @@
 //! What agents did through the `pmail` commands, for the settings' activity: one row per command that read or
 //! changed mail.
 
+use serde::{Deserialize, Serialize};
+
 use crate::{Error, Store};
 
 /// One command an agent ran.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Activity {
     /// When, in Unix seconds.
     pub at: i64,

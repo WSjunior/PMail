@@ -5,7 +5,7 @@ description: The person's email and calendar in the PMail desktop app, through t
 
 # PMail
 
-`pmail <command>` runs in the person's PMail (it starts one in the background when none is open) and answers in short
+`pmail <command>` runs in the person's PMail (it starts PMail's service when it is not running) and answers in short
 lines. The commands and the answers are in Brazilian Portuguese; `pmail ajuda` lists every command and option.
 
 ## Commands

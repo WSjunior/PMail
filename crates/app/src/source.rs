@@ -1,7 +1,8 @@
 //! Where the window's mail and calendar come from: a [`Mailbox`] the window calls off the UI thread.
 //!
 //! Two answer it: [`Sample`], an in-memory mailbox for trying the app (`--sample`) and for the UI tests, and the
-//! profile's mail ([`crate::stored::Stored`]). Every call blocks; the window runs it on the background executor.
+//! profile's mail ([`crate::stored::Stored`]), which the window reaches in the service through
+//! [`crate::wire::Remote`]. Every call blocks; the window runs it on the background executor.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -9,6 +10,7 @@ use std::sync::Mutex;
 
 use chrono::{DateTime, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone as _};
 use pmail_core::{Message, Section, Sender};
+use serde::{Deserialize, Serialize};
 
 pub use pmail_core::Contact;
 pub use pmail_store::{Account, Book, BookKind, NewAccount, Server as AccountServer, StoredContact};
@@ -18,7 +20,7 @@ pub use crate::prefs::Prefs;
 use crate::sample;
 
 /// A place the sidebar opens.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Place {
     Inbox,
     Vip,
@@ -49,7 +51,8 @@ impl Place {
 }
 
 /// One of the account's own folders, in the sidebar's order.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Folder {
     pub id: String,
     pub name: String,
@@ -63,14 +66,15 @@ pub struct Folder {
 }
 
 /// A place's messages, newest first, and whether older ones are left.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Listing {
     pub messages: Vec<Message>,
     pub more: bool,
 }
 
 /// What a toolbar button or a shortcut does to messages.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Act {
     Read,
     Unread,
@@ -90,7 +94,7 @@ pub enum Act {
 }
 
 /// How a draft answers the message it was written from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Respond {
     Reply,
     ReplyAll,
@@ -98,7 +102,8 @@ pub enum Respond {
 }
 
 /// A message to send.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Draft {
     /// The account it goes from, by an [`Identity::id`]; empty for the first, or for the account of the message it
     /// answers.
@@ -153,7 +158,7 @@ impl Draft {
 }
 
 /// One calendar event, in the person's local time.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Event {
     pub id: String,
     pub title: String,
@@ -164,7 +169,7 @@ pub struct Event {
 }
 
 /// An event to create; the calendar gives it its id.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewEvent {
     pub title: String,
     pub start: NaiveDateTime,
@@ -268,7 +273,8 @@ pub trait Mailbox: Send + Sync + 'static {
 }
 
 /// An account a message can go from, as the compose window offers it, with Thunderbird's signature settings.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Identity {
     /// What [`Draft::from`] takes.
     pub id: String,

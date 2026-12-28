@@ -1,6 +1,6 @@
 //! The `pmail` commands an agent (or a person in a terminal) runs on the mail: list, search, read, move, draft and
-//! send. Each answers a few lines of plain text, cheap for an agent to read; the running app carries them out over
-//! its own mailbox (see `main.rs`).
+//! send. Each answers a few lines of plain text, cheap for an agent to read; the service carries them out over its
+//! own mailbox (see `service.rs`).
 //!
 //! Message lines are tab-separated: `id`, when it arrived, its marks (`n` unread, `s` flagged), the sender and the
 //! subject. Ids are the ones every other command takes.

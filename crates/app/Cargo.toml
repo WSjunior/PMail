@@ -27,11 +27,14 @@ anyhow = "1"
 serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true
+# An attachment crosses from the service to the window as text.
+base64.workspace = true
+# Waits, in the service, for a Google sign-in the window started.
+futures = "0.3.34"
 gpui-kit = "0.13.0"
-# One PMail per profile: a later launch asks the running one, over a local socket (a named pipe on Windows), to
-# bring its window forward.
+# One service per profile: the windows and the commands reach it over a local socket (a named pipe on Windows).
 interprocess = "2.4.11"
-# Hands the socket thread's requests to the window's thread.
+# Hands what the service tells the window to its thread, and what the tray asks to the service's.
 async-channel = "2.5.0"
 # A message's HTML body, laid out with its CSS and painted on the CPU: wry embeds a child webview only under X11 on
 # Linux, and the app runs on Wayland.
@@ -84,11 +87,8 @@ windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gd
 windows-registry = "0.6"
 
 [dev-dependencies]
-base64.workspace = true
 tempfile.workspace = true
 gpui-kit = { version = "0.13.0", features = ["test-support"] }
-# The fake Google sign-in's wait, ended by the test.
-futures = "0.3.34"
 
 [lints]
 workspace = true

@@ -1,5 +1,5 @@
 //! The icon in the system tray, its menu and the notifications that go with it. Only the icon lives here: what each
-//! [`Event`] does with the window is the app's call.
+//! [`Event`] does is the service's call.
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -65,7 +65,7 @@ impl Tray {
 }
 
 /// Puts the icon in the tray; its menu and clicks go to `events`. Blocking: it talks to the system before it returns,
-/// so call it off the window's thread.
+/// so call it on a thread of its own.
 ///
 /// # Errors
 /// [`Error::Icon`] when the icon does not decode, [`Error::Tray`] when the system refuses it.

@@ -3,9 +3,10 @@
 use std::fmt;
 
 use chrono::NaiveDateTime;
+use serde::{Deserialize, Serialize};
 
 /// Who may join or leave a distribution group by themselves.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Restriction {
     Open,
     #[default]
@@ -36,7 +37,8 @@ impl Restriction {
 }
 
 /// A distribution group, or a mail-enabled security group.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Group {
     /// Exchange's id for it: every change names the group by it.
     pub id: String,
@@ -60,7 +62,8 @@ pub struct Group {
 }
 
 /// A group's member.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Member {
     pub id: String,
     pub name: String,
@@ -71,7 +74,8 @@ pub struct Member {
 }
 
 /// A new group.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct NewGroup {
     pub name: String,
     pub display_name: String,
@@ -90,7 +94,8 @@ pub struct NewGroup {
 }
 
 /// What an edit of a group changes: every field, as the form shows them.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct GroupChange {
     pub display_name: String,
     pub alias: String,
@@ -103,7 +108,7 @@ pub struct GroupChange {
 }
 
 /// The kinds of mailbox.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MailboxKind {
     #[default]
     User,
@@ -139,7 +144,8 @@ impl MailboxKind {
 }
 
 /// A mailbox.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Mailbox {
     pub id: String,
     pub name: String,
@@ -171,7 +177,8 @@ pub struct Mailbox {
 }
 
 /// What a mailbox holds and when it was last opened.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Usage {
     pub bytes: Option<u64>,
     pub items: Option<u64>,
@@ -179,7 +186,8 @@ pub struct Usage {
 }
 
 /// Who besides its owner may use a mailbox.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Access {
     /// Full access: opens it as their own.
     pub full: Vec<String>,
@@ -190,7 +198,7 @@ pub struct Access {
 }
 
 /// The rights [`Access`] lists.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Right {
     Full,
     SendAs,
@@ -199,7 +207,8 @@ pub enum Right {
 
 /// A new mailbox: a person's, with their account in the directory, or a shared, room or equipment one. Its
 /// `Debug` leaves the password out.
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct NewMailbox {
     pub kind: MailboxKind,
     pub first: String,
@@ -239,7 +248,8 @@ impl fmt::Debug for NewMailbox {
 }
 
 /// What an edit of a mailbox changes.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct MailboxChange {
     pub display_name: String,
     pub alias: String,
@@ -259,7 +269,8 @@ pub struct MailboxChange {
 }
 
 /// A mail contact: someone outside the organization in its address list.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct MailContact {
     pub id: String,
     pub name: String,
@@ -272,7 +283,8 @@ pub struct MailContact {
 }
 
 /// A new or changed mail contact.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ContactFields {
     pub first: String,
     pub last: String,
@@ -285,7 +297,8 @@ pub struct ContactFields {
 }
 
 /// A recipient anyone may be picked from: a member, an owner, a delegate.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Recipient {
     pub id: String,
     pub name: String,
@@ -295,7 +308,8 @@ pub struct Recipient {
 }
 
 /// A user account in the directory.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "each is one of the account's states the directory keeps"
@@ -330,7 +344,8 @@ pub struct User {
 }
 
 /// What an edit of a user changes: the directory's descriptive fields.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct UserChange {
     pub display_name: String,
     pub first: String,
@@ -345,7 +360,8 @@ pub struct UserChange {
 }
 
 /// A password reset. Its `Debug` leaves the password out.
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Reset {
     /// The new password; generated when empty.
     pub password: String,
@@ -363,7 +379,8 @@ impl fmt::Debug for Reset {
 }
 
 /// A group in the directory, for a user's memberships.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct DirectoryGroup {
     pub dn: String,
     pub name: String,
@@ -372,7 +389,8 @@ pub struct DirectoryGroup {
 }
 
 /// An organizational unit (or a container objects may go in).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Unit {
     pub dn: String,
     /// Its canonical name: `corp.example.com/Sales/Users`.
@@ -380,7 +398,8 @@ pub struct Unit {
 }
 
 /// A domain the organization takes mail for.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Domain {
     pub name: String,
     pub default: bool,

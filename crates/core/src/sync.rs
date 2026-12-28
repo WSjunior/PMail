@@ -4,8 +4,10 @@
 //! Each protocol crate (`pmail-ews`, `pmail-imap`) builds these; the app's store applies them in order. A sync
 //! state is opaque to the store: it keeps the string a batch ends with and hands it back on the next sync.
 
+use serde::{Deserialize, Serialize};
+
 /// A folder's job in the account, as IMAP's SPECIAL-USE attributes and EWS's distinguished folders name it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Role {
     Inbox,
     Sent,

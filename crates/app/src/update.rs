@@ -2,14 +2,15 @@
 //! desktop app does). Only the release's manifest is read, through its download address (no API quota): at start and
 //! every minute. Installing downloads this platform's binary, checks its sha256 against the manifest and swaps the
 //! file, keeping the previous one as `<exe>.old`. A restart runs the new binary and waits for it to say it is up;
-//! when it does not, the previous one goes back in place and this process carries on.
+//! when it does not, the previous one goes back in place and this process carries on. The service does it all
+//! ([`crate::service`]); a window behind it only restarts itself.
 
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// The release this build is (`0.1.0.412`, see `build.rs`).
 pub const CURRENT: &str = env!("PMAIL_RELEASE");
@@ -25,19 +26,19 @@ const MANIFEST: &str = "pmail-latest.json";
 pub const EVERY: Duration = Duration::from_mins(1);
 
 /// The variable a restarted PMail finds the file to write its process id in, as its sign of life.
-const ALIVE_ENV: &str = "PMAIL_ALIVE";
+pub const ALIVE_ENV: &str = "PMAIL_ALIVE";
 
 /// How long a restarted PMail has to say it is up: a cold GPUI window on a slow disk takes seconds.
 const ALIVE_WAIT: Duration = Duration::from_secs(30);
 
 /// Where an update stands, as the window shows it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Stage {
     /// A newer version, left to the person: the settings ask so, or PMail cannot replace its own binary.
     Available { version: String, installable: bool },
     /// Being downloaded and put in place.
     Installing(String),
-    /// In place on disk; the running PMail is still the previous one until it restarts.
+    /// In place on disk and running as the service; this window is still the previous one until it restarts.
     Ready(String),
     /// The last attempt failed, and why.
     Failed(String),
@@ -50,7 +51,7 @@ pub enum Ask {
     Restart,
 }
 
-/// The app's word to the window about updates: the stage to show, if any, and where its buttons' asks go.
+/// What the window's process says to the window about updates: the stage to show, if any, and where its buttons' asks go.
 pub struct Banner {
     pub stage: Option<Stage>,
     asks: async_channel::Sender<Ask>,
@@ -193,19 +194,17 @@ pub fn writable(exe: &Path) -> bool {
 }
 
 /// Checks `bytes` against `sha256` and puts them in place of `exe`, keeping the binary they replace; answers where.
-/// With `kept`, the running binary an earlier update already put aside, that one stays kept: `exe` is then a version
-/// that never ran, and is simply replaced.
 ///
 /// # Errors
 /// [`Error::Checksum`] when the bytes are not the release's, [`Error::Swap`] when a file cannot be written or moved;
 /// `exe` is then as it was.
-pub fn swap(exe: &Path, bytes: &[u8], sha256: &str, kept: Option<&Path>) -> Result<PathBuf, Error> {
+pub fn swap(exe: &Path, bytes: &[u8], sha256: &str) -> Result<PathBuf, Error> {
     use std::io::Write as _;
     if sha256_hex(bytes) != sha256 {
         return Err(Error::Checksum);
     }
     let new = sibling(exe, ".new");
-    let old = kept.map_or_else(|| old_path(exe), Path::to_path_buf);
+    let old = old_path(exe);
     let place = || -> std::io::Result<()> {
         let mut file = std::fs::File::create(&new)?;
         file.write_all(bytes)?;
@@ -215,9 +214,6 @@ pub fn swap(exe: &Path, bytes: &[u8], sha256: &str, kept: Option<&Path>) -> Resu
         {
             use std::os::unix::fs::PermissionsExt as _;
             std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755))?;
-        }
-        if kept.is_some() {
-            return std::fs::rename(&new, exe);
         }
         #[cfg(unix)]
         {
@@ -306,16 +302,17 @@ pub fn try_out(exe: &Path) -> Result<(), Error> {
     Err(Error::Start(String::from_utf8_lossy(&out.stderr).trim().to_owned()))
 }
 
-/// Starts `exe` with `args` and waits for its sign of life; a PMail that ends, or says nothing in [`ALIVE_WAIT`], is
-/// stopped and reported.
+/// Starts `exe` as `prepare` sets it up and waits for its sign of life; a PMail that ends, or says nothing in
+/// [`ALIVE_WAIT`], is stopped and reported.
 ///
 /// # Errors
 /// [`Error::Start`] when it did not start or did not say it is up.
-pub fn start_and_wait(exe: &Path, args: &[OsString]) -> Result<(), Error> {
+pub fn start_and_wait(exe: &Path, prepare: impl FnOnce(&mut std::process::Command)) -> Result<(), Error> {
     let signal = sibling(exe, ".alive");
     let _ = std::fs::remove_file(&signal);
-    let mut child = std::process::Command::new(exe)
-        .args(args)
+    let mut start = std::process::Command::new(exe);
+    prepare(&mut start);
+    let mut child = start
         .env(ALIVE_ENV, &signal)
         .spawn()
         .map_err(|e| Error::Start(e.to_string()))?;
@@ -431,7 +428,7 @@ mod tests {
         let exe = dir.path().join("pmail");
         std::fs::write(&exe, b"old").unwrap();
 
-        swap(&exe, b"new", &sha256_hex(b"new"), None).unwrap();
+        swap(&exe, b"new", &sha256_hex(b"new")).unwrap();
 
         assert_eq!(std::fs::read(&exe).unwrap(), b"new");
     }
@@ -442,21 +439,9 @@ mod tests {
         let exe = dir.path().join("pmail");
         std::fs::write(&exe, b"old").unwrap();
 
-        let old = swap(&exe, b"new", &sha256_hex(b"new"), None).unwrap();
+        let old = swap(&exe, b"new", &sha256_hex(b"new")).unwrap();
 
         assert_eq!(std::fs::read(old).unwrap(), b"old");
-    }
-
-    #[test]
-    fn a_second_swap_keeps_the_binary_the_first_one_replaced() {
-        let dir = tempfile::tempdir().unwrap();
-        let exe = dir.path().join("pmail");
-        std::fs::write(&exe, b"old").unwrap();
-        let old = swap(&exe, b"new", &sha256_hex(b"new"), None).unwrap();
-
-        let kept = swap(&exe, b"newer", &sha256_hex(b"newer"), Some(&old)).unwrap();
-
-        assert_eq!(std::fs::read(kept).unwrap(), b"old");
     }
 
     #[test]
@@ -465,7 +450,7 @@ mod tests {
         let exe = dir.path().join("pmail");
         std::fs::write(&exe, b"old").unwrap();
 
-        let swapped = swap(&exe, b"tampered", &sha256_hex(b"new"), None);
+        let swapped = swap(&exe, b"tampered", &sha256_hex(b"new"));
 
         assert!(matches!(swapped, Err(Error::Checksum)) && std::fs::read(&exe).unwrap() == b"old");
     }
@@ -475,7 +460,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let exe = dir.path().join("pmail");
         std::fs::write(&exe, b"old").unwrap();
-        let old = swap(&exe, b"new", &sha256_hex(b"new"), None).unwrap();
+        let old = swap(&exe, b"new", &sha256_hex(b"new")).unwrap();
 
         rollback(&exe, &old).unwrap();
 
@@ -490,7 +475,7 @@ mod tests {
         let exe = dir.path().join("pmail");
         std::fs::write(&exe, b"old").unwrap();
 
-        swap(&exe, b"new", &sha256_hex(b"new"), None).unwrap();
+        swap(&exe, b"new", &sha256_hex(b"new")).unwrap();
 
         assert_eq!(std::fs::metadata(&exe).unwrap().permissions().mode() & 0o111, 0o111);
     }

@@ -218,8 +218,8 @@ impl Handle {
     }
 
     pub(super) fn notify(&self, notice: &Notice) {
-        // Off the window's thread too: the notification server answers over the bus, and a stuck one must not
-        // freeze the window.
+        // On a thread of its own too: the notification server answers over the bus, and a stuck one must not hold
+        // the next look at the mail.
         let notifier = self.notifier.clone();
         let notice = notice.clone();
         let _ = std::thread::Builder::new().name("pmail-notify".into()).spawn(move || {

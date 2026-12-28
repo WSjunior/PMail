@@ -14,6 +14,7 @@ use ldap3::{LdapConn, LdapConnSettings, LdapError, LdapResult, Mod, Scope, Searc
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{DigitallySignedStruct, SignatureScheme};
+use serde::{Deserialize, Serialize};
 
 use crate::model::{DirectoryGroup, Reset, Unit, User, UserChange};
 use crate::{Config, Error, Login, Result};
@@ -50,7 +51,7 @@ const USER_FIELDS: &[&str] = &[
 ];
 
 /// What the controller's certificate is.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Certificate {
     /// Its SHA-256, in pairs of hex digits split by colons.
     pub sha256: String,
