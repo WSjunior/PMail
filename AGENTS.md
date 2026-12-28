@@ -89,6 +89,10 @@ cargo +1.100.1 clippy --workspace --all-targets -- -D warnings
 cargo nextest run -p <changed crate>
 ```
 
+Build and run the development profile locally, also to prove a change: `cargo run -p pmail-app`. Optimized binaries come
+from the `Release` workflow; a local `--release` needs a strong reason, such as measuring performance, and the owner
+told before it is built.
+
 UI tests use gpui-kit's harness (`gpui-kit` with `test-support` in `[dev-dependencies]`, `#[gpui_kit::test]`): give
 the element an id, `.test_support()` and an `aria_label`, then `window.click(id, cx)` and
 `window.find(id).label()`. They run headless (`DISPLAY= WAYLAND_DISPLAY=`). The battery in `app/tests/` (`mail.rs`,
