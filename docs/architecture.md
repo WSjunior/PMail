@@ -299,6 +299,10 @@ the window always agree. Answers are built to cost few tokens: one tab-separated
 sender, subject), a message's text as plain paragraphs cut at 4000 characters, and errors as one `erro:` line on
 stderr with exit code 1.
 
+`pmail --headless` serves the same commands on a machine with no screen: it holds the profile and syncs it, with no
+window, tray, notifications nor updates. The accounts come in a copied profile (`pmail.db` and `key.bin`). A draft has
+no window to open in there, so `pmail rascunho` fails and `pmail enviar` needs the sending setting on.
+
 The settings' `agents` decide what a command may change: with sending off, `pmail enviar` opens the message in the
 window's compose sheet instead, as `pmail rascunho` always does; with moving off, `mover`, `arquivar` and `apagar`
 fail. `apagar` only moves to the trash. `pmail admin` (`app/src/cli/admin.rs`) reads and changes the organization

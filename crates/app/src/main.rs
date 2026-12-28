@@ -2,6 +2,7 @@
 //!
 //! The process outlives its window: closing it leaves PMail in the tray, syncing, when the settings keep it there and
 //! a tray shows the icon. `--background` starts that way, without the window (how the login entry starts it);
+//! `--headless` never opens one, nor the tray: a server syncs and answers the commands that way;
 //! `--sample` opens the sample mailbox over an empty profile, to try the app without touching the accounts.
 //!
 //! A first argument that names a command (`pmail buscar fatura`, see [`cli`]) runs it in the profile's PMail, started
@@ -39,6 +40,9 @@ const WATCH: Duration = Duration::from_secs(2);
 
 /// After a look for updates that failed (no network yet at login), the next one comes sooner than [`update::EVERY`].
 const CHECK_AGAIN: Duration = Duration::from_mins(10);
+
+/// Runs PMail with no window, tray nor notifications: see [`headless`].
+const HEADLESS: &str = "--headless";
 
 /// How long a command waits for the PMail it started to take calls.
 const START_WAIT: Duration = Duration::from_secs(30);
@@ -119,6 +123,9 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|first| cli::is_command(first)) {
         return command(&args);
+    }
+    if args.iter().any(|arg| arg == HEADLESS) {
+        return headless();
     }
     let sample = args.iter().any(|arg| arg == "--sample");
     let background = !sample && args.iter().any(|arg| arg == autostart::BACKGROUND);
@@ -452,27 +459,82 @@ fn serve(shell: &Shared, primary: instance::Primary) {
             let _ = asked.send_blocking(Event::Open(None));
         },
         move |args| {
-            let reply = cli::run(&args, &*source, &*organizations, profile.prefs().agents.allowed());
-            if let Some((done, count)) = reply.done {
-                let line: String = args.join(" ").chars().take(LOGGED_CHARS).collect();
-                let count = u32::try_from(count).unwrap_or(u32::MAX);
-                if let Err(error) =
-                    profile
-                        .store()
-                        .log_activity(chrono::Local::now().timestamp(), done.key(), count, &line)
-                {
-                    eprintln!("pmail: the agents' history did not keep a command ({error})");
-                }
-            }
-            if let Some(draft) = reply.compose {
+            let (answer, draft) = answer(&args, &profile, &*source, &*organizations);
+            if let Some(draft) = draft {
                 let _ = composes.send_blocking(Event::Compose(draft));
             }
-            instance::Answer {
-                ok: reply.ok,
-                text: reply.text,
-            }
+            answer
         },
     ));
+}
+
+/// Runs a command on the profile and keeps it in the agents' history: its answer, and the draft it asks to open.
+fn answer(
+    args: &[String],
+    profile: &Profile,
+    source: &dyn Mailbox,
+    organizations: &dyn Organizations,
+) -> (instance::Answer, Option<Draft>) {
+    let reply = cli::run(args, source, organizations, profile.prefs().agents.allowed());
+    if let Some((done, count)) = reply.done {
+        let line: String = args.join(" ").chars().take(LOGGED_CHARS).collect();
+        let count = u32::try_from(count).unwrap_or(u32::MAX);
+        if let Err(error) = profile
+            .store()
+            .log_activity(chrono::Local::now().timestamp(), done.key(), count, &line)
+        {
+            eprintln!("pmail: the agents' history did not keep a command ({error})");
+        }
+    }
+    let answer = instance::Answer {
+        ok: reply.ok,
+        text: reply.text,
+    };
+    (answer, reply.compose)
+}
+
+/// Syncs the profile and answers the commands with no window, tray nor notifications, until the process is ended: a
+/// server with no screen runs this. Every sync is a transaction of the store, so ending it needs no goodbye.
+fn headless() -> ExitCode {
+    let Some(folder) = pmail_store::profile() else {
+        eprintln!("pmail: não há pasta de perfil (HOME ou APPDATA)");
+        return ExitCode::FAILURE;
+    };
+    let primary = match instance::claim(&folder, false) {
+        Ok(Claim::First(primary)) => primary,
+        Ok(Claim::Handed) => {
+            eprintln!("pmail: já há um PMail aberto neste perfil");
+            return ExitCode::FAILURE;
+        }
+        Err(error) => {
+            eprintln!("pmail: o perfil não ficou reservado para este processo ({error})");
+            return ExitCode::FAILURE;
+        }
+    };
+    let profile = match Profile::open() {
+        Ok(profile) => Arc::new(profile),
+        Err(error) => {
+            eprintln!("pmail: o perfil não abriu ({error})");
+            return ExitCode::FAILURE;
+        }
+    };
+    let (source, organizations) = sources(&profile, false);
+    let _serving = primary.serve(
+        || eprintln!("pmail: sem janela para mostrar (--headless)"),
+        move |args| match answer(&args, &profile, &*source, &*organizations) {
+            // There is no compose sheet to open it in, and an answer saying it opened would lose the message.
+            (_, Some(_)) => instance::Answer {
+                ok: false,
+                text: "erro: este PMail roda sem janela e não abre rascunho; use pmail enviar, com o envio por \
+                       agentes ligado nos Ajustes"
+                    .into(),
+            },
+            (answer, None) => answer,
+        },
+    );
+    loop {
+        std::thread::park();
+    }
 }
 
 /// Moves the update to `now`, and the window's banner with it.
