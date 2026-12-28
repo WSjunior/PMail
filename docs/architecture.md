@@ -299,6 +299,10 @@ the window always agree. Answers are built to cost few tokens: one tab-separated
 sender, subject), a message's text as plain paragraphs cut at 4000 characters, and errors as one `erro:` line on
 stderr with exit code 1.
 
+`pmail --headless` serves the same commands on a machine with no screen: it holds the profile and syncs it, with no
+window, tray nor notifications. The accounts come in a copied profile (`pmail.db` and `key.bin`). A draft has
+no window to open in there, so `pmail rascunho` fails and `pmail enviar` needs the sending setting on.
+
 The settings' `agents` decide what a command may change: with sending off, `pmail enviar` opens the message in the
 window's compose sheet instead, as `pmail rascunho` always does; with moving off, `mover`, `arquivar` and `apagar`
 fail. `apagar` only moves to the trash. `pmail admin` (`app/src/cli/admin.rs`) reads and changes the organization
@@ -324,7 +328,7 @@ CI publishes every push to main as the GitHub release `latest`: one binary per p
 build's version is the crate's plus the commit count (`0.1.0.412`, `app/build.rs`); the release workflow works it out
 once and builds with it as `PMAIL_RELEASE`, so the binaries and the manifest say the same.
 
-`app/src/update.rs` reads the manifest at start and every six hours. With "Instalar atualizações automaticamente" (the
+`app/src/update.rs` reads the manifest at start and every minute, so a version is in place as soon as CI publishes it. With "Instalar atualizações automaticamente" (the
 default) the binary is downloaded, checked against the sha256 and put in place of the running one, which is kept as
 `<exe>.old`; with the window closed PMail restarts into it at once, otherwise when the window closes, and a quit
 leaves the new one for the next start. Set to ask, or when the binary is not the user's to replace (a system
@@ -333,3 +337,7 @@ package), the window only offers it.
 A restart hands the profile over: the old process stops syncing, releases the profile lock and the tray, starts the
 new binary with `PMAIL_ALIVE` and waits up to 30 seconds for it to write its process id there, then ends. A new binary
 that does not come up is stopped and the old one put back, and the old process carries on.
+
+`pmail --headless` installs on its own under the same setting: the new binary has to run (`pmail ajuda`) or the old one
+goes back, and then, once no command is running, the process becomes the new one (`exec`), so a service manager keeps
+following it. The Linux binary is built on Ubuntu 24.04 for its glibc: an image change would leave older systems out.
