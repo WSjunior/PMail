@@ -1,6 +1,6 @@
-# Publishes every push to main as the release `latest`, which PMail's updater reads (crates/app/src/update.rs): one
-# binary per platform and, last, the manifest `pmail-latest.json` with the version and each file's sha256. Nothing is
-# published unless the checks pass.
+# Publishes every push to main as the release `latest`, which PMail's updater reads (crates/app/src/update.rs): each
+# system's binary as soon as it is built, and its entry in the manifest `pmail-latest.json`, with the version and each
+# file's sha256. Nothing is published unless the checks pass.
 name: Release
 
 on:
@@ -8,7 +8,7 @@ on:
     branches: [main]
   workflow_dispatch:
 
-# Runs queue rather than cancel: a cancelled run could stop between the binaries and the manifest.
+# Runs queue rather than cancel: a cancelled run could stop between a binary and the manifest.
 concurrency:
   group: release
   cancel-in-progress: false
@@ -37,25 +37,19 @@ jobs:
           crate=$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "pmail-app") | .version')
           echo "version=$crate.$(git rev-list --count HEAD)" >> "$GITHUB_OUTPUT"
 
-  build:
+  # One build and one publication per system: each goes up as soon as it is ready, without waiting for the other.
+  linux:
     needs: version
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # Fixed, not `ubuntu-latest`: the binary asks for the glibc it was linked with, and the newest image's left
-          # out Debian 13 and Ubuntu 24.04.
-          - os: ubuntu-24.04
-            asset: pmail-linux-x86_64
-            exe: ""
-          - os: windows-latest
-            asset: pmail-windows-x86_64.exe
-            exe: ".exe"
-    runs-on: ${{ matrix.os }}
-    defaults:
+    # Fixed, not `ubuntu-latest`: the binary asks for the glibc it was linked with, and the newest image's left out
+    # Debian 13 and Ubuntu 24.04.
+    runs-on: ubuntu-24.04
+    env:
+      ASSET: pmail-linux-x86_64
+      BUILT: pmail
+    defaults: &bash
       run:
         shell: bash
-    steps:
+    steps: &build
       - uses: actions/checkout@v7
       - if: runner.os == 'Linux'
         run: |
@@ -64,8 +58,8 @@ jobs:
             libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan-dev libzstd-dev mold
       - uses: Swatinem/rust-cache@v2.9.3
         with:
-          # The image is in the key: build scripts cached on a newer one do not run on an older glibc.
-          key: dist-${{ matrix.os }}
+          # One key for each system's image: build scripts cached on a newer one do not run on an older glibc.
+          shared-key: release-${{ env.ASSET }}
       - run: |
           if [ "$RUNNER_OS" = Linux ]; then
             mold -run cargo build --locked --release -p pmail-app
@@ -78,39 +72,46 @@ jobs:
           PMAIL_GOOGLE_CLIENT_SECRET: ${{ secrets.PMAIL_GOOGLE_CLIENT_SECRET }}
       - run: |
           mkdir out
-          cp "target/release/pmail${{ matrix.exe }}" "out/${{ matrix.asset }}"
+          cp "target/release/$BUILT" "out/$ASSET"
       - uses: actions/upload-artifact@v7.0.2
         with:
-          name: ${{ matrix.asset }}
+          name: ${{ env.ASSET }}
           path: out/*
           retention-days: 1
 
-  publish:
-    needs: [checks, version, build]
+  windows:
+    needs: version
+    runs-on: windows-latest
+    env:
+      ASSET: pmail-windows-x86_64.exe
+      BUILT: pmail.exe
+    defaults: *bash
+    steps: *build
+
+  publish-linux:
+    needs: [checks, version, linux]
     runs-on: ubuntu-latest
-    permissions:
+    permissions: &write
       contents: write
-    steps:
+    # The two publications write the same manifest: one at a time.
+    concurrency: &manifest
+      group: release-manifest
+      cancel-in-progress: false
+    env:
+      ASSET: pmail-linux-x86_64
+    steps: &publish
       - uses: actions/download-artifact@v8.0.2
         with:
+          name: ${{ env.ASSET }}
           path: out
-          merge-multiple: true
-      - name: Manifest
-        env:
-          version: ${{ needs.version.outputs.version }}
-        run: |
-          cd out
-          for f in pmail-*; do sha256sum "$f" > "$f.sha256"; done
-          jq -n --arg version "$version" --arg commit "$GITHUB_SHA" \
-            '{version: $version, commit: $commit, files: [inputs | capture("^(?<sha>[0-9a-f]{64})  (?<name>.+)$") | {(.name): .sha}] | add}' \
-            -R pmail-*.sha256 > pmail-latest.json
-          cat pmail-latest.json
-      # The manifest goes up last: until it changes, PMail still sees the previous sha and refuses a binary that does
-      # not match, rather than installing half of a release.
+      # The binary goes up first and its entry in the manifest last: until then PMail sees the previous sha and refuses
+      # a binary that does not match. The manifest of a new version starts with the first system ready, and a PMail on
+      # the other finds no file of its own in it: nothing to install yet. The second one adds its entry.
       - env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          version: ${{ needs.version.outputs.version }}
         run: |
-          version=$(jq -r .version out/pmail-latest.json)
           title="PMail $version"
           notes=$(cat <<'NOTES'
           ## PMail para desktop
@@ -126,11 +127,32 @@ jobs:
           NOTES
           )
           notes+=$'\n\n'"Versão $version ($GITHUB_SHA)."
-          gh release view latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
-            || gh release create latest --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest --title "$title" --notes "$notes"
+          gh release view latest >/dev/null 2>&1 \
+            || gh release create latest --target "$GITHUB_SHA" --latest --title "$title" --notes "$notes"
           cd out
-          gh release upload latest pmail-linux-x86_64 pmail-windows-x86_64.exe pmail-*.sha256 --repo "$GITHUB_REPOSITORY" --clobber
-          gh release edit latest --repo "$GITHUB_REPOSITORY" --title "$title" --notes "$notes"
-          gh release upload latest pmail-latest.json --repo "$GITHUB_REPOSITORY" --clobber
+          sha256sum "$ASSET" > "$ASSET.sha256"
+          # Not there on the very first release. Any other failure stops here, rather than drop the other system's entry.
+          if gh release view latest --json assets -q '.assets[].name' | grep -qx pmail-latest.json; then
+            gh release download latest -p pmail-latest.json -O published.json
+          else
+            echo '{}' > published.json
+          fi
+          jq --arg version "$version" --arg commit "$GITHUB_SHA" --arg name "$ASSET" \
+            --arg sha "$(cut -d' ' -f1 "$ASSET.sha256")" \
+            '{version: $version, commit: $commit, files: ((if .version == $version then .files else {} end) + {($name): $sha})}' \
+            published.json > pmail-latest.json
+          cat pmail-latest.json
+          gh release upload latest "$ASSET" "$ASSET.sha256" --clobber
+          gh release edit latest --title "$title" --notes "$notes"
+          gh release upload latest pmail-latest.json --clobber
           # The tag stays `latest` (the updater reads it) and points at the commit published.
           gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/latest" -f sha="$GITHUB_SHA" -F force=true >/dev/null
+
+  publish-windows:
+    needs: [checks, version, windows]
+    runs-on: ubuntu-latest
+    permissions: *write
+    concurrency: *manifest
+    env:
+      ASSET: pmail-windows-x86_64.exe
+    steps: *publish
