@@ -8,10 +8,13 @@ use std::time::Duration;
 
 use chrono::NaiveDateTime;
 use pmail_core::sync::{Batch, RemoteFolder};
-use pmail_core::{Contact, ContactBatch};
+use pmail_core::{Contact, ContactBatch, Filter, NewFilter};
 use pmail_store::{FolderRow, MessageRow, Opened, Restart};
 
 use crate::source::{Act, Draft, Event, Failure, NewEvent};
+
+/// An IMAP server has filters only through extensions PMail does not speak.
+pub(crate) const NO_FILTERS: &str = "PMail só gerencia filtros de contas Exchange e Google.";
 
 /// What one sync call ended with.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,6 +91,19 @@ pub trait Remote: Send + Sync + 'static {
     fn folder_new(&self, parent: Option<&FolderRow>, name: &str) -> Result<String, Failure>;
     fn folder_rename(&self, folder: &FolderRow, name: &str) -> Result<(), Failure>;
     fn folder_delete(&self, folder: &FolderRow) -> Result<(), Failure>;
+    /// The filters the server runs on new mail, each folder by its remote id.
+    fn filters(&self) -> Result<Vec<Filter>, Failure> {
+        Err(NO_FILTERS.into())
+    }
+    /// Creates a filter that files in the folder with that remote id; its id.
+    fn filter_new(&self, new: &NewFilter) -> Result<String, Failure> {
+        let _ = new;
+        Err(NO_FILTERS.into())
+    }
+    fn filter_delete(&self, id: &str, drop_outlook: bool) -> Result<(), Failure> {
+        let _ = (id, drop_outlook);
+        Err(NO_FILTERS.into())
+    }
     /// Waits for the server to say the inbox changed (IMAP IDLE): true when it did, false when `timeout` passed. A
     /// server with no push answers false at once, and the engine falls back on the check interval.
     fn wait(&self, timeout: Duration) -> Result<bool, Failure> {

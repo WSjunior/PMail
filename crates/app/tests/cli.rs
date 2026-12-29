@@ -1,9 +1,11 @@
 //! The `pmail` commands an agent runs, over the sample mailbox: what each one answers and what it changes.
 
+mod common;
+
 use chrono::NaiveDate;
-use pmail_app::cli::{self, Allowed};
+use pmail_app::cli::{self, Allowed, Launch, SignIn};
 use pmail_app::organization::{SAMPLE_PASSWORD, SampleOrganization, SampleOrganizations};
-use pmail_app::source::{Identity, Mailbox, Place, Respond, Sample};
+use pmail_app::source::{AccountServer, Accounts as _, Identity, Mailbox, NewAccount, Place, Respond, Sample};
 
 fn sample() -> Sample {
     Sample::new(NaiveDate::from_ymd_opt(2026, 12, 14).unwrap())
@@ -250,14 +252,6 @@ fn a_search_counts_once_in_the_agents_history_however_much_it_finds() {
 }
 
 #[test]
-fn a_launch_runs_a_command_only_when_its_first_word_is_one() {
-    assert_eq!(
-        ["buscar", "--background", "ajuda", "fatura"].map(cli::is_command),
-        [true, false, true, false]
-    );
-}
-
-#[test]
 fn the_help_names_every_command() {
     let reply = run(&sample(), "ajuda", ALL);
 
@@ -341,4 +335,170 @@ fn a_reset_answers_the_password_it_made() {
         "{}",
         reply.text
     );
+}
+
+fn asked(words: &[&str]) -> Launch {
+    let args: Vec<String> = words.iter().map(|&w| w.to_owned()).collect();
+    cli::launch(&args)
+}
+
+#[test]
+fn only_a_launch_with_no_words_opens_the_window() {
+    for (words, launch) in [
+        (&[][..], Launch::Window),
+        (&["--sample"], Launch::Sample),
+        (&["--background"], Launch::Background),
+        (&["--headless"], Launch::Headless),
+        (&["pastas"], Launch::Command),
+        (&["buscar", "--background"], Launch::Command),
+        (&["entrar", "Pessoal"], Launch::Command),
+        (&["--help"], Launch::Help),
+        (&["ajuda"], Launch::Help),
+        (&["--version"], Launch::Version),
+        (&["--versao"], Launch::Unknown("--versao".into())),
+        (&["filtrar", "--background"], Launch::Unknown("filtrar".into())),
+    ] {
+        assert_eq!(asked(words), launch, "{words:?}");
+    }
+}
+
+/// The sample with a folder "Avisos"; the folder's id.
+fn with_folder() -> (Sample, String) {
+    let mailbox = sample();
+    let id = mailbox.folder_new(None, "Avisos").unwrap();
+    (mailbox, id)
+}
+
+#[test]
+fn a_filter_keeps_every_condition_it_was_given() {
+    let (mailbox, folder) = with_folder();
+
+    let reply = run(
+        &mailbox,
+        "filtro criar --pasta avisos --de a@x.com --de b.com --assunto build --exceto-assunto urgente --nome Builds \
+         --manter-na-entrada",
+        ALL,
+    );
+
+    assert!(reply.ok, "{}", reply.text);
+    let filter = mailbox.filters("Trabalho").unwrap().remove(0);
+    assert_eq!(
+        (filter.name.as_str(), filter.folder, filter.keep),
+        ("Builds", folder, true)
+    );
+    assert_eq!(filter.when.from, ["a@x.com", "b.com"]);
+    assert_eq!(filter.when.subject, ["build"]);
+    assert_eq!(filter.unless.subject, ["urgente"]);
+}
+
+#[test]
+fn a_filter_is_not_created_when_it_would_do_more_than_was_asked() {
+    let (mailbox, _) = with_folder();
+
+    for (line, allowed) in [
+        ("filtro criar --pasta Avisos", ALL),
+        ("filtro criar --pasta Avisos --exceto-de a@x.com", ALL),
+        ("filtro criar --pasta Avisos --de a@x.com --asunto build", ALL),
+        ("filtro criar --pasta Avisos --de --assunto build", ALL),
+        ("filtro criar --pasta Avisos --de a@x.com --assunto", ALL),
+        ("filtro criar --pasta Outra --de a@x.com", ALL),
+        ("filtro criar --pasta Avisos --de a@x.com", CAUTIOUS),
+    ] {
+        assert!(!run(&mailbox, line, allowed).ok, "{line}");
+    }
+    assert_eq!(mailbox.filters("Trabalho").unwrap(), []);
+}
+
+#[test]
+fn filters_are_listed_with_their_account_and_folder_and_removed_by_id() {
+    let (mailbox, folder) = with_folder();
+    run(
+        &mailbox,
+        "filtro criar --pasta Avisos --de a@x.com --exceto-assunto urgente",
+        ALL,
+    );
+    let id = mailbox.filters("Trabalho").unwrap().remove(0).id;
+
+    let listed = run(&mailbox, "filtros trabalho", ALL).text;
+    let line = listed.lines().find(|l| l.starts_with(&id)).unwrap_or_default();
+    for part in [
+        "\tTrabalho\t",
+        "de: a@x.com",
+        "exceto assunto: urgente",
+        &format!("Avisos ({folder})"),
+    ] {
+        assert!(line.contains(part), "{part}: {listed}");
+    }
+    assert!(!run(&mailbox, "filtros pessoal", ALL).text.contains(&id));
+
+    assert!(run(&mailbox, &format!("filtro apagar {id}"), ALL).ok);
+    assert_eq!(mailbox.filters("Trabalho").unwrap(), []);
+}
+
+#[test]
+fn a_folder_is_made_under_another_and_renamed() {
+    let (mailbox, folder) = with_folder();
+
+    assert!(run(&mailbox, "pasta criar Builds --em Avisos", ALL).ok);
+    assert!(run(&mailbox, &format!("pasta renomear {folder} --nome Alertas"), ALL).ok);
+    assert!(!run(&mailbox, "pasta criar Outra --em Trabalho", CAUTIOUS).ok);
+
+    let own: Vec<(String, u32)> = mailbox
+        .folders()
+        .unwrap()
+        .into_iter()
+        .filter(|f| !f.account)
+        .map(|f| (f.name, f.depth))
+        .collect();
+    assert_eq!(own, [("Alertas".to_owned(), 1), ("Builds".to_owned(), 2)]);
+}
+
+#[test]
+fn the_folders_say_how_many_messages_each_holds() {
+    let (mailbox, folder) = with_folder();
+    run(&mailbox, "mover 1 2 --para Avisos", ALL);
+
+    let reply = run(&mailbox, "pastas", ALL);
+
+    let line = reply.text.lines().find(|l| l.starts_with(&folder)).unwrap_or_default();
+    assert!(line.ends_with("\t2"), "{}", reply.text);
+}
+
+#[test]
+fn a_sign_in_answers_googles_page_for_a_google_account_only() {
+    let accounts = common::FakeAccounts::default();
+    for (name, email, server) in [
+        ("Pessoal", "ana@gmail.com", AccountServer::Google),
+        (
+            "Trabalho",
+            "ana@exemplo.com.br",
+            AccountServer::Exchange {
+                url: "https://mail.exemplo.com.br/EWS/Exchange.asmx".into(),
+                username: "ana".into(),
+            },
+        ),
+    ] {
+        accounts.keep(&NewAccount {
+            name: name.into(),
+            full_name: "Ana Lima".into(),
+            email: email.into(),
+            server,
+        });
+    }
+    let sign_in = SignIn::default();
+    let enter = |words: &[&str]| {
+        let args: Vec<String> = words.iter().map(|&w| w.to_owned()).collect();
+        sign_in.run(&args, &accounts)
+    };
+
+    assert!(!enter(&[]).ok);
+    assert!(!enter(&["trabalho"]).ok);
+    let begun = enter(&["pessoal"]);
+    assert!(
+        begun.ok && begun.text.contains(&common::google_url("ana@gmail.com")),
+        "{}",
+        begun.text
+    );
+    assert!(!enter(&["outra"]).ok);
+    assert_eq!(accounts.list().len(), 2);
 }

@@ -30,7 +30,7 @@ Where and how everything is kept, the sync engine and the sign-in flows: [docs/a
   colours, fonts, avatars and capsules, and the pieces the screens share (the side panels' glass, rows and headings,
   the forms' rows and fields), `icons.rs` serves `assets/icons`. `main.rs` only picks what to run: the
   service, the window (over the sample with `--sample`) or a command (`cli.rs`, see "Agents" in the architecture). `plugins/pmail` is the agents' plugin and skill for those commands.
-- `core/` (`pmail-core`): the mail model, with no I/O: messages, folders and sync batches (`sync.rs`), contacts and
+- `core/` (`pmail-core`): the mail model, with no I/O: messages, folders and sync batches (`sync.rs`), the servers' filters (`filter.rs`), contacts and
   vCard (`contact.rs`, `vcard.rs`), the cleaned page a message's HTML is shown in (`html.rs`) and the list's dates,
   sizes and addresses (`mail.rs`). The app depends on it, never the other way.
 - `store/` (`pmail-store`): the profile's SQLite database (`pmail.db`) and the logins' key (`key.bin`): accounts,

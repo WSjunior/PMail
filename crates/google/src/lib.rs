@@ -7,6 +7,7 @@
 mod account;
 pub mod auth;
 pub mod calendar;
+pub mod filters;
 mod http;
 pub mod oauth;
 
@@ -33,6 +34,8 @@ pub enum Error {
     Http(String),
     #[error("Google Agenda: {0}")]
     Calendar(String),
+    #[error("Gmail: {0}")]
+    Gmail(String),
     #[error("conta Google: {0}")]
     Config(String),
     #[error("o evento não está mais na Google Agenda")]

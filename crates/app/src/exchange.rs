@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use chrono::{DateTime, Local, NaiveDateTime, Utc};
 use pmail_core::sync::RemoteFolder;
-use pmail_core::{ContactBatch, ContactChange};
+use pmail_core::{ContactBatch, ContactChange, Filter, NewFilter};
 use pmail_ews::client::{self, Action, Client};
 use pmail_ews::{config, soap};
 use pmail_store::{FolderRow, MessageRow, Opened, Restart, StoredAttachment};
@@ -147,6 +147,18 @@ impl Remote for Exchange {
 
     fn folder_delete(&self, folder: &FolderRow) -> Result<(), Failure> {
         self.client.folder_delete(&folder.remote_id).map_err(say)
+    }
+
+    fn filters(&self) -> Result<Vec<Filter>, Failure> {
+        self.client.rules().map_err(say)
+    }
+
+    fn filter_new(&self, new: &NewFilter) -> Result<String, Failure> {
+        self.client.rule_new(new).map_err(say)
+    }
+
+    fn filter_delete(&self, id: &str, drop_outlook: bool) -> Result<(), Failure> {
+        self.client.rule_delete(id, drop_outlook).map_err(say)
     }
 
     fn book(&self) -> Option<RemoteBook> {

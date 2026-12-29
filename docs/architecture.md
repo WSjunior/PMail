@@ -184,7 +184,7 @@ pinned certificate. No key, or an empty one, is administration turned off.
 ### `activity`
 
 One row per command an agent ran that found, read or changed mail: when (`at`), what (`kind`: `busca`, `leitura`,
-`movida`, `marcada`, `rascunho`, `envio`), how many messages (`count`) and the command line, cut to 200 characters.
+`movida`, `marcada`, `organização`, `rascunho`, `envio`), how many messages (`count`) and the command line, cut to 200 characters.
 Ajustes › Agentes shows today's totals and the history from it.
 
 ## Getting mail: the sync engine
@@ -218,6 +218,15 @@ Per protocol:
 A failed cycle leaves its reason in the account's status, shown by the account in the sidebar; the next cycle tries
 again.
 
+### Filters
+
+A filter runs on the account's server, so it works with PMail closed: Exchange's inbox rules (`ews/src/rules.rs`,
+`GetInboxRules` and `UpdateInboxRules`) and Gmail's filters over its REST API (`google/src/filters.rs`, as IMAP has no
+command for them). PMail keeps none in the profile: every listing asks the server. `core/src/filter.rs` is what the two
+share; what a server's filter has beyond it is listed in the server's words. An Exchange rule stops the ones after it,
+or a message two rules file would be in two folders. Exchange refuses a change while Outlook keeps rules of its own in
+the mailbox, unless told to drop them, which PMail does only when asked.
+
 ## Accounts and sign-in
 
 `app/src/accounts.rs` (`Profile`) owns the store and the engine and implements what the settings screen calls.
@@ -246,7 +255,10 @@ sign-in instead of a password.
 the code exchanged for tokens. The refresh token is kept as the `oauth://accounts.google.com` login; access tokens
 are refreshed in memory. One token covers Gmail (IMAP `imap.gmail.com:993` and SMTP `smtp.gmail.com:465` with
 XOAUTH2, through `pmail-imap`), Google Calendar (its REST API) and Google Contacts (`CardDAV`). The scopes are
-`openid`, `email`, `https://mail.google.com/`, Calendar and `CardDAV`.
+`openid`, `email`, `https://mail.google.com/`, Calendar, `CardDAV` and `gmail.settings.basic`, which creating a filter
+needs; a sign-in from before it was asked for keeps working for the rest. The Gmail API has to be on in the client's
+Google project for the filters. `pmail entrar <conta>` signs in again from a terminal: it answers Google's page and the
+service waits for the browser.
 
 The OAuth client is not in the repository: it is built in from `PMAIL_GOOGLE_CLIENT_ID` and
 `PMAIL_GOOGLE_CLIENT_SECRET`, or read from `google-client.json` in the user's config folder.
@@ -342,7 +354,7 @@ icon, and tries again every 30 seconds.
 Agents (Claude Code, Codex, Antigravity, or anything that runs a command) work the mailbox through the binary itself:
 a first argument that names a command (`pmail buscar fatura`, `pmail ler 42`, `pmail rascunho --responder 42`) runs
 it in the profile's service over its socket, starting `pmail --background` when none runs, prints the answer
-and ends. `app/src/cli.rs` parses and runs the commands against the same `Mailbox` the window uses, so a command and
+and ends. A word that names none is an error: only `pmail` alone opens the window. `app/src/cli.rs` parses and runs the commands against the same `Mailbox` the window uses, so a command and
 the window always agree. Answers are built to cost few tokens: one tab-separated line per message (id, date, marks,
 sender, subject), a message's text as plain paragraphs cut at 4000 characters, and errors as one `erro:` line on
 stderr with exit code 1.
@@ -352,8 +364,8 @@ window, tray nor notifications. The accounts come in a copied profile (`pmail.db
 no window to open in there, so `pmail rascunho` fails and `pmail enviar` needs the sending setting on.
 
 The settings' `agents` decide what a command may change: with sending off, `pmail enviar` opens the message in the
-window's compose sheet instead, as `pmail rascunho` always does; with moving off, `mover`, `arquivar` and `apagar`
-fail. `apagar` only moves to the trash. `pmail admin` (`app/src/cli/admin.rs`) reads and changes the organization
+window's compose sheet instead, as `pmail rascunho` always does; with moving off, `mover`, `arquivar`, `apagar`,
+`pasta` and `filtro` fail. `apagar` only moves to the trash. `pmail admin` (`app/src/cli/admin.rs`) reads and changes the organization
 (groups and their members, mailboxes, mail contacts, users, password resets and unlocking) only when the settings let
 agents administer; a reset never takes a password on the command line, it makes one and answers it.
 

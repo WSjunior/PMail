@@ -26,7 +26,9 @@ pub const MAIL: &str = "https://mail.google.com/";
 pub const CALENDAR: &str = "https://www.googleapis.com/auth/calendar";
 /// The contacts, over `CardDAV`.
 pub const CONTACTS: &str = "https://www.googleapis.com/auth/carddav";
-const SCOPES: [&str; 5] = ["openid", "email", MAIL, CALENDAR, CONTACTS];
+/// Creating and removing Gmail's filters, which [`MAIL`] only lists.
+pub const FILTERS: &str = "https://www.googleapis.com/auth/gmail.settings.basic";
+const SCOPES: [&str; 6] = ["openid", "email", MAIL, CALENDAR, CONTACTS, FILTERS];
 
 /// The page the browser shows once it has handed the code over.
 const DONE_PAGE: &str = "<!doctype html><html lang=\"pt-BR\"><meta charset=\"utf-8\"><title>PMail</title>\

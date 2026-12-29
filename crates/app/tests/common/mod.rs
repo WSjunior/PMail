@@ -19,8 +19,8 @@ use pmail_app::assistant::{Ask, Runner, Said};
 use pmail_app::organization::SampleOrganizations;
 use pmail_app::prefs::{Agent, Prefs};
 use pmail_app::source::{
-    Account, AccountServer, Accounts, Act, Activity as AgentActivity, Draft, Event, Failure, Folder, GoogleSignIn,
-    Identity, Listing, Mailbox, NewAccount, NewEvent, Place, Sample, Status,
+    Account, AccountServer, Accounts, Act, Activity as AgentActivity, Draft, Event, Failure, Filter, Folder,
+    GoogleSignIn, Identity, Listing, Mailbox, NewAccount, NewEvent, NewFilter, Place, Sample, Status,
 };
 use pmail_app::wire::{Loopback, Remote, Served};
 use pmail_app::{MailWindow, Setup};
@@ -349,6 +349,15 @@ impl Mailbox for Watched {
     }
     fn delete_event(&self, id: &str) -> Result<(), Failure> {
         self.sample.delete_event(id)
+    }
+    fn filters(&self, account: &str) -> Result<Vec<Filter>, Failure> {
+        self.sample.filters(account)
+    }
+    fn filter_new(&self, new: &NewFilter) -> Result<String, Failure> {
+        self.sample.filter_new(new)
+    }
+    fn filter_delete(&self, id: &str, drop_outlook: bool) -> Result<(), Failure> {
+        self.sample.filter_delete(id, drop_outlook)
     }
     fn folder_new(&self, parent: Option<&str>, name: &str) -> Result<String, Failure> {
         self.sample.folder_new(parent, name)

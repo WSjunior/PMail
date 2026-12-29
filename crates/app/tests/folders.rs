@@ -6,7 +6,9 @@ use std::sync::Arc;
 
 use chrono::NaiveDateTime;
 use gpui_kit::TestAppContext;
-use pmail_app::source::{Act, Draft, Event, Failure, Folder, Listing, Mailbox, NewEvent, Place, Sample};
+use pmail_app::source::{
+    Act, Draft, Event, Failure, Filter, Folder, Listing, Mailbox, NewEvent, NewFilter, Place, Sample,
+};
 
 fn folder_names(app: &common::Harness) -> Vec<String> {
     app.mailbox
@@ -223,6 +225,15 @@ impl Mailbox for DeletesForGood {
     }
     fn delete_event(&self, id: &str) -> Result<(), Failure> {
         self.0.delete_event(id)
+    }
+    fn filters(&self, account: &str) -> Result<Vec<Filter>, Failure> {
+        self.0.filters(account)
+    }
+    fn filter_new(&self, new: &NewFilter) -> Result<String, Failure> {
+        self.0.filter_new(new)
+    }
+    fn filter_delete(&self, id: &str, drop_outlook: bool) -> Result<(), Failure> {
+        self.0.filter_delete(id, drop_outlook)
     }
     fn folder_new(&self, parent: Option<&str>, name: &str) -> Result<String, Failure> {
         self.0.folder_new(parent, name)
