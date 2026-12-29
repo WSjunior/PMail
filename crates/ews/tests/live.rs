@@ -126,3 +126,33 @@ fn live_autodiscover_post_signs_in() {
     println!("autodiscover: HTTP {status}, EwsUrl {}", body.contains("<EwsUrl>"));
     assert_eq!(status, 200);
 }
+
+#[test]
+#[ignore = "reaches the real server in the account file PMAIL_EWS_ENV names"]
+fn live_folder_uses_and_contact_phones() {
+    let Some(account) = account() else {
+        return;
+    };
+    let client = Client::new(account);
+    let uses = client.folder_uses().unwrap();
+    let (free, kept): (Vec<_>, Vec<_>) = uses
+        .iter()
+        .filter(|f| f.messages == 0)
+        .partition(|f| f.kept().is_none());
+    println!(
+        "folders: {}, empty that may go {}, empty that stay {}",
+        uses.len(),
+        free.len(),
+        kept.len()
+    );
+    assert!(uses.iter().any(|f| f.system && !f.path.is_empty()));
+
+    let contacts = client.contact_phones().unwrap();
+    let numbers: usize = contacts.iter().map(|c| c.phones.len()).sum();
+    let repeated = contacts.iter().filter(|c| !c.repeats.is_empty()).count();
+    println!(
+        "contacts: {}, numbers {numbers}, with a repeated one {repeated}",
+        contacts.len()
+    );
+    assert!(!contacts.is_empty());
+}

@@ -7,6 +7,7 @@
 
 pub mod admin;
 mod filters;
+mod phones;
 mod sign_in;
 
 use chrono::{DateTime, Duration, Local, NaiveDate, NaiveTime};
@@ -48,7 +49,7 @@ pub enum Done {
     Read,
     Moved,
     Marked,
-    /// A filter or a folder made, renamed or removed.
+    /// A filter or a folder made, renamed or removed, or a contact cleaned.
     Organized,
     Drafted,
     Sent,
@@ -80,6 +81,9 @@ a janela; só pmail sem comando, rascunho e enviar sem permissão de envio abrem
 
   pmail contas                         contas configuradas
   pmail pastas                         pastas, com id, não lidas e total
+  pmail pastas vazias <conta>          pastas sem mensagem no servidor: quais podem sair e por que as outras ficam
+  pmail pasta apagar <pasta>...        manda para os itens excluídos a pasta sua, vazia, sem subpasta e sem
+                                       filtro; o servidor é consultado na hora
   pmail pasta criar <nome> --em <conta|pasta>
   pmail pasta renomear <pasta> --nome <novo>
   pmail filtros [conta]                filtros que o servidor aplica às mensagens novas
@@ -89,6 +93,8 @@ a janela; só pmail sem comando, rascunho e enviar sem permissão de envio abrem
                                        guarda na pasta o que chegar: opção repetida é \"ou\", opções
                                        diferentes são \"e\"; vale na conta da pasta
   pmail filtro apagar <id>...          tira o filtro; as mensagens ficam onde estão
+  pmail contatos duplicados <conta>    telefones repetidos no mesmo contato: o que fica e o que sai (não altera)
+  pmail contatos limpar <id>...        tira os repetidos desses contatos e confere que o resto não mudou
   pmail entrar <conta>                 refaz o login de uma conta Google: responde o endereço para abrir
   pmail entrar                         como ficou o último login
   pmail listar [onde] [-n 20] [--nao-lidas]
@@ -118,8 +124,8 @@ const READ_CHARS: usize = 4000;
 
 /// The commands [`run`] knows.
 const COMMANDS: &[&str] = &[
-    "contas", "pastas", "pasta", "filtros", "filtro", "listar", "buscar", "ler", "mover", "arquivar", "apagar",
-    "marcar", "rascunho", "enviar", "agenda", "admin", SIGN_IN,
+    "contas", "pastas", "pasta", "contatos", "filtros", "filtro", "listar", "buscar", "ler", "mover", "arquivar",
+    "apagar", "marcar", "rascunho", "enviar", "agenda", "admin", SIGN_IN,
 ];
 
 /// The command [`SignIn`] runs, on the accounts rather than the mailbox.
@@ -168,7 +174,12 @@ pub fn run(args: &[String], mailbox: &dyn Mailbox, organizations: &dyn Organizat
     let result = match command.as_str() {
         "ajuda" | "--help" | "-h" | "help" => Ok(text(HELP)),
         "contas" => Ok(text(&mailbox.accounts().join("\n"))),
-        "pastas" => folders(mailbox),
+        "pastas" => match parsed.words.split_first() {
+            None => folders(mailbox),
+            Some((word, account)) if word == "vazias" => filters::empty_folders(mailbox, &account.join(" ")),
+            Some(_) => Err("pmail pastas, ou pmail pastas vazias <conta>".into()),
+        },
+        "contatos" => phones::run(mailbox, &parsed, allowed),
         "pasta" => filters::change_folder(mailbox, &parsed, allowed),
         "filtros" => filters::list(mailbox, &parsed),
         "filtro" => filters::change(mailbox, &parsed, allowed),
@@ -296,6 +307,18 @@ fn folders(mailbox: &dyn Mailbox) -> Result<Reply, String> {
         })
         .collect();
     Ok(text(&format!("id\tpasta\tnão lidas\ttotal\n{}", lines.join("\n"))))
+}
+
+/// The account named `name`, in any case.
+fn account(mailbox: &dyn Mailbox, name: &str) -> Result<String, String> {
+    if name.trim().is_empty() {
+        return Err("diga a conta (pmail contas)".into());
+    }
+    mailbox
+        .accounts()
+        .into_iter()
+        .find(|a| a.eq_ignore_ascii_case(name))
+        .ok_or_else(|| format!("conta não encontrada: {name}. Veja pmail contas."))
 }
 
 /// The place `name` points at: a list of the sidebar, an account or one of the account's folders.

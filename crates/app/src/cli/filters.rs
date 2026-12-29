@@ -145,7 +145,67 @@ pub fn change_folder(mailbox: &dyn Mailbox, args: &Args, allowed: Allowed) -> Re
             mailbox.folder_rename(&renamed.id, name)?;
             format!("pasta renomeada: {name}")
         }
-        _ => return Err("pmail pasta criar <nome> --em <conta|pasta>, ou renomear <pasta> --nome <novo>".into()),
+        Some((verb, which)) if verb == "apagar" && !which.is_empty() => {
+            args.only(&[])?;
+            return remove_folders(mailbox, which);
+        }
+        _ => {
+            return Err(
+                "pmail pasta criar <nome> --em <conta|pasta>, renomear <pasta> --nome <novo>, ou apagar <pasta>..."
+                    .into(),
+            );
+        }
     };
     Ok(done(words, Done::Organized, 1))
+}
+
+/// `pmail pasta apagar`: each folder its server lets go, one by one; one that stays does not hold the others.
+fn remove_folders(mailbox: &dyn Mailbox, which: &[String]) -> Result<Reply, String> {
+    // Every name is settled before anything goes: a mistyped one removes nothing.
+    let mut folders: Vec<Folder> = Vec::new();
+    for name in which {
+        let found = folder(mailbox, name)?;
+        if found.account {
+            return Err(format!("{name} é uma conta, não uma pasta"));
+        }
+        if folders.iter().all(|f| f.id != found.id) {
+            folders.push(found);
+        }
+    }
+    let mut lines = Vec::new();
+    let mut gone = 0;
+    for folder in &folders {
+        match mailbox.folder_remove_empty(&folder.id) {
+            Ok(()) => {
+                gone += 1;
+                lines.push(format!("{}\t{}\tnos itens excluídos", folder.id, folder.name));
+            }
+            Err(why) => lines.push(format!("erro: {} ({}): {why}", folder.name, folder.id)),
+        }
+    }
+    lines.push(format!("{gone} de {} pasta(s) removida(s)", folders.len()));
+    Ok(Reply {
+        ok: gone == folders.len(),
+        ..done(lines.join("\n"), Done::Organized, gone)
+    })
+}
+
+/// `pmail pastas vazias <conta>`: the folders with no message, each with whether it may go or why it stays.
+pub fn empty_folders(mailbox: &dyn Mailbox, account: &str) -> Result<Reply, String> {
+    let account = super::account(mailbox, account)?;
+    let empty: Vec<_> = mailbox
+        .folder_uses(&account)?
+        .into_iter()
+        .filter(|f| f.messages == 0)
+        .collect();
+    let free = empty.iter().filter(|f| f.kept().is_none()).count();
+    let mut lines = vec!["id\tpasta\tsituação".to_owned()];
+    lines.extend(empty.iter().map(|f| {
+        let state = f
+            .kept()
+            .map_or_else(|| "pode apagar".to_owned(), |why| format!("fica: {why}"));
+        format!("{}\t{}\t{state}", f.id, f.path)
+    }));
+    lines.push(format!("{} vazia(s), {free} pode(m) sair", empty.len()));
+    Ok(text(&lines.join("\n")))
 }

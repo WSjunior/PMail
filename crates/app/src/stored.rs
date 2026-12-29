@@ -3,7 +3,7 @@
 //! ([`Remote`]), then into the store, and what moves, deletes or sends messages wakes the account's sync.
 //!
 //! Ids the window gets are the store's: a message's row id, a folder's row id, `a<id>` for an account's heading,
-//! `<account>:<id>` for an event or a filter and `<message>#<n>` for a message's n-th attachment.
+//! `<account>:<id>` for an event, a filter or a server's contact and `<message>#<n>` for a message's n-th attachment.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, PoisonError};
@@ -16,7 +16,8 @@ use pmail_store::{Account, FolderRow, MessageRow, Query, Store};
 use crate::engine::Engine;
 use crate::remote::{Answering, Moves, Remote};
 use crate::source::{
-    Act, Draft, Event, Failure, Filter, Folder, Identity, Listing, Mailbox, NewEvent, NewFilter, Place, Respond, say,
+    Act, ContactPhones, Draft, Event, Failure, Filter, Folder, FolderUse, Identity, Listing, Mailbox, NewEvent,
+    NewFilter, Place, Repeat, Respond, say,
 };
 
 pub struct Stored {
@@ -211,6 +212,13 @@ impl Stored {
         drop(held);
         self.engine.wake(account.id);
         Ok(out)
+    }
+
+    fn account_named(&self, name: &str) -> Result<Account, Failure> {
+        self.accounts_kept()
+            .into_iter()
+            .find(|a| a.name == name)
+            .ok_or_else(|| format!("conta não encontrada: {name}"))
     }
 
     /// The account and folder a folder id names: `a<id>` is the account's top.
@@ -593,12 +601,51 @@ impl Mailbox for Stored {
         self.refolder(account_id)
     }
 
-    fn filters(&self, account: &str) -> Result<Vec<Filter>, Failure> {
-        let account = self
-            .accounts_kept()
+    fn folder_uses(&self, account: &str) -> Result<Vec<FolderUse>, Failure> {
+        let account = self.account_named(account)?;
+        let uses = self.remote(account.id)?.folder_uses()?;
+        // A folder made since the last sync has no id here yet.
+        self.refolder(account.id)?;
+        let kept = self.store().folders(Some(account.id)).map_err(say)?;
+        Ok(uses
             .into_iter()
-            .find(|a| a.name == account)
-            .ok_or_else(|| format!("conta não encontrada: {account}"))?;
+            .filter_map(|held| {
+                let folder = kept.iter().find(|f| f.remote_id == held.id)?;
+                Some(FolderUse {
+                    id: folder.id.to_string(),
+                    ..held
+                })
+            })
+            .collect())
+    }
+
+    fn folder_remove_empty(&self, id: &str) -> Result<(), Failure> {
+        let (account_id, folder) = self.folder_target(id)?;
+        let folder = folder.ok_or("Uma conta sai em Configurações de contas.")?;
+        self.remote(account_id)?.folder_remove_empty(&folder)?;
+        self.refolder(account_id)
+    }
+
+    fn contact_phones(&self, account: &str) -> Result<Vec<ContactPhones>, Failure> {
+        let account = self.account_named(account)?;
+        let mut contacts = self.remote(account.id)?.contact_phones()?;
+        for contact in &mut contacts {
+            contact.id = format!("{}:{}", account.id, contact.id);
+        }
+        Ok(contacts)
+    }
+
+    fn clean_phones(&self, id: &str) -> Result<Vec<Repeat>, Failure> {
+        let (account, contact) = id.split_once(':').ok_or_else(|| format!("contato inválido: {id}"))?;
+        let account: i64 = account.parse().map_err(|_| format!("contato inválido: {id}"))?;
+        let gone = self.remote(account)?.clean_phones(contact);
+        // Even a cleaning that ends in doubt may have changed the contact.
+        self.engine.sync_contacts(account);
+        gone
+    }
+
+    fn filters(&self, account: &str) -> Result<Vec<Filter>, Failure> {
+        let account = self.account_named(account)?;
         let folders = self.store().folders(Some(account.id)).map_err(say)?;
         let mut filters = self.remote(account.id)?.filters()?;
         for filter in &mut filters {

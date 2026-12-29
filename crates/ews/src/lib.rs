@@ -8,6 +8,7 @@ pub mod folders;
 pub use pmail_core::html;
 pub mod mail;
 pub mod open;
+pub mod phones;
 pub mod rules;
 pub mod soap;
 pub mod sync;

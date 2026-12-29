@@ -218,6 +218,20 @@ Per protocol:
 A failed cycle leaves its reason in the account's status, shown by the account in the sidebar; the next cycle tries
 again.
 
+### Empty folders and repeated phones
+
+`pmail pastas vazias` and `pmail contatos duplicados` read the server, never the profile, which may be behind.
+
+A folder may go (`FolderUse::kept` in `core/src/folder.rs`) when it is the person's, has no message nor subfolder and
+no inbox rule names it in any action or condition. Exchange marks its own folders (`DistinguishedFolderId`); the hidden
+ones, those of a class other than `IPF.Note` and the top folders mail programs make unmarked, by name
+(`ews/src/folders.rs`), are system folders too. A reply without a count or the marks is an error, not an empty folder.
+The removal asks all of it again, moves the folder to Deleted Items and looks for it there.
+
+`core/src/phone.rs` says when two numbers are the same, as dialled in Brazil. `ews/src/phones.rs` picks the entry that
+stays by its label and deletes the others with one `DeleteItemField` each, on the version of the contact it read
+(`NeverOverwrite`), then reads the contact again and compares every field that does not move by itself.
+
 ### Filters
 
 A filter runs on the account's server, so it works with PMail closed: Exchange's inbox rules (`ews/src/rules.rs`,
@@ -365,7 +379,7 @@ no window to open in there, so `pmail rascunho` fails and `pmail enviar` needs t
 
 The settings' `agents` decide what a command may change: with sending off, `pmail enviar` opens the message in the
 window's compose sheet instead, as `pmail rascunho` always does; with moving off, `mover`, `arquivar`, `apagar`,
-`pasta` and `filtro` fail. `apagar` only moves to the trash. `pmail admin` (`app/src/cli/admin.rs`) reads and changes the organization
+`pasta`, `filtro` and `contatos limpar` fail. `apagar` only moves to the trash. `pmail admin` (`app/src/cli/admin.rs`) reads and changes the organization
 (groups and their members, mailboxes, mail contacts, users, password resets and unlocking) only when the settings let
 agents administer; a reset never takes a password on the command line, it makes one and answers it.
 

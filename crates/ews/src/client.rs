@@ -6,13 +6,13 @@ use std::sync::{Mutex, PoisonError};
 
 use chrono::{DateTime, Utc};
 use pmail_core::sync::{Batch, RemoteFolder, Role};
-use pmail_core::{ContactBatch, ContactChange, Filter, NewFilter};
+use pmail_core::{ContactBatch, ContactChange, ContactPhones, Filter, FolderUse, NewFilter, Repeat};
 
 use crate::mail::addresses;
 pub use crate::open::Opened;
 use crate::soap::{self, Change, Event, NewEvent, Outgoing, Place, Reference, Respond};
 use crate::transport::{Session, Transport};
-use crate::{Error, config, contacts, folders, html, open, rules, sync};
+use crate::{Error, config, contacts, folders, html, open, phones, rules, sync};
 
 /// The folder Outlook archives to, a top folder beside the inbox rather than one Exchange names.
 const ARCHIVE: &str = "Archive";
@@ -259,6 +259,43 @@ impl Client {
         soap::parse_done(&self.post(&soap::delete_folder(id))?, "DeleteFolderResponseMessage")
     }
 
+    /// What each folder outside Deleted Items holds and the rules that name it, as the server has them now.
+    ///
+    /// # Errors
+    /// What the server answered.
+    pub fn folder_uses(&self) -> Result<Vec<FolderUse>, Error> {
+        self.uses().map(|(uses, _)| uses)
+    }
+
+    /// Moves a folder of the person's to Deleted Items if, asked now, the server says it is empty and no rule names
+    /// it; then sees that it is there.
+    ///
+    /// # Errors
+    /// [`Error::Server`] with why the folder stays, else what the server answered.
+    pub fn folder_remove_empty(&self, id: &str) -> Result<(), Error> {
+        let (uses, _) = self.uses()?;
+        let found = uses
+            .iter()
+            .find(|f| f.id == id)
+            .ok_or_else(|| Error::Server("a pasta não está mais na caixa".into()))?;
+        if let Some(why) = found.kept() {
+            return Err(Error::Server(format!("a pasta fica: {why}")));
+        }
+        self.folder_delete(id)?;
+        if self.uses()?.1.iter().any(|gone| gone == id) {
+            Ok(())
+        } else {
+            Err(Error::Server(
+                "o servidor aceitou a remoção, mas a pasta não aparece em Itens Excluídos".into(),
+            ))
+        }
+    }
+
+    fn uses(&self) -> Result<(Vec<FolderUse>, Vec<String>), Error> {
+        let rules = rules::parse_folders(&self.post(&rules::list())?)?;
+        folders::parse_uses(&self.post(&folders::uses())?, &rules)
+    }
+
     /// The inbox rules, in the order the server runs them.
     ///
     /// # Errors
@@ -380,6 +417,70 @@ impl Client {
             })
             .collect();
         Ok(ContactBatch { changes, state, more })
+    }
+
+    /// The phone numbers of every contact in the Contacts folder, with the repeated ones.
+    ///
+    /// # Errors
+    /// What the server answered.
+    pub fn contact_phones(&self) -> Result<Vec<ContactPhones>, Error> {
+        let mut ids: Vec<String> = Vec::new();
+        let mut state = None;
+        loop {
+            let (pending, next, more) =
+                contacts::parse_sync_contacts(&self.post(&contacts::sync_contacts(state.as_deref()))?)?;
+            for change in pending {
+                match change {
+                    contacts::Pending::Fetch(id) if !ids.contains(&id) => ids.push(id),
+                    contacts::Pending::Fetch(_) => {}
+                    contacts::Pending::Remove(id) => ids.retain(|known| *known != id),
+                }
+            }
+            if !more {
+                break;
+            }
+            state = Some(next);
+        }
+        let mut found = Vec::with_capacity(ids.len());
+        for ids in ids.chunks(contacts::BATCH) {
+            found.extend(self.cards(ids)?.into_iter().map(|card| card.phones));
+        }
+        Ok(found)
+    }
+
+    /// Takes the repeated numbers out of a contact, read now, and sees that nothing else of it changed; what went.
+    ///
+    /// # Errors
+    /// [`Error::Server`] when it has none, when it changed meanwhile or when it is not as expected afterwards.
+    pub fn clean_phones(&self, id: &str) -> Result<Vec<Repeat>, Error> {
+        let before = self.card(id)?;
+        let labels: Vec<&str> = before
+            .phones
+            .repeats
+            .iter()
+            .flat_map(|r| &r.gone)
+            .map(|p| p.label.as_str())
+            .collect();
+        if labels.is_empty() {
+            return Err(Error::Server("o contato não tem telefone repetido".into()));
+        }
+        soap::parse_done(
+            &self.post(&phones::delete(id, &before.change_key, &labels))?,
+            "UpdateItemResponseMessage",
+        )?;
+        phones::verify(&before, &self.card(id)?)?;
+        Ok(before.phones.repeats)
+    }
+
+    fn card(&self, id: &str) -> Result<phones::Card, Error> {
+        self.cards(&[id.to_owned()])?
+            .into_iter()
+            .next()
+            .ok_or_else(|| Error::Server("contato não encontrado".into()))
+    }
+
+    fn cards(&self, ids: &[String]) -> Result<Vec<phones::Card>, Error> {
+        phones::parse(&self.post(&contacts::get_contacts(ids))?)
     }
 
     /// The named folders, asked for on the first call and kept once the server answered.

@@ -12,11 +12,12 @@ use chrono::{DateTime, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime, Tim
 use pmail_core::{Message, Section, Sender};
 use serde::{Deserialize, Serialize};
 
-pub use pmail_core::{Contact, Filter, NewFilter, Terms};
+pub use pmail_core::{Contact, ContactPhones, Filter, FolderUse, NewFilter, Phone, Repeat, Terms};
 pub use pmail_store::{Account, Book, BookKind, NewAccount, Server as AccountServer, StoredContact};
 
 pub use crate::engine::Status;
 pub use crate::prefs::Prefs;
+use crate::remote::ONLY_EXCHANGE;
 use crate::sample;
 
 /// A place the sidebar opens.
@@ -228,6 +229,26 @@ pub trait Mailbox: Send + Sync + 'static {
     fn folder_rename(&self, id: &str, name: &str) -> Result<(), Failure>;
     /// Deletes the folder with what it holds.
     fn folder_delete(&self, id: &str) -> Result<(), Failure>;
+    /// What the server of the account named `account` says each of its mail folders holds now, by [`Folder::id`].
+    fn folder_uses(&self, account: &str) -> Result<Vec<FolderUse>, Failure> {
+        let _ = account;
+        Err(ONLY_EXCHANGE.into())
+    }
+    /// Moves the folder to the trash if its server, asked now, says it may go ([`FolderUse::kept`]).
+    fn folder_remove_empty(&self, id: &str) -> Result<(), Failure> {
+        let _ = id;
+        Err(ONLY_EXCHANGE.into())
+    }
+    /// The phone numbers of the contacts on the server of the account named `account`, with the repeated ones.
+    fn contact_phones(&self, account: &str) -> Result<Vec<ContactPhones>, Failure> {
+        let _ = account;
+        Err(ONLY_EXCHANGE.into())
+    }
+    /// Takes the repeated numbers out of one contact, by the id [`Mailbox::contact_phones`] gives; what went.
+    fn clean_phones(&self, id: &str) -> Result<Vec<Repeat>, Failure> {
+        let _ = id;
+        Err(ONLY_EXCHANGE.into())
+    }
     /// The filters the server of the account named `account` runs on new mail, each folder by its [`Folder::id`]
     /// (or the server's name for it, when it is not one of the account's folders).
     fn filters(&self, account: &str) -> Result<Vec<Filter>, Failure>;
@@ -397,6 +418,7 @@ struct SampleState {
     folders: Vec<Folder>,
     filed: Vec<(String, Message)>,
     filters: Vec<Filter>,
+    phones: Vec<ContactPhones>,
     events: Vec<Event>,
     next_id: u32,
 }
@@ -413,6 +435,7 @@ impl Sample {
                 folders: Vec::new(),
                 filed: Vec::new(),
                 filters: Vec::new(),
+                phones: Vec::new(),
                 events: sample_events(today),
                 next_id: 1,
             }),
@@ -426,6 +449,11 @@ impl Sample {
             .identities
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = identities;
+    }
+
+    /// The contacts [`Mailbox::contact_phones`] answers; none by default.
+    pub fn set_phones(&self, phones: Vec<ContactPhones>) {
+        self.state().phones = phones;
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, SampleState> {
@@ -731,6 +759,63 @@ impl Mailbox for Sample {
         let gone: Vec<String> = state.folders.drain(i..end).map(|f| f.id).collect();
         state.filed.retain(|(f, _)| !gone.contains(f));
         Ok(())
+    }
+
+    fn folder_uses(&self, account: &str) -> Result<Vec<FolderUse>, Failure> {
+        if account != SAMPLE_ACCOUNTS[SAMPLE_OWN] {
+            return Ok(Vec::new());
+        }
+        let state = self.state();
+        let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+        Ok(state
+            .folders
+            .iter()
+            .enumerate()
+            .map(|(at, f)| FolderUse {
+                id: f.id.clone(),
+                path: f.name.clone(),
+                system: false,
+                messages: count(state.filed.iter().filter(|(id, _)| *id == f.id).count()),
+                subfolders: count(
+                    state.folders[at + 1..]
+                        .iter()
+                        .take_while(|under| under.depth > f.depth)
+                        .filter(|under| under.depth == f.depth + 1)
+                        .count(),
+                ),
+                rules: state
+                    .filters
+                    .iter()
+                    .filter(|rule| rule.folder == f.id)
+                    .map(|rule| rule.name.clone())
+                    .collect(),
+            })
+            .collect())
+    }
+
+    fn folder_remove_empty(&self, id: &str) -> Result<(), Failure> {
+        let uses = self.folder_uses(SAMPLE_ACCOUNTS[SAMPLE_OWN])?;
+        let found = uses.iter().find(|f| f.id == id).ok_or("Pasta não encontrada")?;
+        match found.kept() {
+            Some(why) => Err(format!("a pasta fica: {why}")),
+            None => self.folder_delete(id),
+        }
+    }
+
+    fn contact_phones(&self, _: &str) -> Result<Vec<ContactPhones>, Failure> {
+        Ok(self.state().phones.clone())
+    }
+
+    fn clean_phones(&self, id: &str) -> Result<Vec<Repeat>, Failure> {
+        let mut state = self.state();
+        let contact = state
+            .phones
+            .iter_mut()
+            .find(|c| c.id == id && !c.repeats.is_empty())
+            .ok_or("o contato não tem telefone repetido")?;
+        let gone = std::mem::take(&mut contact.repeats);
+        contact.phones.retain(|p| gone.iter().all(|r| !r.gone.contains(p)));
+        Ok(gone)
     }
 
     /// The sample's own folders are all of one account, and so are its filters.

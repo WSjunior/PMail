@@ -67,7 +67,7 @@ pub fn parse_contacts(xml: &str) -> Result<HashMap<String, RemoteContact>, Error
         .collect())
 }
 
-fn contact(node: &Node) -> Option<RemoteContact> {
+pub(crate) fn contact(node: &Node) -> Option<RemoteContact> {
     let item = child(node, "ItemId")?;
     let id = item.attribute("Id")?.to_owned();
     let field = |name| child(node, name).map_or_default(|n| text(&n).trim().to_owned());
