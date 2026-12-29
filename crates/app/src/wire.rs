@@ -25,9 +25,9 @@ use crate::organization::{
 };
 use crate::prefs::Agent;
 use crate::source::{
-    Account, AccountServer, Accounts, Act, Activity, AddressBooks, Book, Contact, Draft, Event, Failure, Filter,
-    Folder, GoogleSignIn, Identity, Listing, Mailbox, NewAccount, NewEvent, NewFilter, Place, Prefs, SignedIn, Status,
-    StoredContact,
+    Account, AccountServer, Accounts, Act, Activity, AddressBooks, Book, Contact, ContactPhones, Draft, Event, Failure,
+    Filter, Folder, FolderUse, GoogleSignIn, Identity, Listing, Mailbox, NewAccount, NewEvent, NewFilter, Place, Prefs,
+    Repeat, SignedIn, Status, StoredContact,
 };
 
 /// The language the two sides speak. It rises only with a change an older window or service would misread; a window
@@ -281,6 +281,10 @@ both_ends! {
     fails folder_new(parent: Option<&str> as Option<String>, name: &str as String) -> Result<String, Failure>;
     fails folder_rename(id: &str as String, name: &str as String) -> Result<(), Failure>;
     fails folder_delete(id: &str as String) -> Result<(), Failure>;
+    fails folder_uses(account: &str as String) -> Result<Vec<FolderUse>, Failure>;
+    fails folder_remove_empty(id: &str as String) -> Result<(), Failure>;
+    fails contact_phones(account: &str as String) -> Result<Vec<ContactPhones>, Failure>;
+    fails clean_phones(id: &str as String) -> Result<Vec<Repeat>, Failure>;
     fails filters(account: &str as String) -> Result<Vec<Filter>, Failure>;
     fails filter_new(new: &NewFilter as NewFilter) -> Result<String, Failure>;
     fails filter_delete(id: &str as String, drop_outlook: bool as bool) -> Result<(), Failure>;

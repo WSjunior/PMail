@@ -5,7 +5,9 @@ mod common;
 use chrono::NaiveDate;
 use pmail_app::cli::{self, Allowed, Launch, SignIn};
 use pmail_app::organization::{SAMPLE_PASSWORD, SampleOrganization, SampleOrganizations};
-use pmail_app::source::{AccountServer, Accounts as _, Identity, Mailbox, NewAccount, Place, Respond, Sample};
+use pmail_app::source::{
+    AccountServer, Accounts as _, ContactPhones, Identity, Mailbox, NewAccount, Phone, Place, Repeat, Respond, Sample,
+};
 
 fn sample() -> Sample {
     Sample::new(NaiveDate::from_ymd_opt(2026, 12, 14).unwrap())
@@ -501,4 +503,91 @@ fn a_sign_in_answers_googles_page_for_a_google_account_only() {
     );
     assert!(!enter(&["outra"]).ok);
     assert_eq!(accounts.list().len(), 2);
+}
+
+#[test]
+fn only_the_folders_with_nothing_in_them_are_removed() {
+    let (mailbox, used) = with_folder();
+    assert!(run(&mailbox, "filtro criar --pasta Avisos --de a@x.com", ALL).ok);
+    for name in ["Vazia", "Outra"] {
+        assert!(run(&mailbox, &format!("pasta criar {name} --em Trabalho"), ALL).ok);
+    }
+
+    let listed = run(&mailbox, "pastas vazias trabalho", ALL).text;
+    let state = |name: &str| listed.lines().find(|l| l.contains(name)).unwrap_or_default().to_owned();
+    assert!(state("Vazia").ends_with("pode apagar"), "{listed}");
+    assert!(state("Avisos").contains("fica: "), "{listed}");
+
+    assert!(!run(&mailbox, "pasta apagar Vazia", CAUTIOUS).ok);
+    assert!(!run(&mailbox, "pasta apagar Vazia Nenhuma", ALL).ok);
+    assert!(
+        run(&mailbox, "pastas", ALL).text.contains("Vazia"),
+        "a mistyped name removes nothing"
+    );
+
+    let reply = run(&mailbox, "pasta apagar Vazia Avisos Outra", ALL);
+
+    assert!(!reply.ok, "one stayed");
+    assert_eq!(reply.done, Some((cli::Done::Organized, 2)));
+    let left = run(&mailbox, "pastas", ALL).text;
+    assert!(
+        left.contains(&used) && !left.contains("Vazia") && !left.contains("Outra"),
+        "{left}"
+    );
+}
+
+fn phone(label: &str, number: &str) -> Phone {
+    Phone {
+        label: label.into(),
+        number: number.into(),
+    }
+}
+
+#[test]
+fn repeated_phones_are_shown_first_and_go_only_by_contact() {
+    let mailbox = sample();
+    let (mobile, home) = (
+        phone("MobilePhone", "+55 62 99999-0000"),
+        phone("HomePhone", "62 99999-0000"),
+    );
+    mailbox.set_phones(vec![
+        ContactPhones {
+            id: "1:ana".into(),
+            name: "Ana".into(),
+            phones: vec![mobile.clone(), home.clone(), phone("BusinessPhone", "9999-0000")],
+            repeats: vec![Repeat {
+                kept: mobile.clone(),
+                gone: vec![home],
+            }],
+        },
+        ContactPhones {
+            id: "1:bia".into(),
+            name: "Bia".into(),
+            phones: vec![mobile],
+            repeats: Vec::new(),
+        },
+    ]);
+
+    let shown = run(&mailbox, "contatos duplicados trabalho", ALL).text;
+    assert!(
+        shown.contains("1:ana\tAna\t+55 62 99999-0000 (celular)\t62 99999-0000 (residencial)"),
+        "{shown}"
+    );
+    assert!(shown.contains("Ana | Bia"), "the same number in two contacts: {shown}");
+    assert!(shown.contains("parecidos em Ana"), "{shown}");
+
+    assert!(!run(&mailbox, "contatos limpar 1:ana", CAUTIOUS).ok);
+    assert!(!run(&mailbox, "contatos limpar", ALL).ok);
+    let reply = run(&mailbox, "contatos limpar 1:ana 1:bia", ALL);
+    assert_eq!((reply.ok, reply.done), (false, Some((cli::Done::Organized, 1))));
+    assert!(
+        reply.text.contains("62 99999-0000 (residencial)"),
+        "what went is said: {}",
+        reply.text
+    );
+    assert!(
+        !run(&mailbox, "contatos duplicados trabalho", ALL)
+            .text
+            .contains("1:ana")
+    );
 }

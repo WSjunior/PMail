@@ -8,13 +8,16 @@ use std::time::Duration;
 
 use chrono::NaiveDateTime;
 use pmail_core::sync::{Batch, RemoteFolder};
-use pmail_core::{Contact, ContactBatch, Filter, NewFilter};
+use pmail_core::{Contact, ContactBatch, ContactPhones, Filter, FolderUse, NewFilter, Repeat};
 use pmail_store::{FolderRow, MessageRow, Opened, Restart};
 
 use crate::source::{Act, Draft, Event, Failure, NewEvent};
 
 /// An IMAP server has filters only through extensions PMail does not speak.
 pub(crate) const NO_FILTERS: &str = "PMail só gerencia filtros de contas Exchange e Google.";
+
+/// What only Exchange says of its folders and labels of its contacts.
+pub(crate) const ONLY_EXCHANGE: &str = "PMail só faz isso em contas Exchange.";
 
 /// What one sync call ended with.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,6 +94,24 @@ pub trait Remote: Send + Sync + 'static {
     fn folder_new(&self, parent: Option<&FolderRow>, name: &str) -> Result<String, Failure>;
     fn folder_rename(&self, folder: &FolderRow, name: &str) -> Result<(), Failure>;
     fn folder_delete(&self, folder: &FolderRow) -> Result<(), Failure>;
+    /// What each folder holds and relies on it, by remote id.
+    fn folder_uses(&self) -> Result<Vec<FolderUse>, Failure> {
+        Err(ONLY_EXCHANGE.into())
+    }
+    /// Moves the folder to the trash if the server, asked now, says it may go ([`FolderUse::kept`]).
+    fn folder_remove_empty(&self, folder: &FolderRow) -> Result<(), Failure> {
+        let _ = folder;
+        Err(ONLY_EXCHANGE.into())
+    }
+    /// The contacts' phone numbers on the server, with the repeated ones.
+    fn contact_phones(&self) -> Result<Vec<ContactPhones>, Failure> {
+        Err(ONLY_EXCHANGE.into())
+    }
+    /// Takes the repeated numbers out of one contact; what went.
+    fn clean_phones(&self, id: &str) -> Result<Vec<Repeat>, Failure> {
+        let _ = id;
+        Err(ONLY_EXCHANGE.into())
+    }
     /// The filters the server runs on new mail, each folder by its remote id.
     fn filters(&self) -> Result<Vec<Filter>, Failure> {
         Err(NO_FILTERS.into())

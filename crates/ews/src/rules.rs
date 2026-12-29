@@ -94,6 +94,27 @@ pub fn parse(xml: &str) -> Result<Vec<Filter>, Error> {
     Ok(rules.into_iter().map(|(_, rule)| rule).collect())
 }
 
+/// The folders the rules in a `GetInboxRules` reply name, in any action or condition, each with the rule's name.
+///
+/// # Errors
+/// As [`parse`].
+pub fn parse_folders(xml: &str) -> Result<Vec<(String, String)>, Error> {
+    let doc = soap::parse(xml)?;
+    let reply = soap::single(&doc, "GetInboxRulesResponse")?;
+    Ok(reply
+        .descendants()
+        .filter(|n| is(n, TYPES, "Rule"))
+        .flat_map(|rule| {
+            let name = child(&rule, "DisplayName").map_or_default(|n| text(&n));
+            rule.descendants()
+                .filter(|n| is(n, TYPES, "FolderId"))
+                .filter_map(|n| n.attribute("Id"))
+                .map(|id| (id.to_owned(), name.clone()))
+                .collect::<Vec<_>>()
+        })
+        .collect())
+}
+
 fn rule(node: &Node) -> Filter {
     let word = |name| child(node, name).map_or_default(|n| text(&n));
     let mut filter = Filter {

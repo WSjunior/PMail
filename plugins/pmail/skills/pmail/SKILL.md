@@ -1,6 +1,6 @@
 ---
 name: pmail
-description: The person's email and calendar in the PMail desktop app, through the `pmail` command. Use to search, list or read their mail, move, archive, delete or mark messages, organize folders and the filters for new mail, draft or send a message or a reply, see their agenda, or administer their Exchange organization (distribution groups and members, mailboxes, mail contacts, Active Directory users and password resets).
+description: The person's email and calendar in the PMail desktop app, through the `pmail` command. Use to search, list or read their mail, move, archive, delete or mark messages, organize folders and the filters for new mail, remove empty folders, find and clean repeated phone numbers in their Exchange contacts, draft or send a message or a reply, see their agenda, or administer their Exchange organization (distribution groups and members, mailboxes, mail contacts, Active Directory users and password resets).
 ---
 
 # PMail
@@ -19,6 +19,8 @@ with no command open it. The commands and the answers are in Brazilian Portugues
 | Read one | `pmail ler <id> [--max 4000]` |
 | Move | `pmail mover <id>... --para <pasta>` (name or id from `pmail pastas`), `pmail arquivar <id>...`, `pmail apagar <id>...` |
 | Folders | `pmail pasta criar <nome> --em <conta\|pasta>`, `pmail pasta renomear <pasta> --nome <novo>` |
+| Empty folders | `pmail pastas vazias <conta>`, `pmail pasta apagar <pasta>...` |
+| Repeated phones | `pmail contatos duplicados <conta>`, `pmail contatos limpar <id>...` |
 | Filters | `pmail filtros [conta]`, `pmail filtro criar --pasta <pasta> --de A ...`, `pmail filtro apagar <id>...` |
 | Google sign-in | `pmail entrar <conta>` (answers the address to open), then `pmail entrar` (how it went) |
 | Mark | `pmail marcar <id>... lida\|nao-lida\|sinalizada\|sem-sinal` |
@@ -36,6 +38,32 @@ is left; raise `--max` only when the rest matters.
 `pastas` answers id, name, unread and total. Accounts may have folders of the same name: use the id. `listar` with a
 folder's id reaches the older messages an account keeps on the server; `ler` says the message's account, and a message
 only moves within it.
+
+## Empty folders
+
+Exchange accounts only. `pastas vazias` asks the server and lists the folders with no message: `pode apagar`, or
+`fica:` and why (a system folder, subfolders, a filter that files there). `pasta apagar` asks the server again for each
+folder, moves the ones that may go to Deleted Items, from where they can be moved back, and checks they are there. A
+folder that stays gives an `erro:` line and does not hold the others.
+
+- Use the ids: folders in different places share names. Remove a subfolder before its parent, then list again.
+- Rules that only Outlook runs are not on the server: nothing here sees them.
+
+## Repeated phones
+
+Exchange accounts only, on the personal Contacts folder: the organization's directory is never read or changed.
+
+1. `pmail contatos duplicados <conta>` changes nothing. Each line is a contact's id and name, the number that stays
+   and the ones that go, with their labels. Show it to the person.
+2. `pmail contatos limpar <id>...` with the ids they agreed to. It reads the contact again, deletes only the repeated
+   entries, refuses if the contact changed meanwhile, and compares every other field, the photo included, afterwards.
+   Its answer has the numbers and labels that went: keep it, as it is what undoing needs.
+
+- The same number means the same country, area, number and extension; `+55`, the trunk `0` and a carrier's code may be
+  missing. The mobile label stays over the others, then business, then home. Faxes, pagers and the assistant's number
+  never count.
+- `para conferir` lists what only the person can decide, and `limpar` never touches: numbers of one contact that differ
+  in the area or the ninth digit, and one number in two contacts, which is often the same person kept twice.
 
 ## Filters
 
