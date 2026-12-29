@@ -6,13 +6,13 @@ use std::sync::{Mutex, PoisonError};
 
 use chrono::{DateTime, Utc};
 use pmail_core::sync::{Batch, RemoteFolder, Role};
-use pmail_core::{ContactBatch, ContactChange};
+use pmail_core::{ContactBatch, ContactChange, Filter, NewFilter};
 
 use crate::mail::addresses;
 pub use crate::open::Opened;
 use crate::soap::{self, Change, Event, NewEvent, Outgoing, Place, Reference, Respond};
 use crate::transport::{Session, Transport};
-use crate::{Error, config, contacts, folders, html, open, sync};
+use crate::{Error, config, contacts, folders, html, open, rules, sync};
 
 /// The folder Outlook archives to, a top folder beside the inbox rather than one Exchange names.
 const ARCHIVE: &str = "Archive";
@@ -257,6 +257,37 @@ impl Client {
     /// What the server answered.
     pub fn folder_delete(&self, id: &str) -> Result<(), Error> {
         soap::parse_done(&self.post(&soap::delete_folder(id))?, "DeleteFolderResponseMessage")
+    }
+
+    /// The inbox rules, in the order the server runs them.
+    ///
+    /// # Errors
+    /// What the server answered.
+    pub fn rules(&self) -> Result<Vec<Filter>, Error> {
+        rules::parse(&self.post(&rules::list())?)
+    }
+
+    /// Creates an inbox rule that runs after the ones there are; its id.
+    ///
+    /// # Errors
+    /// What the server answered, such as Outlook's own rules being in the way.
+    pub fn rule_new(&self, new: &NewFilter) -> Result<String, Error> {
+        let before = self.rules()?;
+        rules::parse_updated(&self.post(&rules::create(new, before.len() + 1))?)?;
+        // The server does not answer the new rule's id.
+        self.rules()?
+            .into_iter()
+            .find(|rule| rule.name == new.name && before.iter().all(|b| b.id != rule.id))
+            .map(|rule| rule.id)
+            .ok_or_else(|| Error::Server("a regra foi aceita, mas não aparece na lista".into()))
+    }
+
+    /// Removes the inbox rule.
+    ///
+    /// # Errors
+    /// What the server answered.
+    pub fn rule_delete(&self, id: &str, drop_outlook: bool) -> Result<(), Error> {
+        rules::parse_updated(&self.post(&rules::delete(id, drop_outlook))?)
     }
 
     /// Sends the draft and keeps a copy in Sent Items; a reply or forward goes in the original's conversation.

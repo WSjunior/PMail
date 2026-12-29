@@ -6,10 +6,15 @@
 //! subject. Ids are the ones every other command takes.
 
 pub mod admin;
+mod filters;
+mod sign_in;
 
 use chrono::{DateTime, Duration, Local, NaiveDate, NaiveTime};
 use pmail_core::Message;
 
+pub use sign_in::SignIn;
+
+use crate::desktop::autostart;
 use crate::organization::Organizations;
 use crate::source::{Act, Draft, Folder, Mailbox, Place, Respond};
 
@@ -43,6 +48,8 @@ pub enum Done {
     Read,
     Moved,
     Marked,
+    /// A filter or a folder made, renamed or removed.
+    Organized,
     Drafted,
     Sent,
     /// A `pmail admin` command.
@@ -58,6 +65,7 @@ impl Done {
             Self::Read => "leitura",
             Self::Moved => "movida",
             Self::Marked => "marcada",
+            Self::Organized => "organização",
             Self::Drafted => "rascunho",
             Self::Sent => "envio",
             Self::Administered => "administração",
@@ -67,10 +75,22 @@ impl Done {
 
 /// The commands, for `pmail ajuda` and for an unknown one.
 pub const HELP: &str = "\
-pmail: o seu e-mail pelo terminal (o PMail aberto executa).
+pmail: o seu e-mail pelo terminal. Os comandos rodam no serviço do PMail, que começa sozinho sem abrir
+a janela; só pmail sem comando, rascunho e enviar sem permissão de envio abrem a janela.
 
   pmail contas                         contas configuradas
-  pmail pastas                         pastas, com id e não lidas
+  pmail pastas                         pastas, com id, não lidas e total
+  pmail pasta criar <nome> --em <conta|pasta>
+  pmail pasta renomear <pasta> --nome <novo>
+  pmail filtros [conta]                filtros que o servidor aplica às mensagens novas
+  pmail filtro criar --pasta <pasta> [--de A]... [--para A]... [--assunto S]...
+                     [--exceto-de A]... [--exceto-para A]... [--exceto-assunto S]...
+                     [--nome N] [--manter-na-entrada]
+                                       guarda na pasta o que chegar: opção repetida é \"ou\", opções
+                                       diferentes são \"e\"; vale na conta da pasta
+  pmail filtro apagar <id>...          tira o filtro; as mensagens ficam onde estão
+  pmail entrar <conta>                 refaz o login de uma conta Google: responde o endereço para abrir
+  pmail entrar                         como ficou o último login
   pmail listar [onde] [-n 20] [--nao-lidas]
                                        mensagens: entrada (padrão), sinalizados, enviados,
                                        arquivo, lixeira, uma conta ou uma pasta (nome ou id)
@@ -96,17 +116,47 @@ const SHOWN: usize = 20;
 /// How much of a message's text `ler` shows when the command does not say.
 const READ_CHARS: usize = 4000;
 
-/// Whether `word`, a launch's first argument, names a command: the launch then runs it instead of opening PMail.
-#[must_use]
-pub fn is_command(word: &str) -> bool {
-    COMMANDS.contains(&word)
-}
-
 /// The commands [`run`] knows.
 const COMMANDS: &[&str] = &[
-    "ajuda", "contas", "pastas", "listar", "buscar", "ler", "mover", "arquivar", "apagar", "marcar", "rascunho",
-    "enviar", "agenda", "admin",
+    "contas", "pastas", "pasta", "filtros", "filtro", "listar", "buscar", "ler", "mover", "arquivar", "apagar",
+    "marcar", "rascunho", "enviar", "agenda", "admin", SIGN_IN,
 ];
+
+/// The command [`SignIn`] runs, on the accounts rather than the mailbox.
+pub const SIGN_IN: &str = "entrar";
+
+/// What a launch's arguments ask for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Launch {
+    Window,
+    /// The window over the sample mailbox.
+    Sample,
+    Background,
+    Headless,
+    /// One of the commands, run in the service.
+    Command,
+    Help,
+    Version,
+    /// A word that means nothing: the launch ends there, as a window would surprise whoever typed it.
+    Unknown(String),
+}
+
+/// What the arguments `args`, without the program's name, ask for.
+#[must_use]
+pub fn launch(args: &[String]) -> Launch {
+    let Some(first) = args.first() else {
+        return Launch::Window;
+    };
+    match first.as_str() {
+        "ajuda" | "help" | "--help" | "-h" => Launch::Help,
+        "--version" | "-V" => Launch::Version,
+        "--sample" => Launch::Sample,
+        "--headless" => Launch::Headless,
+        autostart::BACKGROUND => Launch::Background,
+        word if COMMANDS.contains(&word) => Launch::Command,
+        word => Launch::Unknown(word.to_owned()),
+    }
+}
 
 /// Runs the command `args` (without the program's name) on `mailbox`, or on the `organizations` for `admin`.
 #[must_use]
@@ -119,6 +169,9 @@ pub fn run(args: &[String], mailbox: &dyn Mailbox, organizations: &dyn Organizat
         "ajuda" | "--help" | "-h" | "help" => Ok(text(HELP)),
         "contas" => Ok(text(&mailbox.accounts().join("\n"))),
         "pastas" => folders(mailbox),
+        "pasta" => filters::change_folder(mailbox, &parsed, allowed),
+        "filtros" => filters::list(mailbox, &parsed),
+        "filtro" => filters::change(mailbox, &parsed, allowed),
         "listar" => list(mailbox, &parsed),
         "buscar" => search(mailbox, &parsed),
         "ler" => read(mailbox, &parsed),
@@ -150,7 +203,7 @@ struct Args {
 
 impl Args {
     /// Options that take no value.
-    const FLAGS: [&str; 1] = ["--nao-lidas"];
+    const FLAGS: [&str; 3] = ["--nao-lidas", "--manter-na-entrada", "--descartar-regras-do-outlook"];
 
     fn parse(args: &[String]) -> Self {
         let mut parsed = Self::default();
@@ -175,6 +228,29 @@ impl Args {
             .rev()
             .find(|(n, _)| n == name)
             .map(|(_, v)| v.as_str())
+    }
+
+    /// Every value given to `name`, in order.
+    fn all(&self, name: &str) -> Vec<String> {
+        self.options
+            .iter()
+            .filter(|(n, _)| n == name)
+            .map(|(_, v)| v.trim().to_owned())
+            .collect()
+    }
+
+    /// Refuses an option outside `known` or with nothing after it: a mistyped one, left out in silence, would do more
+    /// than was asked.
+    fn only(&self, known: &[&str]) -> Result<(), String> {
+        for (name, value) in &self.options {
+            if !known.contains(&name.as_str()) {
+                return Err(format!("opção desconhecida: {name}. Veja pmail ajuda."));
+            }
+            if value.trim().is_empty() || value.starts_with("--") {
+                return Err(format!("{name} pede um valor"));
+            }
+        }
+        Ok(())
     }
 
     fn number(&self, name: &str, default: usize) -> Result<usize, String> {
@@ -216,10 +292,10 @@ fn folders(mailbox: &dyn Mailbox) -> Result<Reply, String> {
         .map(|f| {
             let indent = "  ".repeat(f.depth as usize);
             let kind = if f.account { " (conta)" } else { "" };
-            format!("{}\t{indent}{}{kind}\t{}", f.id, f.name, f.unread)
+            format!("{}\t{indent}{}{kind}\t{}\t{}", f.id, f.name, f.unread, f.total)
         })
         .collect();
-    Ok(text(&format!("id\tpasta\tnão lidas\n{}", lines.join("\n"))))
+    Ok(text(&format!("id\tpasta\tnão lidas\ttotal\n{}", lines.join("\n"))))
 }
 
 /// The place `name` points at: a list of the sidebar, an account or one of the account's folders.
@@ -346,6 +422,7 @@ fn read(mailbox: &dyn Mailbox, args: &Args) -> Result<Reply, String> {
     let mut out = vec![
         line(&m),
         format!("De: {} <{}>", m.from.name, m.from.address),
+        format!("Conta: {}", m.account),
         format!("Assunto: {}", m.subject),
     ];
     if !m.reply_to.is_empty() {
@@ -377,10 +454,17 @@ fn move_to(mailbox: &dyn Mailbox, args: &Args, allowed: Allowed) -> Result<Reply
     act(mailbox, &args.words, &how, allowed)
 }
 
-fn act(mailbox: &dyn Mailbox, ids: &[String], how: &Act, allowed: Allowed) -> Result<Reply, String> {
-    if !allowed.move_delete {
-        return Err("os Ajustes do PMail não deixam agentes mover nem apagar (Ajustes › Agentes)".into());
+/// Whether the settings let an agent move mail, by hand or with a filter.
+fn may_move(allowed: Allowed) -> Result<(), String> {
+    if allowed.move_delete {
+        Ok(())
+    } else {
+        Err("os Ajustes do PMail não deixam agentes mover nem apagar (Ajustes › Agentes)".into())
     }
+}
+
+fn act(mailbox: &dyn Mailbox, ids: &[String], how: &Act, allowed: Allowed) -> Result<Reply, String> {
+    may_move(allowed)?;
     if ids.is_empty() {
         return Err("diga quais mensagens (ids)".into());
     }

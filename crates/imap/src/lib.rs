@@ -27,6 +27,12 @@ pub use compose::{Composed, Outgoing, Respond, compose};
 pub use open::{Opened, attachment, open};
 pub use smtp::Smtp;
 
+/// A mailbox's name as the server lists it (modified UTF-7), read whole: `Trabalho/Avisos`.
+#[must_use]
+pub fn decoded(mailbox: &str) -> String {
+    utf7_imap::decode_utf7_imap(mailbox.to_owned())
+}
+
 /// How a connection is protected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Security {

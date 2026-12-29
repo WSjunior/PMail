@@ -7,7 +7,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use chrono::NaiveDateTime;
 use gpui_kit::TestAppContext;
-use pmail_app::source::{Act, Draft, Event, Failure, Folder, Listing, Mailbox, NewEvent, Place, Sample};
+use pmail_app::source::{
+    Act, Draft, Event, Failure, Filter, Folder, Listing, Mailbox, NewEvent, NewFilter, Place, Sample,
+};
 use pmail_app::update::{Ask, Banner, Stage};
 
 #[gpui_kit::test]
@@ -319,6 +321,15 @@ impl Mailbox for FixedBodies {
     }
     fn delete_event(&self, id: &str) -> Result<(), Failure> {
         self.sample.delete_event(id)
+    }
+    fn filters(&self, account: &str) -> Result<Vec<Filter>, Failure> {
+        self.sample.filters(account)
+    }
+    fn filter_new(&self, new: &NewFilter) -> Result<String, Failure> {
+        self.sample.filter_new(new)
+    }
+    fn filter_delete(&self, id: &str, drop_outlook: bool) -> Result<(), Failure> {
+        self.sample.filter_delete(id, drop_outlook)
     }
     fn folder_new(&self, parent: Option<&str>, name: &str) -> Result<String, Failure> {
         self.sample.folder_new(parent, name)

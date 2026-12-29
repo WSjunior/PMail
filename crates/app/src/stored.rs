@@ -3,7 +3,7 @@
 //! ([`Remote`]), then into the store, and what moves, deletes or sends messages wakes the account's sync.
 //!
 //! Ids the window gets are the store's: a message's row id, a folder's row id, `a<id>` for an account's heading,
-//! `<account>:<id>` for an event and `<message>#<n>` for a message's n-th attachment.
+//! `<account>:<id>` for an event or a filter and `<message>#<n>` for a message's n-th attachment.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, PoisonError};
@@ -15,7 +15,9 @@ use pmail_store::{Account, FolderRow, MessageRow, Query, Store};
 
 use crate::engine::Engine;
 use crate::remote::{Answering, Moves, Remote};
-use crate::source::{Act, Draft, Event, Failure, Folder, Identity, Listing, Mailbox, NewEvent, Place, Respond, say};
+use crate::source::{
+    Act, Draft, Event, Failure, Filter, Folder, Identity, Listing, Mailbox, NewEvent, NewFilter, Place, Respond, say,
+};
 
 pub struct Stored {
     engine: Arc<Engine>,
@@ -324,6 +326,11 @@ impl Mailbox for Stored {
                     .filter(|f| f.role == Some(Role::Inbox))
                     .map(|f| f.unread)
                     .sum(),
+                total: own
+                    .iter()
+                    .filter(|f| f.role == Some(Role::Inbox))
+                    .map(|f| f.total)
+                    .sum(),
                 role: None,
                 account: true,
             });
@@ -332,6 +339,7 @@ impl Mailbox for Stored {
                 name: f.name.clone(),
                 depth: f.depth + 1,
                 unread: f.unread,
+                total: f.total,
                 role: f.role,
                 account: false,
             }));
@@ -585,6 +593,43 @@ impl Mailbox for Stored {
         self.refolder(account_id)
     }
 
+    fn filters(&self, account: &str) -> Result<Vec<Filter>, Failure> {
+        let account = self
+            .accounts_kept()
+            .into_iter()
+            .find(|a| a.name == account)
+            .ok_or_else(|| format!("conta não encontrada: {account}"))?;
+        let folders = self.store().folders(Some(account.id)).map_err(say)?;
+        let mut filters = self.remote(account.id)?.filters()?;
+        for filter in &mut filters {
+            filter.id = format!("{}:{}", account.id, filter.id);
+            if let Some(folder) = folders.iter().find(|f| f.remote_id == filter.folder) {
+                filter.folder = folder.id.to_string();
+            }
+        }
+        Ok(filters)
+    }
+
+    fn filter_new(&self, new: &NewFilter) -> Result<String, Failure> {
+        let (account_id, folder) = self.folder_target(&new.folder)?;
+        let folder = folder.ok_or("Um filtro guarda numa pasta da conta, não na conta.")?;
+        if folder.role == Some(Role::Trash) {
+            return Err("Um filtro não manda para a lixeira.".into());
+        }
+        let new = NewFilter {
+            folder: folder.remote_id,
+            ..new.clone()
+        };
+        let id = self.remote(account_id)?.filter_new(&new)?;
+        Ok(format!("{account_id}:{id}"))
+    }
+
+    fn filter_delete(&self, id: &str, drop_outlook: bool) -> Result<(), Failure> {
+        let (account, rest) = id.split_once(':').ok_or_else(|| format!("filtro inválido: {id}"))?;
+        let account: i64 = account.parse().map_err(|_| format!("filtro inválido: {id}"))?;
+        self.remote(account)?.filter_delete(rest, drop_outlook)
+    }
+
     fn version(&self) -> u64 {
         self.store().version()
     }
@@ -658,6 +703,7 @@ mod tests {
         older: Mutex<Option<Older>>,
         /// Each draft sent, with the folder and message it was told it answers.
         sent: Mutex<Vec<Sent>>,
+        filters: Mutex<Vec<Filter>>,
     }
 
     impl Remote for Fake {
@@ -688,6 +734,21 @@ mod tests {
         fn send(&self, draft: &Draft, answering: Option<&Answering<'_>>) -> Result<(), Failure> {
             let answering = answering.map(|a| (a.folder.remote_id.clone(), a.message.remote_id.clone()));
             self.sent.lock().unwrap().push((draft.clone(), answering));
+            Ok(())
+        }
+        fn filters(&self) -> Result<Vec<Filter>, Failure> {
+            Ok(self.filters.lock().unwrap().clone())
+        }
+        fn filter_new(&self, new: &NewFilter) -> Result<String, Failure> {
+            self.filters.lock().unwrap().push(Filter {
+                id: "R/1=".into(),
+                folder: new.folder.clone(),
+                ..Filter::default()
+            });
+            Ok("R/1=".into())
+        }
+        fn filter_delete(&self, id: &str, _: bool) -> Result<(), Failure> {
+            self.filters.lock().unwrap().retain(|f| f.id != id);
             Ok(())
         }
         fn folder_new(&self, _: Option<&FolderRow>, _: &str) -> Result<String, Failure> {
@@ -784,6 +845,31 @@ mod tests {
         w.store.apply(inbox, &batch(&[("9", 900), ("8", 800)], "s1")).unwrap();
         w.store.refresh_older(inbox, 100, false).unwrap();
         inbox
+    }
+
+    #[test]
+    fn a_filter_goes_to_the_account_of_its_folder_and_comes_back_by_the_kept_ids() {
+        let w = world();
+        let (ana, bia) = (Arc::new(Fake::default()), Arc::new(Fake::default()));
+        account(&w, "ana@example.com", ana.clone(), 0);
+        let (bias, inbox) = account(&w, "bia@example.com", bia.clone(), 0);
+
+        let id = w
+            .stored
+            .filter_new(&NewFilter {
+                folder: inbox.to_string(),
+                ..NewFilter::default()
+            })
+            .unwrap();
+
+        assert_eq!(id, format!("{bias}:R/1="));
+        assert_eq!(bia.filters.lock().unwrap()[0].folder, "INBOX");
+        let listed = w.stored.filters("bia@example.com").unwrap();
+        assert_eq!((&listed[0].id, &listed[0].folder), (&id, &inbox.to_string()));
+        assert_eq!(w.stored.filters("ana@example.com").unwrap(), []);
+
+        w.stored.filter_delete(&id, false).unwrap();
+        assert_eq!(*bia.filters.lock().unwrap(), []);
     }
 
     #[test]

@@ -5,6 +5,7 @@
 //! HTML is shown in, and the list's dates, sizes and addresses.
 
 mod contact;
+mod filter;
 mod group;
 pub mod html;
 pub mod mail;
@@ -13,6 +14,7 @@ pub mod sync;
 pub mod vcard;
 
 pub use contact::{Contact, ContactBatch, ContactChange, RemoteContact};
+pub use filter::{Filter, NewFilter, Terms};
 pub use group::{Group, Placement};
 pub use message::{Attachment, Category, Message, Section, Sender};
 

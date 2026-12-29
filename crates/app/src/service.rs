@@ -69,6 +69,8 @@ struct Service {
     unread: AtomicU64,
     /// What the tray, the notifications and the requests ask.
     events: async_channel::Sender<Event>,
+    /// The Google sign-in a command started.
+    sign_in: cli::SignIn,
     /// What the updates are asked.
     jobs: mpsc::Sender<Job>,
     /// Holds the profile and hears the requests, for as long as the service runs.
@@ -125,6 +127,7 @@ pub fn run(kind: Kind) -> ExitCode {
         tray: Mutex::new(None),
         unread: AtomicU64::new(0),
         events,
+        sign_in: cli::SignIn::default(),
         jobs,
         serving: Mutex::new(None),
     });
@@ -275,7 +278,11 @@ impl Service {
     /// Runs a command on the profile and keeps it in the agents' history: its answer, and the draft it asks to open.
     fn command(&self, args: &[String]) -> (Answer, Option<Draft>) {
         let allowed = self.profile.prefs().agents.allowed();
-        let reply = cli::run(args, &*self.served.mailbox, &*self.served.organizations, allowed);
+        let reply = if args.first().is_some_and(|first| first == cli::SIGN_IN) {
+            self.sign_in.run(&args[1..], &*self.profile)
+        } else {
+            cli::run(args, &*self.served.mailbox, &*self.served.organizations, allowed)
+        };
         if let Some((done, count)) = reply.done {
             let line: String = args.join(" ").chars().take(LOGGED_CHARS).collect();
             let count = u32::try_from(count).unwrap_or(u32::MAX);

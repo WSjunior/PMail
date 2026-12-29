@@ -48,6 +48,13 @@ fn the_sign_in_page_asks_for_the_contacts_over_carddav() {
 }
 
 #[test]
+fn the_sign_in_page_asks_for_the_filters_the_mail_permission_does_not_cover() {
+    let url = oauth::authorize_url(&app(), "http://127.0.0.1:5000", "CH", "ST", "ana@gmail.com");
+
+    assert!(url.contains("auth%2Fgmail.settings.basic"), "{url}");
+}
+
+#[test]
 fn the_sign_in_page_asks_for_mail_and_calendar_with_a_refresh_token() {
     let url = oauth::authorize_url(&app(), "http://127.0.0.1:5000", "CH", "ST", "ana@gmail.com");
 

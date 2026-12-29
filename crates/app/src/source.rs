@@ -12,7 +12,7 @@ use chrono::{DateTime, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime, Tim
 use pmail_core::{Message, Section, Sender};
 use serde::{Deserialize, Serialize};
 
-pub use pmail_core::Contact;
+pub use pmail_core::{Contact, Filter, NewFilter, Terms};
 pub use pmail_store::{Account, Book, BookKind, NewAccount, Server as AccountServer, StoredContact};
 
 pub use crate::engine::Status;
@@ -59,6 +59,7 @@ pub struct Folder {
     /// 0 for a top folder.
     pub depth: u32,
     pub unread: u32,
+    pub total: u32,
     /// The folder's job (inbox, sent…), which picks its icon.
     pub role: Option<pmail_core::sync::Role>,
     /// An account's heading: its folders follow it, one level deeper.
@@ -227,6 +228,12 @@ pub trait Mailbox: Send + Sync + 'static {
     fn folder_rename(&self, id: &str, name: &str) -> Result<(), Failure>;
     /// Deletes the folder with what it holds.
     fn folder_delete(&self, id: &str) -> Result<(), Failure>;
+    /// The filters the server of the account named `account` runs on new mail, each folder by its [`Folder::id`]
+    /// (or the server's name for it, when it is not one of the account's folders).
+    fn filters(&self, account: &str) -> Result<Vec<Filter>, Failure>;
+    /// Creates a filter on the server of the account the new filter's folder is in; its id.
+    fn filter_new(&self, new: &NewFilter) -> Result<String, Failure>;
+    fn filter_delete(&self, id: &str, drop_outlook: bool) -> Result<(), Failure>;
     /// Moves whenever what the window shows changed underneath it (a sync brought mail, a body was kept): the
     /// window lists again when it does. A mailbox that never changes on its own stays at 0.
     /// One message by its id, wherever it is kept.
@@ -389,6 +396,7 @@ struct SampleState {
     /// Folders made while the app runs, and what was moved into each.
     folders: Vec<Folder>,
     filed: Vec<(String, Message)>,
+    filters: Vec<Filter>,
     events: Vec<Event>,
     next_id: u32,
 }
@@ -404,6 +412,7 @@ impl Sample {
                 trash: Vec::new(),
                 folders: Vec::new(),
                 filed: Vec::new(),
+                filters: Vec::new(),
                 events: sample_events(today),
                 next_id: 1,
             }),
@@ -439,16 +448,19 @@ impl Mailbox for Sample {
         let mut out = Vec::new();
         for (at, name) in SAMPLE_ACCOUNTS.iter().enumerate() {
             let unread = state.inbox.iter().filter(|m| m.unread && m.account == *name).count();
+            let total = state.inbox.iter().filter(|m| m.account == *name).count();
             out.push(Folder {
                 id: format!("a{}", at + 1),
                 name: (*name).to_owned(),
                 unread: u32::try_from(unread).unwrap_or(u32::MAX),
+                total: u32::try_from(total).unwrap_or(u32::MAX),
                 account: true,
                 ..Folder::default()
             });
             if at == SAMPLE_OWN {
                 out.extend(state.folders.iter().map(|f| Folder {
                     depth: f.depth + 1,
+                    total: u32::try_from(state.filed.iter().filter(|(id, _)| *id == f.id).count()).unwrap_or(u32::MAX),
                     ..f.clone()
                 }));
             }
@@ -719,6 +731,46 @@ impl Mailbox for Sample {
         let gone: Vec<String> = state.folders.drain(i..end).map(|f| f.id).collect();
         state.filed.retain(|(f, _)| !gone.contains(f));
         Ok(())
+    }
+
+    /// The sample's own folders are all of one account, and so are its filters.
+    fn filters(&self, account: &str) -> Result<Vec<Filter>, Failure> {
+        if account == SAMPLE_ACCOUNTS[SAMPLE_OWN] {
+            Ok(self.state().filters.clone())
+        } else {
+            Ok(Vec::new())
+        }
+    }
+
+    fn filter_new(&self, new: &NewFilter) -> Result<String, Failure> {
+        let mut state = self.state();
+        if !state.folders.iter().any(|f| f.id == new.folder) {
+            return Err("Pasta não encontrada".into());
+        }
+        let id = format!("filter-{}", state.next_id);
+        state.next_id += 1;
+        state.filters.push(Filter {
+            id: id.clone(),
+            name: new.name.clone(),
+            enabled: true,
+            when: new.when.clone(),
+            unless: new.unless.clone(),
+            folder: new.folder.clone(),
+            keep: new.keep,
+            also: Vec::new(),
+        });
+        Ok(id)
+    }
+
+    fn filter_delete(&self, id: &str, _: bool) -> Result<(), Failure> {
+        let mut state = self.state();
+        let before = state.filters.len();
+        state.filters.retain(|f| f.id != id);
+        if state.filters.len() == before {
+            Err("Filtro não encontrado".into())
+        } else {
+            Ok(())
+        }
     }
 }
 

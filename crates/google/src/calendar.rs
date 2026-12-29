@@ -181,16 +181,11 @@ impl Calendar {
 
     /// Sends the request `send` makes with the agent and the `Authorization` header; the body of a success.
     fn call(&self, send: impl FnOnce(&ureq::Agent, &str) -> Result<Reply, ureq::Error>) -> Result<String, Error> {
-        let bearer = format!("Bearer {}", self.auth.token()?);
-        let mut reply = send(&self.agent, &bearer).map_err(|e| Error::Http(e.to_string()))?;
-        let status = reply.status().as_u16();
-        let text = reply.body_mut().read_to_string().unwrap_or_default();
+        let (status, text) = crate::http::authorized(&self.auth, &self.agent, send)?;
         match status {
             200..=299 => Ok(text),
             401 => Err(Error::Revoked),
-            403 if text.contains("insufficientPermissions") || text.contains("ACCESS_TOKEN_SCOPE_INSUFFICIENT") => {
-                Err(Error::Scope("o Google Agenda".into()))
-            }
+            403 if crate::http::lacks_scope(&text) => Err(Error::Scope("o Google Agenda".into())),
             404 | 410 => Err(Error::NotFound),
             _ => Err(Error::Calendar(format!("HTTP {status}"))),
         }

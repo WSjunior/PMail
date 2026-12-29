@@ -8,14 +8,15 @@ use std::time::Duration;
 
 use chrono::{Local, NaiveDateTime, Offset};
 use pmail_core::sync::{Batch, RemoteFolder, Role};
-use pmail_core::{Contact, ContactBatch};
+use pmail_core::{Contact, ContactBatch, Filter, NewFilter};
 use pmail_google::auth::Auth as GoogleAuth;
 use pmail_google::calendar::{self, Calendar};
+use pmail_google::filters::Filters;
 use pmail_imap::{Auth, Imap, Outgoing, Server, Smtp, TokenSource, compose};
 use pmail_store::{FolderRow, MessageRow, Opened, Restart, StoredAttachment};
 
 use crate::body;
-use crate::remote::{Answering, Moves, Remote, RemoteBook, Synced};
+use crate::remote::{Answering, Moves, NO_FILTERS, Remote, RemoteBook, Synced};
 use crate::source::{Act, Draft, Event, Failure, NewEvent, Respond, local_time, say};
 
 /// How many of a folder's newest messages a first sync keeps; older ones come as the list scrolls down to them.
@@ -30,6 +31,7 @@ const GOOGLE_BOOK: &str = "Contatos do Google";
 /// What a Google account adds to its mail.
 struct Google {
     calendar: Calendar,
+    filters: Filters,
     contacts: pmail_carddav::Client,
     book: String,
 }
@@ -90,7 +92,8 @@ impl ImapAccount {
             organization: String::new(),
             gmail: OnceLock::new(),
             google: Some(Google {
-                calendar: Calendar::new(auth),
+                calendar: Calendar::new(auth.clone()),
+                filters: Filters::new(auth),
                 contacts: pmail_carddav::Client::new(pmail_carddav::Auth::Bearer(token.clone())),
                 book: pmail_carddav::google_book(email),
             }),
@@ -110,6 +113,13 @@ impl ImapAccount {
         self.google
             .as_ref()
             .ok_or_else(|| "Esta conta não tem calendário.".to_owned())
+    }
+
+    fn gmail_filters(&self) -> Result<&Filters, Failure> {
+        self.google
+            .as_ref()
+            .map(|google| &google.filters)
+            .ok_or_else(|| NO_FILTERS.to_owned())
     }
 
     /// Whether the server is Gmail, by its capabilities (`X-GM-EXT-1`), asked once.
@@ -306,6 +316,31 @@ impl Remote for ImapAccount {
 
     fn folder_delete(&self, folder: &FolderRow) -> Result<(), Failure> {
         self.imap.delete_folder(&folder.remote_id).map_err(say)
+    }
+
+    /// Gmail's filters name a label where IMAP names a mailbox: the same name, in modified UTF-7.
+    fn filters(&self) -> Result<Vec<Filter>, Failure> {
+        let filters = self.gmail_filters()?;
+        let mailboxes = self.folders()?;
+        let mut listed = filters.list().map_err(say)?;
+        for filter in &mut listed {
+            if let Some(mailbox) = mailboxes.iter().find(|m| pmail_imap::decoded(&m.id) == filter.folder) {
+                filter.folder.clone_from(&mailbox.id);
+            }
+        }
+        Ok(listed)
+    }
+
+    fn filter_new(&self, new: &NewFilter) -> Result<String, Failure> {
+        let new = NewFilter {
+            folder: pmail_imap::decoded(&new.folder),
+            ..new.clone()
+        };
+        self.gmail_filters()?.create(&new).map_err(say)
+    }
+
+    fn filter_delete(&self, id: &str, _: bool) -> Result<(), Failure> {
+        self.gmail_filters()?.delete(id).map_err(say)
     }
 
     fn wait(&self, timeout: Duration) -> Result<bool, Failure> {
