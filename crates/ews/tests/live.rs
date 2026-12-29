@@ -154,5 +154,5 @@ fn live_folder_uses_and_contact_phones() {
         "contacts: {}, numbers {numbers}, with a repeated one {repeated}",
         contacts.len()
     );
-    assert!(!contacts.is_empty());
+    assert_ne!(contacts.len(), 0);
 }
