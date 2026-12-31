@@ -16,6 +16,7 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use crate::accounts::Profile;
+use crate::alerts::{self, Alerts, Watch, consent};
 use crate::desktop::session::{self, Session};
 use crate::desktop::tray::{self, Tray};
 use crate::desktop::{Event, autostart};
@@ -71,6 +72,9 @@ struct Service {
     events: async_channel::Sender<Event>,
     /// The Google sign-in a command started.
     sign_in: cli::SignIn,
+    alerts: Alerts,
+    /// Held while an alert is being delivered, and by an update, which would cut the delivery short.
+    alerting: Mutex<()>,
     /// What the updates are asked.
     jobs: mpsc::Sender<Job>,
     /// Holds the profile and hears the requests, for as long as the service runs.
@@ -119,6 +123,8 @@ pub fn run(kind: Kind) -> ExitCode {
         folder,
         exe: std::env::current_exe().ok(),
         served: Served::new(profile.mailbox(), profile.clone(), profile.clone(), profile.clone()),
+        alerts: profile.alerts(),
+        alerting: Mutex::new(()),
         profile,
         windows: Windows::default(),
         session: Mutex::new(Session::here()),
@@ -135,6 +141,7 @@ pub fn run(kind: Kind) -> ExitCode {
     // A service started by the previous version is up: that one may end.
     update::report_alive();
     service.thread("pmail-updates", move |service| updates::run(service, &asked));
+    service.thread("pmail-alerts", Service::alert);
     if kind == Kind::Desktop {
         service.start_at_login();
         service.follow_session();
@@ -280,6 +287,10 @@ impl Service {
         let allowed = self.profile.prefs().agents.allowed();
         let reply = if args.first().is_some_and(|first| first == cli::SIGN_IN) {
             self.sign_in.run(&args[1..], &*self.profile)
+        } else if cli::alerts::changes(args) && !consent::taken(&self.folder, args) {
+            cli::alerts::unproved()
+        } else if cli::alerts::takes(args) {
+            cli::alerts::run(args, &self.alerts, chrono::Local::now().timestamp())
         } else {
             cli::run(args, &*self.served.mailbox, &*self.served.organizations, allowed)
         };
@@ -389,6 +400,32 @@ impl Service {
                 std::thread::sleep(TRAY_AGAIN);
             }
         });
+    }
+
+    /// Checks the mail each sync brings against the person's alerts, and delivers them, with or without a window or a
+    /// tray.
+    fn alert(self: &Arc<Self>) {
+        let mut watch = Watch::default();
+        let mut seen = None;
+        let mut next = None;
+        if let Err(error) = self.alerts.start() {
+            eprintln!("pmail: the alerts did not start: {error}");
+        }
+        loop {
+            std::thread::sleep(WATCH);
+            let version = self.profile.store().version();
+            let clock = || chrono::Local::now().timestamp();
+            if seen == Some(version) && next.is_none_or(|next| next > clock()) {
+                continue;
+            }
+            let _delivering = lock(&self.alerting);
+            // With the profile let go, the alerts are the next service's.
+            if lock(&self.serving).is_none() {
+                continue;
+            }
+            seen = Some(version);
+            next = watch.pass(&self.alerts, &alerts::Programs, &clock);
+        }
     }
 
     /// Follows the store: the tray's unread count, and a notification for each message a sync brings into an inbox

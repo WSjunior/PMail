@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use chrono::NaiveDateTime;
 use pmail_core::sync::{Batch, RemoteFolder};
-use pmail_core::{Contact, ContactBatch, ContactPhones, Filter, FolderUse, NewFilter, Repeat};
+use pmail_core::{Contact, ContactBatch, ContactPhones, Filter, FolderUse, NewFilter, Origin, Repeat};
 use pmail_store::{FolderRow, MessageRow, Opened, Restart};
 
 use crate::source::{Act, Draft, Event, Failure, NewEvent};
@@ -68,6 +68,11 @@ pub trait Remote: Send + Sync + 'static {
     }
     /// A message's page, recipients and attachments.
     fn open(&self, folder: &FolderRow, message: &MessageRow) -> Result<Opened, Failure>;
+    /// Who a message is from and to, and what the server found of its sender: what a sync's headers may lack.
+    fn origin(&self, folder: &FolderRow, message: &MessageRow) -> Result<Origin, Failure> {
+        let _ = (folder, message);
+        Err("Esta conta não informa a origem das mensagens.".into())
+    }
     fn attachment(&self, folder: &FolderRow, message: &MessageRow, id: &str) -> Result<Vec<u8>, Failure>;
     /// Does `act` to messages of one folder; the ids they have afterwards in the same order, empty for one deleted
     /// or one whose new id the server did not say.

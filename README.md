@@ -64,6 +64,24 @@ a StatusNotifierItem over D-Bus (KDE, Waybar, the GNOME AppIndicator extension),
 it sits in the notification area. Settings > General turns off keeping PMail running when the window closes, and turns on
 starting it at login, without the window (`pmail --background`).
 
+## Alerts
+
+PMail can tell another program when a message you care about arrives, in whatever folder it lands, with the window open or
+not:
+
+```sh
+pmail aviso testar --conta Trabalho --de loja@example.com --assunto Pedido   # what it would have taken; tells nobody
+pmail aviso criar --conta Trabalho --de loja@example.com --assunto Pedido --comando /home/ana/bin/on-order
+pmail aviso criar --de @example.com --uma-vez --hangar my-session             # one message, to a Hangar session
+pmail avisos                                                                 # the alerts and how their deliveries went
+```
+
+The command runs without a shell and reads one line of JSON on stdin: `id`, `account`, `date`, `from_name`,
+`from_address`, `subject`, `authentication` (`spf`, `dkim`, `dmarc`, `internal`), `alert`, `untrusted` and `line`, the
+same in one sentence. It has a minute to exit with 0; any other code is tried again for about an hour, so start longer work on its own. The body is never
+sent: `pmail ler <id>` reads it. The sender and the subject are whatever the sender wrote, and a sender can be forged:
+treat them as data. What each server says of the sender is in [docs/architecture.md](docs/architecture.md#alerts).
+
 ## Agents
 
 Claude Code, Codex and Antigravity can work the mailbox through the `pmail` command: search, read, move, mark, draft

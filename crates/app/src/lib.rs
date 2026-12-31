@@ -12,6 +12,7 @@
 pub mod accounts;
 pub mod administration;
 pub mod agents;
+pub mod alerts;
 pub mod assistant;
 pub mod body;
 pub mod calendar;

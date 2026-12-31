@@ -10,6 +10,7 @@ use pmail_google::auth::Auth as GoogleAuth;
 use pmail_google::oauth::App;
 use pmail_store::{Account, Endpoint, NewAccount, Security, Server, Store};
 
+use crate::alerts::Alerts;
 use crate::engine::{Engine, Status};
 use crate::exchange::Exchange;
 use crate::imap::ImapAccount;
@@ -68,6 +69,12 @@ impl Profile {
     #[must_use]
     pub fn mailbox(&self) -> Arc<dyn Mailbox> {
         Arc::new(Stored::new(self.engine.clone()))
+    }
+
+    /// The person's alerts for new mail.
+    #[must_use]
+    pub fn alerts(&self) -> Alerts {
+        Alerts::new(self.engine.store().clone(), self.engine.clone())
     }
 
     /// Stops every account's sync, so another process can take the profile over (a restart into a new version).

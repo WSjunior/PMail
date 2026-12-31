@@ -305,6 +305,26 @@ impl Imap {
         })
     }
 
+    /// The message's headers, without marking it read.
+    ///
+    /// # Errors
+    /// As [`Imap::raw`].
+    pub fn headers(&self, folder: &str, uid: &str) -> Result<Vec<u8>, Error> {
+        let uid = number(uid)?;
+        self.with(|link| {
+            link.enter(folder, false)?;
+            let fetches = link
+                .session
+                .uid_fetch(uid.to_string(), "(UID BODY.PEEK[HEADER])")
+                .map_err(imap_error)?;
+            fetches
+                .iter()
+                .filter(|f| f.uid == Some(uid))
+                .find_map(|f| f.header().map(<[u8]>::to_vec))
+                .ok_or(Error::NotFound)
+        })
+    }
+
     /// Marks messages read or unread and flagged or not; `None` leaves that flag alone.
     ///
     /// # Errors

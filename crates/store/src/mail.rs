@@ -159,11 +159,11 @@ fn folder(r: &Row<'_>) -> rusqlite::Result<FolderRow> {
     })
 }
 
-const MESSAGE: &str = "m.id, m.folder_id, m.account_id, m.remote_id, m.message_id, m.from_name, m.from_address, \
-     m.to_addrs, m.cc_addrs, m.reply_to, m.subject, m.preview, m.received, m.unread, m.flagged, m.has_attachment, \
+pub(crate) const MESSAGE: &str = "m.id, m.folder_id, m.account_id, m.remote_id, m.message_id, m.from_name, m.from_address, m.to_addrs, \
+     m.cc_addrs, m.reply_to, m.subject, m.preview, m.received, m.unread, m.flagged, m.has_attachment, \
      m.attachment_name, m.attachment_size, m.size";
 
-fn message(r: &Row<'_>) -> rusqlite::Result<MessageRow> {
+pub(crate) fn message(r: &Row<'_>) -> rusqlite::Result<MessageRow> {
     Ok(MessageRow {
         id: r.get(0)?,
         folder_id: r.get(1)?,
@@ -187,13 +187,50 @@ fn message(r: &Row<'_>) -> rusqlite::Result<MessageRow> {
     })
 }
 
+/// Whether a message not kept before is new mail.
+#[derive(Debug, Clone, Copy, Default)]
+struct News {
+    /// For the notifications: a sync of a primed folder brought it.
+    fresh: bool,
+    /// For the alerts, which check it ([`Store::alert_candidates`]).
+    alerting: bool,
+}
+
+/// What the alerts look at in the batch being applied to a folder.
+struct Watched {
+    /// An alert is on for the folder's account, and the folder is one mail arrives in.
+    on: bool,
+    /// The folder is up to date but for this batch: all it brings is new.
+    primed: bool,
+    /// While it fills: from when on what it brings is new.
+    since: Option<i64>,
+    /// When the account was added: what is older was in it already, and is not new for being moved.
+    added: i64,
+}
+
+/// How far the server's clock may be behind this one, in seconds.
+pub const CLOCK_SLACK: i64 = 120;
+
+impl Watched {
+    fn takes(&self, h: &Header) -> bool {
+        let after = |at: i64| h.received == 0 || h.received >= at - CLOCK_SLACK;
+        self.on
+            && if self.primed {
+                after(self.added)
+            } else {
+                self.since.is_some_and(after)
+            }
+    }
+}
+
 /// Writes a message's headers into a folder, keeping what a body already filled in when the server sends them
-/// empty; its id. A message not kept before is `fresh` as given: new mail when a sync of a primed folder brings it.
-fn upsert(tx: &Transaction<'_>, folder_id: i64, account_id: i64, h: &Header, fresh: bool) -> rusqlite::Result<i64> {
+/// empty; its id. A message not kept before is new mail as `news` says.
+fn upsert(tx: &Transaction<'_>, folder_id: i64, account_id: i64, h: &Header, news: News) -> rusqlite::Result<i64> {
     let id: i64 = tx.query_row(
-        "INSERT INTO messages (folder_id, account_id, remote_id, message_id, from_name, from_address, to_addrs,
-             cc_addrs, reply_to, subject, preview, received, unread, flagged, has_attachment, size, fresh)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+        "INSERT INTO messages (id, folder_id, account_id, remote_id, message_id, from_name, from_address, to_addrs,
+             cc_addrs, reply_to, subject, preview, received, unread, flagged, has_attachment, size, fresh, alerting)
+         VALUES ((SELECT MAX(l.id, COALESCE((SELECT MAX(id) FROM messages), 0)) + 1 FROM last_message l),
+             ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
          ON CONFLICT (folder_id, remote_id) DO UPDATE SET
              message_id = excluded.message_id, from_name = excluded.from_name,
              from_address = excluded.from_address,
@@ -222,7 +259,8 @@ fn upsert(tx: &Transaction<'_>, folder_id: i64, account_id: i64, h: &Header, fre
             h.flagged,
             h.has_attachment,
             i64::try_from(h.size).unwrap_or(i64::MAX),
-            fresh
+            news.fresh,
+            news.alerting
         ],
         |r| r.get(0),
     )?;
@@ -276,6 +314,11 @@ impl Store {
             q.query_map([account_id], |r| Ok((r.get(0)?, r.get(1)?)))?
                 .collect::<Result<_, _>>()?
         };
+        let in_step: Option<i64> = tx.query_row(
+            "SELECT MAX(synced) FROM folders WHERE account_id = ?1",
+            [account_id],
+            |r| r.get(0),
+        )?;
         let mut changes = 0;
         let mut ids = HashMap::new();
         for (position, &(n, depth)) in order.iter().enumerate() {
@@ -296,9 +339,9 @@ impl Store {
                     changes += 1;
                     tx.query_row(
                     "INSERT INTO folders (account_id, remote_id, parent_remote, name, role, position, depth, unread,
-                         total)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) RETURNING id",
-                    params![account_id, f.id, f.parent, f.name, role, position, depth, f.unread, f.total],
+                         total, news_since)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) RETURNING id",
+                    params![account_id, f.id, f.parent, f.name, role, position, depth, f.unread, f.total, in_step],
                     |r| r.get(0),
                 )?
                 };
@@ -414,6 +457,28 @@ impl Store {
         // Only a sync's own batches bring new mail, and only into a folder whose first sync is done: a fill, a sync
         // started over and older messages fetched below the kept ones are mail that was already there.
         let fresh = primed && restart.is_none() && matches!(over, Over::Any);
+        if restart.is_some() {
+            // What reached the server since the folder was last in step is new, though the whole folder comes again.
+            tx.execute(
+                "UPDATE folders SET news_since = CASE primed WHEN 1 THEN synced ELSE news_since END WHERE id = ?1",
+                [folder_id],
+            )?;
+        }
+        let watched = tx.query_row(
+            "SELECT COALESCE(f.role, '') NOT IN ('sent', 'drafts') AND EXISTS (SELECT 1 FROM alerts a
+                 WHERE a.active = 1 AND (a.account_id IS NULL OR a.account_id = f.account_id)),
+                 f.news_since, c.created
+             FROM folders f JOIN accounts c ON c.id = f.account_id WHERE f.id = ?1",
+            [folder_id],
+            |r| {
+                Ok(Watched {
+                    on: r.get::<_, bool>(0)? && matches!(over, Over::Any),
+                    primed: fresh,
+                    since: r.get(1)?,
+                    added: r.get(2)?,
+                })
+            },
+        )?;
         let mut gone = 0;
         match restart {
             Some(Restart::SameIds) => {
@@ -430,7 +495,11 @@ impl Store {
         for change in &batch.changes {
             match change {
                 Change::Upsert(h) => {
-                    upsert(&tx, folder_id, account_id, h, fresh)?;
+                    let news = News {
+                        fresh,
+                        alerting: watched.takes(h),
+                    };
+                    upsert(&tx, folder_id, account_id, h, news)?;
                 }
                 Change::Flags { id, unread, flagged } => {
                     tx.execute(
@@ -611,10 +680,12 @@ impl Store {
             has_attachment: row.has_attachment,
             size: row.size,
         };
-        let moved = upsert(&tx, folder_id, row.account_id, &header, false)?;
+        let moved = upsert(&tx, folder_id, row.account_id, &header, News::default())?;
         tx.execute(
-            "UPDATE messages SET attachment_name = ?2, attachment_size = ?3 WHERE id = ?1",
-            params![moved, row.attachment_name, row.attachment_size],
+            "UPDATE messages SET attachment_name = ?2, attachment_size = ?3,
+                 alerting = (SELECT o.alerting FROM messages o WHERE o.id = ?4)
+             WHERE id = ?1",
+            params![moved, row.attachment_name, row.attachment_size, id],
         )?;
         tx.execute(
             "INSERT OR REPLACE INTO bodies (message_id, html, attachments, fetched)

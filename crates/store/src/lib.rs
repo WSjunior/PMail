@@ -6,6 +6,7 @@
 //!   Thunderbird's `logins.json` is with `key4.db` ([`logins`]);
 //! - every account's folders, the headers of its messages, the bodies already opened or prefetched, the sync state
 //!   each folder resumes from, and a full-text index ([`mail`]);
+//! - the alerts for new mail and what each one told ([`alerts`]);
 //! - the address books and their contacts ([`contacts`]);
 //! - the settings that are not an account's ([`Store::pref`]).
 //!
@@ -14,6 +15,7 @@
 
 pub mod accounts;
 pub mod activity;
+pub mod alerts;
 pub mod contacts;
 mod crypto;
 pub mod logins;
@@ -28,6 +30,7 @@ use rusqlite::{Connection, OptionalExtension as _, params};
 
 pub use accounts::{Account, Endpoint, Kind, NewAccount, Security, Server};
 pub use activity::Activity;
+pub use alerts::{Alert, Delivery, NewAlert, Outcome, Record};
 pub use contacts::{Book, BookKind, Completion, StoredContact};
 pub use mail::{FolderRow, MessageRow, Opened, Query, Restart, StoredAttachment};
 

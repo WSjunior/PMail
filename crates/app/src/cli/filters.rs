@@ -54,7 +54,7 @@ fn line(filter: &Filter, account: &str, folders: &[Folder]) -> String {
     format!("{}\t{account}\t{name}{off}\t{}\t{to}", filter.id, conditions.join("; "))
 }
 
-fn said(terms: &Terms, prefix: &str) -> Vec<String> {
+pub(super) fn said(terms: &Terms, prefix: &str) -> Vec<String> {
     [("de", &terms.from), ("para", &terms.to), ("assunto", &terms.subject)]
         .into_iter()
         .filter(|(_, words)| !words.is_empty())
