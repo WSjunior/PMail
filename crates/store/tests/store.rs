@@ -1,8 +1,8 @@
 //! The store through its public API, on a database in memory or in a temporary folder.
 
 use pmail_core::sync::{Batch, Change, Header, RemoteFolder, Role};
-use pmail_core::{Contact, ContactBatch, ContactChange, RemoteContact};
-use pmail_store::{BookKind, NewAccount, Opened, Query, Restart, Server, Store, StoredAttachment};
+use pmail_core::{Conditions, Contact, ContactBatch, ContactChange, RemoteContact, Target, Terms};
+use pmail_store::{BookKind, NewAccount, NewAlert, Opened, Outcome, Query, Restart, Server, Store, StoredAttachment};
 
 fn store() -> Store {
     Store::in_memory().unwrap()
@@ -1052,4 +1052,275 @@ fn the_agents_activity_lists_the_newest_first() {
     let lines: Vec<String> = store.activity(10).unwrap().into_iter().map(|a| a.line).collect();
 
     assert_eq!(lines, ["rascunho --responder 9", "buscar a"]);
+}
+
+fn alert(account_id: Option<i64>, once: bool) -> NewAlert {
+    NewAlert {
+        account_id,
+        name: "Pedidos".into(),
+        conditions: Conditions {
+            when: Terms {
+                subject: vec!["pedido".into()],
+                ..Terms::default()
+            },
+            ..Conditions::default()
+        },
+        target: Target::Hangar { session: "loja".into() },
+        once,
+        created: 0,
+    }
+}
+
+fn candidates(store: &Store) -> Vec<String> {
+    store
+        .alert_candidates()
+        .unwrap()
+        .into_iter()
+        .map(|m| m.remote_id)
+        .collect()
+}
+
+/// An account in step with its server, with an inbox, Sent and a folder of the person's, and an alert on it.
+fn watched() -> (Store, i64, impl Fn(&Store, &str) -> i64) {
+    let store = store();
+    let account = exchange(&store);
+    store
+        .replace_folders(
+            account,
+            &[
+                remote("in", None, Some(Role::Inbox)),
+                remote("sent", None, Some(Role::Sent)),
+                remote("filed", None, None),
+            ],
+        )
+        .unwrap();
+    let id = move |store: &Store, name: &str| {
+        let all = store.folders(Some(account)).unwrap();
+        all.into_iter().find(|f| f.remote_id == name).unwrap().id
+    };
+    for name in ["in", "sent", "filed"] {
+        let folder = id(&store, name);
+        store.apply(folder, &upserts(&[("old", 10)], "s1")).unwrap();
+    }
+    store.add_alert(&alert(Some(account), false)).unwrap();
+    (store, account, id)
+}
+
+/// Long after any test runs: what the server received since the folder was last in step.
+const LATER: i64 = 32_000_000_000;
+
+#[test]
+fn an_alert_reads_back_as_it_was_kept() {
+    let store = store();
+    let account = exchange(&store);
+    let new = alert(Some(account), true);
+
+    let id = store.add_alert(&new).unwrap();
+
+    let kept = store.alerts().unwrap();
+    assert_eq!((kept[0].id, &kept[0].alert, kept[0].active), (id, &new, true));
+}
+
+#[test]
+fn new_mail_in_any_folder_but_sent_waits_for_the_alerts() {
+    let (store, _, id) = watched();
+    for (folder, message) in [("in", "a"), ("sent", "b"), ("filed", "c")] {
+        store
+            .apply(id(&store, folder), &upserts(&[(message, LATER)], "s2"))
+            .unwrap();
+    }
+
+    assert_eq!(candidates(&store), ["a", "c"]);
+}
+
+#[test]
+fn nothing_waits_while_no_alert_is_on_for_the_account() {
+    let store = store();
+    let account = exchange(&store);
+    let other = exchange(&store);
+    let folder = inbox(&store, account);
+    store.add_alert(&alert(Some(other), false)).unwrap();
+    store.apply(folder, &upserts(&[("old", 10)], "s1")).unwrap();
+    store.apply(folder, &upserts(&[("new", LATER)], "s2")).unwrap();
+
+    assert_eq!(candidates(&store), Vec::<String>::new());
+}
+
+#[test]
+fn the_first_sync_of_an_account_is_no_news_to_the_alerts() {
+    let store = store();
+    store.add_alert(&alert(None, false)).unwrap();
+    let account = exchange(&store);
+    let folder = inbox(&store, account);
+    store.apply(folder, &upserts(&[("a", LATER)], "s1")).unwrap();
+
+    assert_eq!(candidates(&store), Vec::<String>::new());
+}
+
+#[test]
+fn a_folder_new_on_the_server_brings_only_what_arrived_since_the_last_sync() {
+    let (store, account, _) = watched();
+    let mut folders = vec![
+        remote("in", None, Some(Role::Inbox)),
+        remote("sent", None, Some(Role::Sent)),
+        remote("filed", None, None),
+    ];
+    folders.push(remote("filter", None, None));
+    store.replace_folders(account, &folders).unwrap();
+    let all = store.folders(Some(account)).unwrap();
+    let new = all.iter().find(|f| f.remote_id == "filter").unwrap().id;
+    store
+        .apply(new, &upserts(&[("filed-now", LATER), ("moved-here", 5)], "f1"))
+        .unwrap();
+
+    assert_eq!(candidates(&store), ["filed-now"]);
+}
+
+#[test]
+fn a_sync_started_over_brings_only_what_arrived_meanwhile() {
+    for restart in [Restart::SameIds, Restart::NewIds] {
+        let (store, _, id) = watched();
+        let batch = upserts(&[("old-again", 10), ("meanwhile", LATER)], "r1");
+        store.apply_restarted(id(&store, "in"), &batch, restart).unwrap();
+
+        assert_eq!(candidates(&store), ["meanwhile"], "{restart:?}");
+    }
+}
+
+#[test]
+fn mail_from_before_the_account_was_added_is_not_new_for_being_moved() {
+    let (store, _, id) = watched();
+    store
+        .apply(id(&store, "filed"), &upserts(&[("moved", 20)], "s2"))
+        .unwrap();
+
+    assert_eq!(candidates(&store), Vec::<String>::new());
+}
+
+#[test]
+fn a_message_id_is_never_given_to_another_message() {
+    let (store, _, id) = watched();
+    store.apply(id(&store, "in"), &upserts(&[("a", LATER)], "s2")).unwrap();
+    let told = store.alert_candidates().unwrap()[0].id;
+    store.remove_messages(&[told]).unwrap();
+
+    store.apply(id(&store, "in"), &upserts(&[("b", LATER)], "s3")).unwrap();
+
+    assert!(store.alert_candidates().unwrap()[0].id > told);
+}
+
+#[test]
+fn an_alert_with_many_deliveries_does_not_hold_another_back() {
+    let (store, account, id) = watched();
+    let busy = store.alerts().unwrap()[0].id;
+    let other = store.add_alert(&alert(Some(account), false)).unwrap();
+    store
+        .apply(
+            id(&store, "in"),
+            &upserts(&[("a", LATER), ("b", LATER), ("c", LATER)], "s2"),
+        )
+        .unwrap();
+    let waiting = store.alert_candidates().unwrap();
+    for (n, message) in waiting.iter().enumerate() {
+        let mut notices = vec![(busy, "\"busy\"".to_owned())];
+        if n == 2 {
+            notices.push((other, "\"other\"".to_owned()));
+        }
+        store.settle_alerts(message, &notices, 100).unwrap();
+    }
+    let first = store.take_delivery(100).unwrap().unwrap();
+    store
+        .finish_delivery(first.id, &Outcome::Failed("parado".into()), 160)
+        .unwrap();
+
+    assert_eq!(first.notice, "\"busy\"");
+    assert_eq!(store.take_delivery(160).unwrap().unwrap().notice, "\"other\"");
+}
+
+#[test]
+fn a_message_moved_here_before_its_check_still_waits() {
+    let (store, _, id) = watched();
+    store.apply(id(&store, "in"), &upserts(&[("a", LATER)], "s2")).unwrap();
+    let message = store.alert_candidates().unwrap()[0].id;
+
+    store.move_message(message, id(&store, "filed"), "moved").unwrap();
+
+    assert_eq!(candidates(&store), ["moved"]);
+}
+
+#[test]
+fn a_message_is_told_once_per_alert_though_it_is_listed_again() {
+    let (store, _, id) = watched();
+    let alert = store.alerts().unwrap()[0].id;
+    let named = |remote: &str| {
+        let mut batch = upserts(&[(remote, LATER)], remote);
+        if let Change::Upsert(h) = &mut batch.changes[0] {
+            h.message_id = "one@example.com".into();
+        }
+        batch
+    };
+    for (folder, remote) in [("in", "a"), ("filed", "b")] {
+        store.apply(id(&store, folder), &named(remote)).unwrap();
+        let message = store.alert_candidates().unwrap().remove(0);
+        store.settle_alerts(&message, &[(alert, "{}".into())], 100).unwrap();
+    }
+
+    assert_eq!(store.alert_record(alert).unwrap().waiting, 1);
+    assert_eq!(candidates(&store), Vec::<String>::new());
+}
+
+#[test]
+fn a_one_time_alert_takes_only_its_first_message() {
+    let (store, account, id) = watched();
+    let once = store.add_alert(&alert(Some(account), true)).unwrap();
+    store
+        .apply(id(&store, "in"), &upserts(&[("a", LATER), ("b", LATER + 1)], "s2"))
+        .unwrap();
+    for message in store.alert_candidates().unwrap() {
+        store.settle_alerts(&message, &[(once, "{}".into())], 100).unwrap();
+    }
+
+    assert_eq!(store.alert_record(once).unwrap().waiting, 1);
+    assert!(!store.alerts().unwrap().iter().any(|a| a.id == once && a.active));
+}
+
+#[test]
+fn a_delivery_waits_for_its_next_try_and_keeps_why_it_failed() {
+    let (store, _, id) = watched();
+    let alert = store.alerts().unwrap()[0].id;
+    store.apply(id(&store, "in"), &upserts(&[("a", LATER)], "s2")).unwrap();
+    let message = store.alert_candidates().unwrap().remove(0);
+    store.settle_alerts(&message, &[(alert, "{}".into())], 100).unwrap();
+    let first = store.take_delivery(100).unwrap().unwrap();
+    let retry = Outcome::Retry {
+        at: 130,
+        why: "fora do ar".into(),
+    };
+    store.finish_delivery(first.id, &retry, 100).unwrap();
+
+    assert_eq!(store.take_delivery(129).unwrap(), None);
+    assert_eq!(store.alert_record(alert).unwrap().error, "fora do ar");
+    let second = store.take_delivery(130).unwrap().unwrap();
+    assert_eq!(second.attempts, 2);
+    store.finish_delivery(second.id, &Outcome::Delivered, 131).unwrap();
+    let record = store.alert_record(alert).unwrap();
+    assert_eq!(
+        (record.delivered, record.last, record.error.as_str()),
+        (1, Some(131), "")
+    );
+}
+
+#[test]
+fn a_delivery_cut_short_is_not_taken_again() {
+    let (store, _, id) = watched();
+    let alert = store.alerts().unwrap()[0].id;
+    store.apply(id(&store, "in"), &upserts(&[("a", LATER)], "s2")).unwrap();
+    let message = store.alert_candidates().unwrap().remove(0);
+    store.settle_alerts(&message, &[(alert, "{}".into())], 100).unwrap();
+    store.take_delivery(100).unwrap();
+
+    store.end_interrupted_deliveries("interrompida").unwrap();
+
+    assert_eq!(store.take_delivery(i64::MAX).unwrap(), None);
+    assert_eq!(store.alert_record(alert).unwrap().failed, 1);
 }

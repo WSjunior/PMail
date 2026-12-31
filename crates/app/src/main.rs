@@ -48,6 +48,14 @@ fn command(args: &[String]) -> ExitCode {
         eprintln!("erro: não há pasta de perfil (HOME ou APPDATA)");
         return ExitCode::FAILURE;
     };
+    if cli::alerts::changes(args) {
+        if std::env::var_os(pmail_app::assistant::ENV).is_some() {
+            eprintln!("erro: o assistente do PMail não cria nem apaga avisos; use pmail aviso num terminal");
+            return ExitCode::FAILURE;
+        }
+        // The service is what refuses, when it finds nothing.
+        let _ = std::fs::create_dir_all(&folder).and_then(|()| pmail_app::alerts::consent::leave(&folder, args));
+    }
     match link::command(&folder, args) {
         Ok(answer) if answer.ok => {
             println!("{}", answer.text);

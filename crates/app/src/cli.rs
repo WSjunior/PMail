@@ -6,6 +6,7 @@
 //! subject. Ids are the ones every other command takes.
 
 pub mod admin;
+pub mod alerts;
 mod filters;
 mod phones;
 mod sign_in;
@@ -93,6 +94,17 @@ a janela; só pmail sem comando, rascunho e enviar sem permissão de envio abrem
                                        guarda na pasta o que chegar: opção repetida é \"ou\", opções
                                        diferentes são \"e\"; vale na conta da pasta
   pmail filtro apagar <id>...          tira o filtro; as mensagens ficam onde estão
+  pmail avisos                         avisos que o PMail dá a outro programa quando chega mensagem, e as entregas
+  pmail aviso criar [--conta C] [--de A]... [--para A]... [--assunto S]...
+                    [--exceto-de A]... [--exceto-para A]... [--exceto-assunto S]...
+                    [--nome N] [--uma-vez] (--hangar <sessão> | --comando <programa> [argumento]...)
+                                       condições como as do filtro, em qualquer pasta. --hangar manda uma linha
+                                       à sessão; --comando, sempre por último, roda o programa sem shell, com
+                                       os dados da mensagem em JSON na entrada padrão; ele tem um minuto
+                                       para sair com 0, e outra saída é tentada de novo por cerca de uma hora
+  pmail aviso testar <id>|<condições> [-n 20]
+                                       mensagens da caixa que o aviso pegaria, sem avisar ninguém
+  pmail aviso apagar <id>...
   pmail contatos duplicados <conta>    telefones repetidos no mesmo contato: o que fica e o que sai (não altera)
   pmail contatos limpar <id>...        tira os repetidos desses contatos e confere que o resto não mudou
   pmail entrar <conta>                 refaz o login de uma conta Google: responde o endereço para abrir
@@ -124,8 +136,26 @@ const READ_CHARS: usize = 4000;
 
 /// The commands [`run`] knows.
 const COMMANDS: &[&str] = &[
-    "contas", "pastas", "pasta", "contatos", "filtros", "filtro", "listar", "buscar", "ler", "mover", "arquivar",
-    "apagar", "marcar", "rascunho", "enviar", "agenda", "admin", SIGN_IN,
+    "contas",
+    "pastas",
+    "pasta",
+    "contatos",
+    "filtros",
+    "filtro",
+    "listar",
+    "buscar",
+    "ler",
+    "mover",
+    "arquivar",
+    "apagar",
+    "marcar",
+    "rascunho",
+    "enviar",
+    "agenda",
+    "admin",
+    SIGN_IN,
+    alerts::LIST,
+    alerts::ONE,
 ];
 
 /// The command [`SignIn`] runs, on the accounts rather than the mailbox.
@@ -214,7 +244,12 @@ struct Args {
 
 impl Args {
     /// Options that take no value.
-    const FLAGS: [&str; 3] = ["--nao-lidas", "--manter-na-entrada", "--descartar-regras-do-outlook"];
+    const FLAGS: [&str; 4] = [
+        "--nao-lidas",
+        "--manter-na-entrada",
+        "--descartar-regras-do-outlook",
+        alerts::ONCE,
+    ];
 
     fn parse(args: &[String]) -> Self {
         let mut parsed = Self::default();

@@ -18,7 +18,7 @@ Account settings, sign-in tokens and any mail PMail keeps offline stay on your c
 
 ## What PMail shares
 
-Nothing. PMail sends no data to its developer or to anyone else: no analytics, no telemetry, no advertising. Your data only travels between your computer and your own account's servers.
+Nothing. PMail sends no data to its developer or to anyone else: no analytics, no telemetry, no advertising. Your data only travels between your computer and your own account's servers. If you create an alert, PMail gives the sender, subject and date of the messages it matches to the program you chose, on your computer.
 
 ## Google API Services
 

@@ -86,3 +86,33 @@ fn a_message_gone_from_the_server_cannot_be_opened() {
         Err(Error::Server(m)) if m.contains("not found")
     ));
 }
+
+fn origin_reply(from: &str) -> String {
+    format!(
+        r#"<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><m:GetItemResponse xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages" xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types"><m:ResponseMessages><m:GetItemResponseMessage ResponseClass="Success"><m:ResponseCode>NoError</m:ResponseCode><m:Items><t:Message><t:InternetMessageHeaders><t:InternetMessageHeader HeaderName="Received">from relay</t:InternetMessageHeader><t:InternetMessageHeader HeaderName="X-MS-Exchange-Organization-SenderIdResult">Pass</t:InternetMessageHeader><t:InternetMessageHeader HeaderName="X-MS-Exchange-Organization-PRD">example.com</t:InternetMessageHeader></t:InternetMessageHeaders><t:ExtendedProperty><t:ExtendedFieldURI PropertyTag="0x5d02" PropertyType="String"/><t:Value>dani@example.com</t:Value></t:ExtendedProperty><t:ToRecipients><t:Mailbox><t:Name>Ana</t:Name><t:EmailAddress>ana@example.com</t:EmailAddress><t:RoutingType>SMTP</t:RoutingType></t:Mailbox></t:ToRecipients><t:From><t:Mailbox>{from}</t:Mailbox></t:From></t:Message></m:Items></m:GetItemResponseMessage></m:ResponseMessages></m:GetItemResponse></s:Body></s:Envelope>"#
+    )
+}
+
+#[test]
+fn a_messages_origin_has_its_sender_recipients_and_the_servers_check() {
+    let from = "<t:EmailAddress>bia@example.com</t:EmailAddress><t:RoutingType>SMTP</t:RoutingType>";
+    let client = Client::with_transport(move |_: &str| Ok(origin_reply(from)));
+
+    let origin = client.origin("AAMk-one").unwrap();
+
+    assert_eq!(
+        (origin.from.as_str(), origin.to.as_str()),
+        ("bia@example.com", "ana@example.com")
+    );
+    assert_eq!(origin.authentication.spf.as_deref(), Some("pass"));
+}
+
+#[test]
+fn a_sender_of_the_organization_is_named_by_the_smtp_address() {
+    let from = "<t:EmailAddress>/O=EX/CN=DANI</t:EmailAddress><t:RoutingType>EX</t:RoutingType>";
+
+    assert_eq!(
+        open::parse_origin(&origin_reply(from)).unwrap().from,
+        "dani@example.com"
+    );
+}

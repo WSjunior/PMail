@@ -1,7 +1,7 @@
 //! Opening a message: one `GetItem` for the HTML body, its attachments and its recipients, what a sync's headers
 //! lack.
 
-use pmail_core::Attachment;
+use pmail_core::{Attachment, Authentication, Checker, Origin};
 use roxmltree::Node;
 
 use crate::soap::{self, TYPES, child, is, text};
@@ -64,6 +64,51 @@ pub fn parse_message(xml: &str) -> Result<(Opened, Vec<String>), Error> {
         html: body.html,
     };
     Ok((opened, body.inline))
+}
+
+/// The address of the mailbox a message is from (`PidTagSentRepresentingSmtpAddress`), which Exchange keeps for a
+/// sender of its own even where it names them by their internal address.
+const FROM_SMTP: &str = r#"<t:ExtendedFieldURI PropertyTag="0x5D02" PropertyType="String"/>"#;
+
+/// The message's sender, recipients and headers, without its body.
+#[must_use]
+pub fn get_origin(id: &str) -> String {
+    soap::envelope(&format!(
+        r#"<m:GetItem><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties><t:FieldURI FieldURI="item:InternetMessageHeaders"/><t:FieldURI FieldURI="message:From"/><t:FieldURI FieldURI="message:Sender"/><t:FieldURI FieldURI="message:ToRecipients"/><t:FieldURI FieldURI="message:CcRecipients"/>{FROM_SMTP}</t:AdditionalProperties></m:ItemShape><m:ItemIds>{}</m:ItemIds></m:GetItem>"#,
+        soap::item_ids(&[id.to_owned()])
+    ))
+}
+
+/// What [`get_origin`] was answered.
+///
+/// # Errors
+/// As [`parse_message`].
+pub fn parse_origin(xml: &str) -> Result<Origin, Error> {
+    let doc = soap::parse(xml)?;
+    let item = soap::first_item(&doc)?;
+    let headers: Vec<(String, String)> = child(&item, "InternetMessageHeaders")
+        .into_iter()
+        .flat_map(|all| all.children())
+        .filter(|n| is(n, TYPES, "InternetMessageHeader"))
+        .map(|n| (n.attribute("HeaderName").unwrap_or_default().to_owned(), text(&n)))
+        .collect();
+    let from = ["From", "Sender"]
+        .iter()
+        .find(|name| child(&item, name).is_some())
+        .map_or_default(|name| addresses(&item, name));
+    let from = if from.is_empty() {
+        child(&item, "ExtendedProperty")
+            .and_then(|p| child(&p, "Value"))
+            .map_or_default(|v| text(&v))
+    } else {
+        from
+    };
+    Ok(Origin {
+        authentication: Authentication::read(Checker::Exchange, &headers, &from),
+        from,
+        to: addresses(&item, "ToRecipients"),
+        cc: addresses(&item, "CcRecipients"),
+    })
 }
 
 /// Whether the attachment is part of the body rather than a file: marked inline, or a picture the HTML shows by

@@ -171,6 +171,45 @@ CREATE TABLE activity (
 );
 CREATE INDEX activity_by_time ON activity (at);
 ",
+    r"
+-- The person's alerts for new mail.
+CREATE TABLE alerts (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id INTEGER REFERENCES accounts (id) ON DELETE CASCADE, -- none: every account
+    name       TEXT    NOT NULL,
+    conditions TEXT    NOT NULL,                -- JSON: {when, unless}
+    target     TEXT    NOT NULL,                -- JSON: a command or a Hangar session
+    once       INTEGER NOT NULL,
+    active     INTEGER NOT NULL DEFAULT 1,
+    created    INTEGER NOT NULL,
+    error      TEXT    NOT NULL DEFAULT ''
+);
+-- What each alert told or has to tell, one per message: kept, so none is told twice.
+CREATE TABLE alert_deliveries (
+    id       INTEGER PRIMARY KEY,
+    alert_id INTEGER NOT NULL REFERENCES alerts (id) ON DELETE CASCADE,
+    mail     TEXT    NOT NULL,                  -- names the message in whatever folder it is
+    notice   TEXT    NOT NULL,                  -- JSON
+    state    TEXT    NOT NULL DEFAULT 'waiting', -- waiting, sending, delivered, failed
+    attempts INTEGER NOT NULL DEFAULT 0,
+    due      INTEGER NOT NULL,                  -- when it is tried, or when it ended
+    error    TEXT    NOT NULL DEFAULT '',
+    UNIQUE (alert_id, mail)
+);
+CREATE INDEX alert_deliveries_waiting ON alert_deliveries (due) WHERE state = 'waiting';
+-- New mail not checked against the alerts yet.
+ALTER TABLE messages ADD COLUMN alerting INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX messages_alerting ON messages (id) WHERE alerting = 1;
+-- While the folder fills (its first sync, or one started over), what arrived from here on is new all the same: the
+-- last time its account, or it, was in step with the server. None: nothing in the fill is new.
+ALTER TABLE folders ADD COLUMN news_since INTEGER;
+-- The highest message id that went away: an id an alert told is never another message's.
+CREATE TABLE last_message (id INTEGER NOT NULL);
+INSERT INTO last_message VALUES (0);
+CREATE TRIGGER messages_last AFTER DELETE ON messages BEGIN
+    UPDATE last_message SET id = old.id WHERE id < old.id;
+END;
+",
 ];
 
 /// Brings the database to the latest version.

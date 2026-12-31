@@ -24,7 +24,7 @@ use std::fmt;
 
 pub use client::Imap;
 pub use compose::{Composed, Outgoing, Respond, compose};
-pub use open::{Opened, attachment, open};
+pub use open::{Opened, attachment, open, origin};
 pub use smtp::Smtp;
 
 /// A mailbox's name as the server lists it (modified UTF-7), read whole: `Trabalho/Avisos`.

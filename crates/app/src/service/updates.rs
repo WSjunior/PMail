@@ -100,10 +100,11 @@ fn back(exe: &Path, old: &Path) {
     }
 }
 
-/// Hands the profile to the binary now in `exe`, once no request is under way: this service stops syncing, lets the
-/// profile and the tray go, starts the new one and waits for its sign of life, then ends. One that does not come up is
-/// replaced by `old`, the binary kept, and this service carries on.
+/// Hands the profile to the binary now in `exe`, once no request nor alert is under way: this service stops syncing,
+/// lets the profile and the tray go, starts the new one and waits for its sign of life, then ends. One that does not
+/// come up is replaced by `old`, the binary kept, and this service carries on.
 fn hand_over(service: &Arc<Service>, exe: &Path, old: Option<&Path>) -> Result<(), Error> {
+    let _delivering = lock(&service.alerting);
     let Some(mut serving) = lock(&service.serving).take() else {
         return Ok(());
     };

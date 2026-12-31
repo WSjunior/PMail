@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use chrono::{DateTime, Local, NaiveDateTime, Utc};
 use pmail_core::sync::RemoteFolder;
-use pmail_core::{ContactBatch, ContactChange, ContactPhones, Filter, FolderUse, NewFilter, Repeat};
+use pmail_core::{ContactBatch, ContactChange, ContactPhones, Filter, FolderUse, NewFilter, Origin, Repeat};
 use pmail_ews::client::{self, Action, Client};
 use pmail_ews::{config, soap};
 use pmail_store::{FolderRow, MessageRow, Opened, Restart, StoredAttachment};
@@ -84,6 +84,10 @@ impl Remote for Exchange {
                 })
                 .collect(),
         })
+    }
+
+    fn origin(&self, _: &FolderRow, message: &MessageRow) -> Result<Origin, Failure> {
+        self.client.origin(&message.remote_id).map_err(say)
     }
 
     fn attachment(&self, _: &FolderRow, _: &MessageRow, id: &str) -> Result<Vec<u8>, Failure> {

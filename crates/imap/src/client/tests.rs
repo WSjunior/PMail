@@ -666,6 +666,35 @@ fn the_whole_message_is_peeked_so_it_stays_unread() {
 }
 
 #[test]
+fn a_messages_origin_is_read_from_its_headers_alone() {
+    let raw = "Authentication-Results: mx.google.com;\r\n dmarc=pass header.from=x.com\r\n\
+        Received: from a by b\r\nFrom: Ana <ana@x.com>\r\nTo: bia@x.com\r\nCc: caio@x.com\r\n\r\n";
+    let (imap, probes) = account(
+        password(),
+        vec![script(
+            "",
+            vec![
+                examine(3, 7, 9, None),
+                step(
+                    "UID FETCH 7 (UID BODY.PEEK[HEADER])",
+                    &[&format!("* 3 FETCH (UID 7 BODY[HEADER] {})", literal(raw)), "T OK"],
+                ),
+            ],
+        )],
+    );
+
+    let headers = imap.headers("INBOX", "7").unwrap();
+
+    finished(&probes);
+    let origin = crate::origin(&headers, pmail_core::Checker::Gmail);
+    assert_eq!(
+        (origin.from.as_str(), origin.to.as_str(), origin.cc.as_str()),
+        ("ana@x.com", "bia@x.com", "caio@x.com")
+    );
+    assert_eq!(origin.authentication.dmarc.as_deref(), Some("pass"));
+}
+
+#[test]
 fn a_sent_message_is_appended_as_read() {
     let raw = "Subject: Oi\r\n\r\nCorpo";
     let (imap, probes) = account(

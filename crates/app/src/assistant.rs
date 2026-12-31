@@ -114,6 +114,7 @@ pub fn arguments(agent: Agent, ask: &Ask) -> Vec<String> {
             let mut args = owned(&["--output-format", "stream-json", "--verbose"]);
             if agent == Agent::Claude {
                 args.extend(owned(&["--allowedTools", "Bash(pmail:*)"]));
+                args.extend(owned(&["--disallowedTools", "Bash(pmail aviso:*)"]));
             }
             args.extend(["--append-system-prompt".to_owned(), instructions(&ask.context)]);
             if let Some(session) = &ask.session {
@@ -151,6 +152,10 @@ pub fn arguments(agent: Agent, ask: &Ask) -> Vec<String> {
 pub trait Runner: Send + Sync {
     fn run(&self, agent: Agent, ask: Ask, said: async_channel::Sender<Said>);
 }
+
+/// Set for the agents the assistant runs, whose `pmail` refuses to make an alert ([`crate::cli::alerts::changes`]):
+/// they read mail, and an alert runs a program of any kind, which the assistant is not given.
+pub const ENV: &str = "PMAIL_ASSISTANT";
 
 /// The agent's own program, run headless on a thread of its own.
 pub struct Headless;
@@ -206,7 +211,7 @@ fn headless(agent: Agent, ask: &Ask, said: &async_channel::Sender<Said>) {
     // A folder of its own: the agent reads no project and writes nothing of the person's.
     let scratch = std::env::temp_dir().join("pmail-assistant");
     let _ = std::fs::create_dir_all(&scratch);
-    command.args(arguments(agent, ask)).current_dir(scratch);
+    command.args(arguments(agent, ask)).current_dir(scratch).env(ENV, "1");
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {

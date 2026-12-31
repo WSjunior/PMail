@@ -164,7 +164,7 @@ const fn program(agent: Agent) -> &'static str {
 
 /// The program `name` in the PATH, or where the agents' installers put them: a desktop launch may not have the
 /// shell's PATH.
-fn find(name: &str) -> Option<PathBuf> {
+pub(crate) fn find(name: &str) -> Option<PathBuf> {
     let suffixes: &[&str] = if cfg!(windows) {
         &[".exe", ".cmd", ".bat"]
     } else {

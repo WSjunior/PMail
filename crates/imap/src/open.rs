@@ -3,8 +3,8 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use mail_parser::{MessageParser, MessagePart};
-use pmail_core::Attachment;
 use pmail_core::html::{self, Picture};
+use pmail_core::{Attachment, Authentication, Checker, Origin};
 
 use crate::header::addresses;
 
@@ -63,6 +63,35 @@ pub fn attachment(raw: &[u8], id: &str) -> Option<Vec<u8>> {
     let index: usize = id.parse().ok()?;
     let message = MessageParser::new().parse(raw)?;
     message.attachments().nth(index).map(|part| part.decoded().into_owned())
+}
+
+/// Who a message is from and to, by its raw headers, and what the server (`checker`) found of its sender.
+#[must_use]
+pub fn origin(headers: &[u8], checker: Checker) -> Origin {
+    let Some(message) = MessageParser::new().parse_headers(headers) else {
+        return Origin::default();
+    };
+    let all: Vec<(String, String)> = message
+        .headers()
+        .iter()
+        .map(|h| {
+            (
+                h.raw_name().to_owned(),
+                String::from_utf8_lossy(h.raw_value()).into_owned(),
+            )
+        })
+        .collect();
+    let from = message
+        .from()
+        .and_then(|list| list.first())
+        .and_then(|from| from.address().map(str::to_owned))
+        .unwrap_or_default();
+    Origin {
+        authentication: Authentication::read(checker, &all, &from),
+        from,
+        to: addresses(message.to()),
+        cc: addresses(message.cc()),
+    }
 }
 
 /// A picture the HTML draws by its `Content-ID`, not a file to list.

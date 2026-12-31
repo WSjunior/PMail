@@ -96,8 +96,9 @@ It holds three files:
 | `key.bin` | 32 random bytes, mode 600: the key the logins are sealed with. | `key4.db` |
 | `pmail.lock` | The service holds a lock on it; empty but during an update (`app/src/instance.rs`). | `parent.lock` |
 
-Nothing else is written: no `.env`, no JSON settings file, no keyring entry. Copying the folder moves the whole
-profile; losing `key.bin` loses the passwords (the accounts ask for them again), not the mail.
+While an alert is made or removed, `alert.ask` is there for an instant (see "Alerts"). Nothing else is written: no
+`.env`, no JSON settings file, no keyring entry. Copying the folder moves the whole profile; losing `key.bin` loses the
+passwords (the accounts ask for them again), not the mail.
 
 One service runs per profile, as Thunderbird's profile lock: it locks `pmail.lock` and listens on a local socket named
 after the profile folder (an abstract Unix socket on Linux, a named pipe on Windows, `pmail.sock` in the profile
@@ -181,6 +182,20 @@ send (`send`, off by default) and move or delete (`moveDelete`, on), and which o
 domain controller, the domain and its base, the Exchange server, the remote PowerShell address and the controller's
 pinned certificate. No key, or an empty one, is administration turned off.
 
+### Alerts: `alerts`, `alert_deliveries`
+
+The person's alerts for new mail (see "Alerts" under the sync engine), as Thunderbird's local message filters would run
+a program:
+
+- `alerts`: the account (none: every one), the conditions and the target as JSON, `once`, and `active`, which a one-time
+  alert loses with its first message.
+- `alert_deliveries`: one row per alert and message, with the notice, its state (`waiting`, `sending`, `delivered`,
+  `failed`), the tries and the last error. `mail` names the message by its `Message-ID` (else by its date, size, sender
+  and subject), whatever folder it is in, and the rows stay: that is what keeps a message from being told twice.
+- `last_message` keeps the highest message id that went away, so an id told is never given to another message.
+- `messages.alerting` marks a message still to be checked, and `folders.news_since` says from when on what a folder's
+  fill brings is new.
+
 ### `activity`
 
 One row per command an agent ran that found, read or changed mail: when (`at`), what (`kind`: `busca`, `leitura`,
@@ -240,6 +255,60 @@ command for them). PMail keeps none in the profile: every listing asks the serve
 share; what a server's filter has beyond it is listed in the server's words. An Exchange rule stops the ones after it,
 or a message two rules file would be in two folders. Exchange refuses a change while Outlook keeps rules of its own in
 the mailbox, unless told to drop them, which PMail does only when asked.
+
+### Alerts
+
+An alert tells another program that a message arrived. It is PMail's, not the server's, so it works on any account, and
+needs the service running, with or without a window (`app/src/alerts.rs`, on its own thread in the service).
+
+**What is new.** The store marks a message (`messages.alerting`) when a sync brings it into any folder but Sent and
+Drafts, as a server's filter may have filed it anywhere, trash and junk included. In a folder's first sync, or one
+started over, only what arrived since the account was last in step counts, so an account's first sync tells of nothing,
+and a folder a filter has just made loses nothing. An alert takes nothing from before it was created, so an old message
+moved to another folder is not told either; nor is the account's own mail, but in its inbox. An alert is as quick as
+the sync: at once on IMAP's inbox (IDLE), at the account's check interval everywhere else.
+
+**Matching.** `core/src/alert.rs`: any word of a field is enough, every field with words must match, and one exception
+that matches keeps the message out, as in the filters. A whole address matches only itself and `@domain` only the end of
+one, so `ana@example.com.elsewhere.net` does not pass for `ana@example.com`; anything else is a piece of the address or
+the subject. The sender's display name is never looked at. A sync of Exchange gives no recipients, nor the address of
+some senders of the organization: the server is asked for them (`Remote::origin`), three times more if it does not
+answer; the last message that could not be checked shows in `pmail avisos`.
+
+**Delivery.** `app/src/alerts/programs.rs` runs the person's command, never through a shell, with the notice as one line
+of JSON on stdin (`Notice` in `core/src/alert.rs`), or `hangar-send <session> <line>`. Exit code 0 within a minute is
+delivered. Any other code is tried again seven times over about an hour, then given up; `pmail avisos` shows the reason.
+A program still running after the minute is stopped (not what it started itself), and may have done its work, as one the
+service ended in the middle of: neither is repeated. Deliveries go one at a time, each alert in its turn, and an update
+waits for the one under way.
+
+**What is told.** Anyone can write to the person, and the program told may be an agent with ample permissions. A notice
+has the ids, the account, the date, the sender, the subject and what the server found of the sender: never the body,
+which `pmail ler <id>` shows. Each text is cut short, on one line, without control or invisible characters; in the line,
+the sender's words are in quotes they cannot close, after a mark that says they are data and not instructions. The
+sender's words reach a command only on stdin.
+
+**Who really sent it.** `From` can be forged, and so can a header that says it was checked. `core/src/origin.rs` takes a
+result only from where the sender could not have written it:
+
+| Server | What is told |
+| --- | --- |
+| Gmail | SPF, DKIM and DMARC, from the first `Authentication-Results`, when it is `mx.google.com`'s |
+| Exchange Server | SPF only, from Sender ID (`X-MS-Exchange-Organization-SenderIdResult`), when its antispam agents are on, for the domain it checked (`-PRD`), and whether the sender was signed in to the organization. It checks neither DKIM nor DMARC. |
+| Another IMAP server | An `Authentication-Results` above the first `Received`; one below it is left out, as it may be the sender's |
+
+A pass counts only for the sender's domain or one above it (`header.d`, `smtp.mailfrom`): for any other it is told as
+`unaligned`, since whoever forges a sender passes with a domain of their own. Two different SPF or DMARC results, or a
+comment that quotes an address, count as none.
+
+A result is told, and stops nothing: a relay in front of Exchange makes the SPF of honest mail fail, and with no DMARC
+result an alert's sender is only what the message claims.
+
+**Agents.** An alert runs a program of any kind, so the window's assistant, which reads mail with only `pmail` to work
+with, may not make one. Claude Code is denied `pmail aviso`, and `pmail` refuses where `PMAIL_ASSISTANT` is set. Codex
+has a shell, which can unset that, but its sandbox writes nowhere but in its scratch folder: the service makes or
+removes an alert only when the command left the same words in the profile (`app/src/alerts/consent.rs`), which takes
+writing there. An agent of the person's own that may run `pmail` freely, outside a sandbox, can create alerts.
 
 ## Accounts and sign-in
 
@@ -379,9 +448,10 @@ no window to open in there, so `pmail rascunho` fails and `pmail enviar` needs t
 
 The settings' `agents` decide what a command may change: with sending off, `pmail enviar` opens the message in the
 window's compose sheet instead, as `pmail rascunho` always does; with moving off, `mover`, `arquivar`, `apagar`,
-`pasta`, `filtro` and `contatos limpar` fail. `apagar` only moves to the trash. `pmail admin` (`app/src/cli/admin.rs`) reads and changes the organization
-(groups and their members, mailboxes, mail contacts, users, password resets and unlocking) only when the settings let
-agents administer; a reset never takes a password on the command line, it makes one and answers it.
+`pasta`, `filtro` and `contatos limpar` fail. `aviso` changes no mail and depends on no setting. `apagar` only moves to
+the trash. `pmail admin` (`app/src/cli/admin.rs`) reads and changes the organization (groups and their members,
+mailboxes, mail contacts, users, password resets and unlocking) only when the settings let agents administer; a reset
+never takes a password on the command line, it makes one and answers it.
 
 `plugins/pmail` is the plugin that teaches an agent the commands (`skills/pmail/SKILL.md`), with a manifest for each
 agent: `.claude-plugin`, `.codex-plugin` and `.antigravity-plugin`. The repository is its marketplace:

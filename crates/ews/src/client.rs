@@ -6,7 +6,7 @@ use std::sync::{Mutex, PoisonError};
 
 use chrono::{DateTime, Utc};
 use pmail_core::sync::{Batch, RemoteFolder, Role};
-use pmail_core::{ContactBatch, ContactChange, ContactPhones, Filter, FolderUse, NewFilter, Repeat};
+use pmail_core::{ContactBatch, ContactChange, ContactPhones, Filter, FolderUse, NewFilter, Origin, Repeat};
 
 use crate::mail::addresses;
 pub use crate::open::Opened;
@@ -164,6 +164,14 @@ impl Client {
         let (mut opened, inline) = open::parse_message(&self.post(&open::get_message(id))?)?;
         opened.html = self.page(&opened.html, &inline)?;
         Ok(opened)
+    }
+
+    /// Who the message is from and to, and what the server found of its sender.
+    ///
+    /// # Errors
+    /// What the server answered.
+    pub fn origin(&self, id: &str) -> Result<Origin, Error> {
+        open::parse_origin(&self.post(&open::get_origin(id))?)
     }
 
     /// The HTML as the reading pane's page, the pictures with ids `inline` drawn from the attachments.

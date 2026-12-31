@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use chrono::{Local, NaiveDateTime, Offset};
 use pmail_core::sync::{Batch, RemoteFolder, Role};
-use pmail_core::{Contact, ContactBatch, Filter, NewFilter};
+use pmail_core::{Checker, Contact, ContactBatch, Filter, NewFilter, Origin};
 use pmail_google::auth::Auth as GoogleAuth;
 use pmail_google::calendar::{self, Calendar};
 use pmail_google::filters::Filters;
@@ -195,6 +195,16 @@ impl Remote for ImapAccount {
                 })
                 .collect(),
         })
+    }
+
+    fn origin(&self, folder: &FolderRow, message: &MessageRow) -> Result<Origin, Failure> {
+        let checker = if self.is_gmail()? {
+            Checker::Gmail
+        } else {
+            Checker::Other
+        };
+        let headers = self.imap.headers(&folder.remote_id, &message.remote_id).map_err(say)?;
+        Ok(pmail_imap::origin(&headers, checker))
     }
 
     fn attachment(&self, folder: &FolderRow, message: &MessageRow, id: &str) -> Result<Vec<u8>, Failure> {
