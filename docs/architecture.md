@@ -276,7 +276,8 @@ some senders of the organization: the server is asked for them (`Remote::origin`
 answer; the last message that could not be checked shows in `pmail avisos`.
 
 **Delivery.** `app/src/alerts/programs.rs` runs the person's command, never through a shell, with the notice as one line
-of JSON on stdin (`Notice` in `core/src/alert.rs`), or `hangar-send <session> <line>`. Exit code 0 within a minute is
+of JSON on stdin (`Notice` in `core/src/alert.rs`), or `hangar-send <session> <line>`,
+without the variables of the session an agent may have started the service from. Exit code 0 within a minute is
 delivered. Any other code is tried again seven times over about an hour, then given up; `pmail avisos` shows the reason.
 A program still running after the minute is stopped (not what it started itself), and may have done its work, as one the
 service ended in the middle of: neither is repeated. Deliveries go one at a time, each alert in its turn, and an update
