@@ -830,6 +830,50 @@ pub(crate) fn envelope(body: &str) -> String {
     )
 }
 
+/// A reply with every character XML does not allow turned into U+FFFD. Exchange writes the control characters a
+/// message's subject or preview holds as references (`&#x2;`), and one of them would make the whole reply, and so its
+/// folder's sync, unreadable.
+#[must_use]
+pub fn legible(xml: String) -> String {
+    let raw = |c: char| !allowed(u32::from(c));
+    if !xml.contains("&#") && !xml.contains(raw) {
+        return xml;
+    }
+    let mut out = String::with_capacity(xml.len());
+    let mut rest = xml.as_str();
+    while let Some(at) = rest.find(|c| c == '&' || raw(c)) {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let bad = match reference(rest) {
+            Some((code, len)) => (!allowed(code)).then_some(len),
+            None if rest.starts_with('&') => None,
+            None => rest.chars().next().map(char::len_utf8),
+        };
+        let taken = bad.unwrap_or(1);
+        out.push_str(if bad.is_some() { "\u{fffd}" } else { &rest[..taken] });
+        rest = &rest[taken..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The code and the length of the numeric character reference `text` starts with.
+fn reference(text: &str) -> Option<(u32, usize)> {
+    let digits = text.strip_prefix("&#")?;
+    let end = digits.find(';')?;
+    let digits = &digits[..end];
+    let code = match digits.strip_prefix('x') {
+        Some(hex) => u32::from_str_radix(hex, 16),
+        None => digits.parse(),
+    };
+    Some((code.ok()?, end + 3))
+}
+
+/// Whether XML 1.0 allows the character with this code.
+const fn allowed(code: u32) -> bool {
+    matches!(code, 0x9 | 0xA | 0xD | 0x20..=0xD7FF | 0xE000..=0xFFFD | 0x1_0000..=0x10_FFFF)
+}
+
 pub(crate) fn parse(xml: &str) -> Result<Document<'_>, Error> {
     Document::parse(xml).map_err(|e| Error::Xml(e.to_string()))
 }

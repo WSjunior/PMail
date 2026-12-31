@@ -13,6 +13,7 @@ pub mod rules;
 pub mod soap;
 pub mod sync;
 pub mod transport;
+pub mod watch;
 
 /// Why a call failed. Its text reaches the app, so it never carries a credential.
 #[derive(Debug, thiserror::Error)]

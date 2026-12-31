@@ -459,10 +459,12 @@ impl Imap {
 
     /// Waits in IDLE on `folder`, on a connection of its own, until the server reports a change (true) or
     /// `timeout` passes (false). Re-arming is the caller's: call again. Without IDLE on the server, false at once.
+    /// `opened` is called when the folder was opened for this wait, the first time or on a new connection: what
+    /// reached it before is not reported.
     ///
     /// # Errors
     /// Why the server could not be reached.
-    pub fn idle(&self, folder: &str, timeout: Duration) -> Result<bool, Error> {
+    pub fn idle(&self, folder: &str, timeout: Duration, opened: &mut dyn FnMut()) -> Result<bool, Error> {
         if !self.with(|link| Ok(link.caps.idle))? {
             return Ok(false);
         }
@@ -470,6 +472,7 @@ impl Imap {
             if link.open.as_ref().is_none_or(|o| o.mailbox != folder) {
                 link.examine(folder)?;
                 link.session.take_all_unsolicited().for_each(drop);
+                opened();
             } else if link.session.take_all_unsolicited().any(|r| changed(&r)) {
                 // Told of a change while ending the last wait.
                 return Ok(true);

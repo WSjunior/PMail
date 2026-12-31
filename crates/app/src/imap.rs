@@ -16,14 +16,11 @@ use pmail_imap::{Auth, Imap, Outgoing, Server, Smtp, TokenSource, compose};
 use pmail_store::{FolderRow, MessageRow, Opened, Restart, StoredAttachment};
 
 use crate::body;
-use crate::remote::{Answering, Moves, NO_FILTERS, Remote, RemoteBook, Synced};
+use crate::remote::{Answering, Moves, NO_FILTERS, Push, Remote, RemoteBook, Synced};
 use crate::source::{Act, Draft, Event, Failure, NewEvent, Respond, local_time, say};
 
 /// How many of a folder's newest messages a first sync keeps; older ones come as the list scrolls down to them.
 pub const WINDOW: u32 = 500;
-
-/// How long one IDLE waits before it is ended and started again, under the 29 minutes RFC 2177 allows.
-const IDLE: Duration = Duration::from_mins(25);
 
 /// The address book's name in Contatos.
 const GOOGLE_BOOK: &str = "Contatos do Google";
@@ -353,8 +350,17 @@ impl Remote for ImapAccount {
         self.gmail_filters()?.delete(id).map_err(say)
     }
 
-    fn wait(&self, timeout: Duration) -> Result<bool, Failure> {
-        self.imap.idle("INBOX", timeout.min(IDLE)).map_err(say)
+    fn watch(&self, timeout: Duration, told: &mut dyn FnMut(Push) -> bool) -> Result<(), Failure> {
+        let changed = self
+            .imap
+            .idle("INBOX", timeout, &mut || {
+                told(Push::Account);
+            })
+            .map_err(say)?;
+        if changed {
+            told(Push::Account);
+        }
+        Ok(())
     }
 
     fn pushes(&self) -> bool {

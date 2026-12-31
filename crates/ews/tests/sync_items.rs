@@ -151,3 +151,17 @@ fn the_client_syncs_a_folder_by_its_id_in_one_call() {
     let batch = client.sync_items("F-inbox", Some("H4sIAAAA-prev")).unwrap();
     assert_eq!(batch.changes.len(), 5);
 }
+
+#[test]
+fn a_control_character_in_a_message_does_not_stop_its_folders_sync() {
+    let reply = fixture("sync-items.xml").replacen("<t:Subject>", "<t:Subject>a&#x2;b&#3;c\u{1}&#xD;&amp;#x2;", 1);
+    let client = Client::with_transport(move |_: &str| Ok(reply.clone()));
+
+    let batch = client.sync_items("F-inbox", None).unwrap();
+
+    let subject = batch.changes.iter().find_map(|c| match c {
+        Change::Upsert(h) => Some(h.subject.as_str()),
+        _ => None,
+    });
+    assert!(subject.unwrap().starts_with("a\u{fffd}b\u{fffd}c\u{fffd}\r&#x2;"));
+}

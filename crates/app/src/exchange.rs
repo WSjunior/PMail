@@ -2,16 +2,18 @@
 //! to the store's and the window's types. Times cross over in the person's local time zone.
 
 use std::collections::HashSet;
+use std::time::Duration;
 
 use chrono::{DateTime, Local, NaiveDateTime, Utc};
 use pmail_core::sync::RemoteFolder;
 use pmail_core::{ContactBatch, ContactChange, ContactPhones, Filter, FolderUse, NewFilter, Origin, Repeat};
 use pmail_ews::client::{self, Action, Client};
+use pmail_ews::watch::Told;
 use pmail_ews::{config, soap};
 use pmail_store::{FolderRow, MessageRow, Opened, Restart, StoredAttachment};
 
 use crate::body;
-use crate::remote::{Answering, Moves, Remote, RemoteBook, Synced};
+use crate::remote::{Answering, Moves, Push, Remote, RemoteBook, Synced};
 use crate::source::{Act, Draft, Event, Failure, NewEvent, Respond, local_time, say};
 
 pub struct Exchange {
@@ -112,6 +114,22 @@ impl Remote for Exchange {
             .take()
             .and_then(|(_, how)| answering.map(|a| (a.message.remote_id.clone(), how)));
         self.client.send(outgoing(&draft, &self.reply_to)).map_err(say)
+    }
+
+    fn watch(&self, timeout: Duration, told: &mut dyn FnMut(Push) -> bool) -> Result<(), Failure> {
+        self.client
+            .watch(timeout, &mut |what| {
+                told(match what {
+                    Told::Quiet => Push::Quiet,
+                    Told::Folders(ids) => Push::Folders(ids),
+                    Told::Restarted => Push::Account,
+                })
+            })
+            .map_err(say)
+    }
+
+    fn pushes(&self) -> bool {
+        true
     }
 
     fn calendar(&self) -> bool {
