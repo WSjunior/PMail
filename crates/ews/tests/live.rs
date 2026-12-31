@@ -4,12 +4,14 @@
 //! printed.
 
 use std::collections::HashSet;
+use std::time::Duration;
 
 use pmail_core::ContactChange;
 use pmail_core::sync::{Change, Role};
 use pmail_ews::client::Client;
 use pmail_ews::config;
 use pmail_ews::transport::Session;
+use pmail_ews::watch::Told;
 
 /// The account in the file `PMAIL_EWS_ENV` names; none, said on stderr, when it names none.
 fn account() -> Option<config::Account> {
@@ -155,4 +157,38 @@ fn live_folder_uses_and_contact_phones() {
         contacts.len()
     );
     assert_ne!(contacts.len(), 0);
+}
+
+/// The folder ids the push names are the ones the folder list gives: marks nothing, so it needs mail to arrive or
+/// change within `PMAIL_LIVE_WATCH` minutes.
+#[test]
+#[ignore = "reaches the real server in the account file PMAIL_EWS_ENV names"]
+fn live_push_names_the_folders_that_changed() {
+    let Some(account) = account() else {
+        return;
+    };
+    let minutes = std::env::var("PMAIL_LIVE_WATCH").map_or(1, |m| m.parse().unwrap());
+    let client = Client::new(account);
+    let folders: HashSet<String> = client.remote_folders().unwrap().into_iter().map(|f| f.id).collect();
+    let (mut known, mut other, mut quiet) = (0, 0, 0);
+    client
+        .watch(Duration::from_mins(minutes), &mut |told| {
+            match told {
+                Told::Folders(ids) => {
+                    for id in ids {
+                        if folders.contains(&id) {
+                            known += 1;
+                        } else {
+                            other += 1;
+                        }
+                    }
+                }
+                Told::Quiet => quiet += 1,
+                Told::Restarted => {}
+            }
+            known == 0
+        })
+        .unwrap();
+    println!("push: {known} known folders, {other} others, {quiet} signs of life");
+    assert_ne!(known + quiet, 0);
 }

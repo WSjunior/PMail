@@ -755,17 +755,20 @@ fn idling(after: &[&str]) -> Vec<Step> {
 fn idle_says_so_when_the_server_reports_new_mail() {
     let (imap, probes) = account(password(), vec![login("IDLE"), idling(&["* 4 EXISTS"])]);
 
-    let changed = imap.idle("INBOX", Duration::from_secs(600)).unwrap();
+    let mut opened = 0;
+    let changed = imap
+        .idle("INBOX", Duration::from_secs(600), &mut || opened += 1)
+        .unwrap();
 
     finished(&probes);
-    assert!(changed);
+    assert_eq!((changed, opened), (true, 1));
 }
 
 #[test]
 fn idle_returns_false_when_the_wait_times_out() {
     let (imap, probes) = account(password(), vec![login("IDLE"), idling(&["* OK Still here"])]);
 
-    let changed = imap.idle("INBOX", Duration::from_secs(1)).unwrap();
+    let changed = imap.idle("INBOX", Duration::from_secs(1), &mut || {}).unwrap();
 
     finished(&probes);
     assert!(!changed);
@@ -775,7 +778,7 @@ fn idle_returns_false_when_the_wait_times_out() {
 fn idle_without_the_capability_returns_false_at_once() {
     let (imap, probes) = account(password(), vec![login("")]);
 
-    let changed = imap.idle("INBOX", Duration::from_secs(600)).unwrap();
+    let changed = imap.idle("INBOX", Duration::from_secs(600), &mut || {}).unwrap();
 
     finished(&probes);
     assert!(!changed);

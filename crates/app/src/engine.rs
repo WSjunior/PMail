@@ -4,10 +4,12 @@
 //! Each cycle lists the folders, applies every folder's changes since its sync state (the inbox first, the trash
 //! last), downloads the bodies of the newest messages so they open at once and without a network, and syncs the
 //! account's address book every half hour, pushing first what was changed here. Then the thread sleeps until the
-//! account's check interval passes or something wakes it: an act on a message, a new setting, or, for a server
-//! that pushes (IMAP IDLE), the server saying the inbox changed, which a second thread waits for.
+//! account's check interval passes or something wakes it: an act on a message, a new setting, or the server's push
+//! (IMAP IDLE, Exchange's streaming notifications), which a second thread waits for. A push that names its folders
+//! syncs only those, and one that comes during a cycle is served between two of its folders, so new mail does not
+//! wait for the rest of the account.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
@@ -17,7 +19,7 @@ use pmail_core::sync::Role;
 use pmail_store::{BookKind, FolderRow, Store};
 use serde::{Deserialize, Serialize};
 
-use crate::remote::{Remote, Synced};
+use crate::remote::{Push, Remote, Synced};
 
 /// How many batches one folder takes per cycle, so one huge first sync does not hold the others back for long.
 const BATCHES: usize = 40;
@@ -26,10 +28,11 @@ const PREFETCH_INBOX: u32 = 40;
 const PREFETCH_OTHER: u32 = 10;
 /// Thunderbird's `carddav.syncinterval`.
 const CONTACTS_EVERY: Duration = Duration::from_mins(30);
-/// How long one IDLE lasts before it is re-armed: under the 29 minutes a server may drop an idle connection after.
-const IDLE: Duration = Duration::from_mins(25);
-/// How long the IDLE thread rests after its connection failed.
-const IDLE_RETRY: Duration = Duration::from_secs(60);
+/// How long one wait on the server's push lasts before it is made again: a connection that died without a word (a
+/// network change, a suspended machine) is found out this late, far under the 29 minutes RFC 2177 allows an IDLE.
+const WATCH: Duration = Duration::from_mins(3);
+/// How long the push thread rests after its connection failed.
+const WATCH_RETRY: Duration = Duration::from_secs(60);
 
 /// What the window shows of an account's sync.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,6 +46,34 @@ pub struct Status {
 struct Flags {
     wake: bool,
     stop: bool,
+    pushed: Pushed,
+}
+
+/// What the server's push said and no sync has served yet.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Pushed {
+    inbox: bool,
+    /// Folders by their remote ids.
+    folders: HashSet<String>,
+}
+
+impl Pushed {
+    fn is_empty(&self) -> bool {
+        !self.inbox && self.folders.is_empty()
+    }
+
+    fn names(&self, folder: &FolderRow) -> bool {
+        (self.inbox && folder.role == Some(Role::Inbox)) || self.folders.contains(&folder.remote_id)
+    }
+}
+
+/// What a worker does once its sleep ends.
+#[derive(Debug)]
+enum Pass {
+    /// A whole cycle.
+    Account,
+    /// Only the folders the server named.
+    Folders(Pushed),
 }
 
 /// What a worker sleeps on.
@@ -63,15 +94,42 @@ impl Signal {
         self.ring.notify_all();
     }
 
+    /// Takes in what the server's push said. A change to the account needs a whole cycle, its inbox first even when
+    /// one is already running.
+    fn push(&self, push: Push) {
+        let mut flags = self.flags.lock().unwrap_or_else(PoisonError::into_inner);
+        match push {
+            Push::Quiet => return,
+            Push::Folders(ids) => flags.pushed.folders.extend(ids),
+            Push::Account => {
+                flags.wake = true;
+                flags.pushed.inbox = true;
+            }
+        }
+        drop(flags);
+        self.ring.notify_all();
+    }
+
+    fn take_pushed(&self) -> Pushed {
+        std::mem::take(&mut self.flags.lock().unwrap_or_else(PoisonError::into_inner).pushed)
+    }
+
+    /// Waits for `time` to pass, unless stopped first.
+    fn rest(&self, time: Duration) {
+        let flags = self.flags.lock().unwrap_or_else(PoisonError::into_inner);
+        drop(self.ring.wait_timeout_while(flags, time, |f| !f.stop));
+    }
+
     fn stopped(&self) -> bool {
         self.flags.lock().unwrap_or_else(PoisonError::into_inner).stop
     }
 
-    /// Sleeps until woken, stopped or `timeout` passes (none: until woken or stopped); whether to go on.
-    fn sleep(&self, timeout: Option<Duration>) -> bool {
+    /// Sleeps until woken, told of a change, stopped or `timeout` passes (none: until one of the others); what to do
+    /// next, none when stopped.
+    fn sleep(&self, timeout: Option<Duration>) -> Option<Pass> {
         let mut flags = self.flags.lock().unwrap_or_else(PoisonError::into_inner);
         let deadline = timeout.map(|t| Instant::now() + t);
-        while !flags.wake && !flags.stop {
+        while !flags.wake && !flags.stop && flags.pushed.is_empty() {
             match deadline {
                 Some(at) => {
                     let left = at.saturating_duration_since(Instant::now());
@@ -87,8 +145,15 @@ impl Signal {
                 None => flags = self.ring.wait(flags).unwrap_or_else(PoisonError::into_inner),
             }
         }
-        flags.wake = false;
-        !flags.stop
+        if flags.stop {
+            return None;
+        }
+        let woken = std::mem::take(&mut flags.wake);
+        // A whole cycle reaches every folder the push named.
+        let pushed = std::mem::take(&mut flags.pushed);
+        drop(flags);
+        let account = woken || pushed.is_empty();
+        Some(if account { Pass::Account } else { Pass::Folders(pushed) })
     }
 }
 
@@ -232,8 +297,8 @@ impl Engine {
             let waiting = job.clone();
             threads.extend(
                 std::thread::Builder::new()
-                    .name(format!("pmail-idle-{account_id}"))
-                    .spawn(move || idle(&waiting))
+                    .name(format!("pmail-push-{account_id}"))
+                    .spawn(move || watch(&waiting))
                     .ok(),
             );
         }
@@ -348,9 +413,25 @@ impl Drop for Engine {
 
 fn work(job: &Job) {
     let mut contacts_at: Option<Instant> = None;
+    let mut cycled_at = Instant::now();
+    let mut pass = Pass::Account;
     while job.current() {
-        job.set(Status::default());
-        let error = guarded(|| cycle(job)).err();
+        let mut status = None;
+        match &pass {
+            Pass::Account => {
+                cycled_at = Instant::now();
+                job.set(Status::default());
+                status = Some(Status {
+                    error: guarded(|| cycle(job)).err(),
+                });
+            }
+            // The other folders' last error stays: these say nothing about them.
+            Pass::Folders(pushed) => {
+                if let Err(e) = guarded(|| told(job, pushed)) {
+                    status = Some(Status { error: Some(e) });
+                }
+            }
+        }
         if !job.current() {
             break;
         }
@@ -363,7 +444,9 @@ fn work(job: &Job) {
                 Ok(())
             });
         }
-        job.set(Status { error });
+        if let Some(status) = status {
+            job.set(status);
+        }
         // A removed account ends its worker.
         let Ok(account) = job.store.account(job.account_id) else {
             break;
@@ -371,9 +454,11 @@ fn work(job: &Job) {
         let every = account
             .check_new
             .then(|| Duration::from_secs(u64::from(account.check_minutes.max(1)) * 60));
-        if !job.signal.sleep(every) {
+        // Counted from the last whole cycle, which frequent pushes would otherwise put off forever.
+        let Some(next) = job.signal.sleep(every.map(|e| e.saturating_sub(cycled_at.elapsed()))) else {
             break;
-        }
+        };
+        pass = next;
     }
 }
 
@@ -407,18 +492,12 @@ fn priority(folder: &FolderRow) -> u8 {
 /// One pass over the account: folders, their changes, the bodies to prefetch. A worker stopped meanwhile leaves at
 /// the next step.
 fn cycle(job: &Job) -> Result<(), String> {
-    let (store, remote) = (&*job.store, &*job.remote);
-    let folders = remote.folders()?;
-    if !job.current() {
+    let Some(folders) = list_folders(job)? else {
         return Ok(());
-    }
-    store
-        .replace_folders(job.account_id, &folders)
-        .map_err(|e| e.to_string())?;
-    let mut folders = store.folders(Some(job.account_id)).map_err(|e| e.to_string())?;
-    folders.sort_by_key(priority);
+    };
     let mut first_error = None;
     for folder in &folders {
+        serve_pushed(job, &folders);
         if !job.current() {
             return Ok(());
         }
@@ -427,29 +506,91 @@ fn cycle(job: &Job) -> Result<(), String> {
         }
     }
     for folder in &folders {
-        let limit = match folder.role {
-            Some(Role::Inbox) => PREFETCH_INBOX,
-            Some(Role::Sent) => PREFETCH_OTHER,
-            _ => continue,
-        };
-        for message in store.missing_bodies(folder.id, limit).map_err(|e| e.to_string())? {
-            if !job.current() {
-                return Ok(());
-            }
-            // A body that fails here opens on demand later.
-            if let Ok(opened) = remote.open(folder, &message) {
-                let _ = store.put_body(message.id, &opened);
-            }
-        }
+        prefetch(job, folder, &folders)?;
     }
     first_error.map_or(Ok(()), Err)
+}
+
+/// The account's folders as the server lists them now, applied to the store, in the order they sync in; none when the
+/// worker was stopped meanwhile.
+fn list_folders(job: &Job) -> Result<Option<Vec<FolderRow>>, String> {
+    let listed = job.remote.folders()?;
+    if !job.current() {
+        return Ok(None);
+    }
+    job.store
+        .replace_folders(job.account_id, &listed)
+        .map_err(|e| e.to_string())?;
+    let mut folders = job.store.folders(Some(job.account_id)).map_err(|e| e.to_string())?;
+    folders.sort_by_key(priority);
+    Ok(Some(folders))
+}
+
+/// Syncs only what the server's push named, and any folder never synced: a new one is told as a change to its parent.
+fn told(job: &Job, pushed: &Pushed) -> Result<(), String> {
+    let Some(folders) = list_folders(job)? else {
+        return Ok(());
+    };
+    let mut first_error = None;
+    let named: Vec<&FolderRow> = folders
+        .iter()
+        .filter(|f| pushed.names(f) || f.sync_state.is_none())
+        .collect();
+    for folder in &named {
+        if !job.current() {
+            return Ok(());
+        }
+        if let Err(e) = sync_folder(job, folder) {
+            first_error.get_or_insert(format!("{}: {e}", folder.name));
+        }
+    }
+    for folder in named {
+        prefetch(job, folder, &folders)?;
+    }
+    first_error.map_or(Ok(()), Err)
+}
+
+/// Syncs, in the middle of a cycle over `folders`, the ones the server's push named meanwhile. What fails here the
+/// cycle, or the next one, tries again.
+fn serve_pushed(job: &Job, folders: &[FolderRow]) {
+    let pushed = job.signal.take_pushed();
+    if pushed.is_empty() {
+        return;
+    }
+    for folder in folders.iter().filter(|f| pushed.names(f)) {
+        if !job.current() {
+            return;
+        }
+        let _ = sync_folder(job, folder);
+    }
+}
+
+/// Downloads the bodies of the newest messages of the folders people open first.
+fn prefetch(job: &Job, folder: &FolderRow, folders: &[FolderRow]) -> Result<(), String> {
+    let limit = match folder.role {
+        Some(Role::Inbox) => PREFETCH_INBOX,
+        Some(Role::Sent) => PREFETCH_OTHER,
+        _ => return Ok(()),
+    };
+    for message in job.store.missing_bodies(folder.id, limit).map_err(|e| e.to_string())? {
+        serve_pushed(job, folders);
+        if !job.current() {
+            return Ok(());
+        }
+        // A body that fails here opens on demand later.
+        if let Ok(opened) = job.remote.open(folder, &message) {
+            let _ = job.store.put_body(message.id, &opened);
+        }
+    }
+    Ok(())
 }
 
 /// Applies a folder's changes until the server has no more (or the cycle's share is spent). Each batch is fetched
 /// and applied in the account's turn, and only while the worker is still the account's.
 fn sync_folder(job: &Job, folder: &FolderRow) -> Result<(), String> {
     let store = &*job.store;
-    let mut state = folder.sync_state.clone();
+    // Read again: a push may have synced the folder since the cycle listed it.
+    let mut state = store.folder(folder.id).map_err(|e| e.to_string())?.sync_state;
     // How the folder starts over once the server refused its state: done with the fresh sync's first batch, so the
     // messages kept stay while the server has not answered.
     let mut restart = None;
@@ -543,24 +684,21 @@ fn sync_book(job: &Job) {
     }
 }
 
-/// Waits on the server's push and wakes the worker when the inbox changes; a stopped worker's wait wakes nothing.
-fn idle(job: &Job) {
+/// Waits on the server's push and hands the worker what it says; a stopped worker's wait hands nothing.
+fn watch(job: &Job) {
     while job.current() {
-        match job.remote.wait(IDLE) {
-            Ok(true) => {
-                if job.current() {
-                    job.signal.wake();
-                }
+        let (began, mut heard) = (Instant::now(), false);
+        let waited = job.remote.watch(WATCH, &mut |push| {
+            heard = true;
+            let current = job.current();
+            if current {
+                job.signal.push(push);
             }
-            Ok(false) => {}
-            Err(_) => {
-                // A dropped connection rests a minute; stopping still ends it at once.
-                let flags = job.signal.flags.lock().unwrap_or_else(PoisonError::into_inner);
-                if flags.stop {
-                    break;
-                }
-                drop(job.signal.ring.wait_timeout(flags, IDLE_RETRY));
-            }
+            current
+        });
+        // A dropped connection rests a minute, and so does a server that turned out not to wait at all.
+        if waited.is_err() || (!heard && began.elapsed() < Duration::from_secs(1)) {
+            job.signal.rest(WATCH_RETRY);
         }
     }
 }
@@ -580,9 +718,19 @@ mod tests {
     /// What the server was asked, and whether the account's turn was taken while it was.
     #[derive(Debug, Clone, PartialEq, Eq)]
     enum Call {
-        Sync { state: Option<String>, in_turn: bool },
-        Act { in_turn: bool },
-        Wait { in_turn: bool },
+        Sync {
+            folder: String,
+            state: Option<String>,
+            in_turn: bool,
+        },
+        Act {
+            in_turn: bool,
+        },
+        /// `round` counts the waits from 0.
+        Wait {
+            in_turn: bool,
+            round: u64,
+        },
         Book,
     }
 
@@ -590,9 +738,11 @@ mod tests {
     /// releases it, and every call is reported.
     struct Server {
         answers: Mutex<Receiver<Result<Synced, Failure>>>,
-        waits: Mutex<Receiver<bool>>,
+        waits: Mutex<Receiver<Push>>,
         calls: Mutex<Sender<Call>>,
         turn: Arc<Mutex<()>>,
+        rounds: AtomicU64,
+        folders: Vec<RemoteFolder>,
         /// Whether listing the folders fails, so a cycle stops before its first sync.
         folders_fail: bool,
         push: bool,
@@ -629,10 +779,11 @@ mod tests {
             if self.folders_fail {
                 return Err("sem rede".into());
             }
-            Ok(vec![inbox_folder()])
+            Ok(self.folders.clone())
         }
-        fn sync(&self, _: &FolderRow, state: Option<&str>) -> Result<Synced, Failure> {
+        fn sync(&self, folder: &FolderRow, state: Option<&str>) -> Result<Synced, Failure> {
             self.report(Call::Sync {
+                folder: folder.remote_id.clone(),
                 state: state.map(str::to_owned),
                 in_turn: self.in_turn(),
             });
@@ -672,11 +823,15 @@ mod tests {
         fn folder_delete(&self, _: &FolderRow) -> Result<(), Failure> {
             Err("sem rede".into())
         }
-        fn wait(&self, _: Duration) -> Result<bool, Failure> {
+        fn watch(&self, _: Duration, told: &mut dyn FnMut(Push) -> bool) -> Result<(), Failure> {
             self.report(Call::Wait {
+                round: self.rounds.fetch_add(1, Ordering::AcqRel),
                 in_turn: self.in_turn(),
             });
-            Ok(self.waits.lock().unwrap().recv().unwrap_or(false))
+            if let Ok(push) = self.waits.lock().unwrap().recv() {
+                told(push);
+            }
+            Ok(())
         }
         fn pushes(&self) -> bool {
             self.push
@@ -696,7 +851,7 @@ mod tests {
         account: i64,
         inbox: i64,
         answers: Sender<Result<Synced, Failure>>,
-        waits: Sender<bool>,
+        waits: Sender<Push>,
         calls: Receiver<Call>,
     }
 
@@ -720,6 +875,10 @@ mod tests {
     }
 
     fn rig(folders_fail: bool, push: bool) -> Rig {
+        rig_with(vec![inbox_folder()], folders_fail, push)
+    }
+
+    fn rig_with(folders: Vec<RemoteFolder>, folders_fail: bool, push: bool) -> Rig {
         let store = Arc::new(Store::in_memory().unwrap());
         let engine = Arc::new(Engine::new(store.clone()));
         let endpoint = pmail_store::Endpoint {
@@ -740,7 +899,7 @@ mod tests {
                 },
             })
             .unwrap();
-        store.replace_folders(account, &[inbox_folder()]).unwrap();
+        store.replace_folders(account, &folders).unwrap();
         let inbox = store.folder_by_role(account, Role::Inbox).unwrap().unwrap().id;
         store
             .apply(
@@ -760,6 +919,8 @@ mod tests {
             waits: Mutex::new(waited),
             calls: Mutex::new(called),
             turn: engine.turn(account),
+            rounds: AtomicU64::new(0),
+            folders,
             folders_fail,
             push,
             sync_panics: AtomicBool::new(false),
@@ -875,7 +1036,69 @@ mod tests {
         let call = rig.next(|c| matches!(c, Call::Wait { .. }));
 
         rig.finish();
-        assert_eq!(call, Call::Wait { in_turn: false });
+        assert_eq!(
+            call,
+            Call::Wait {
+                in_turn: false,
+                round: 0
+            }
+        );
+    }
+
+    fn folder(id: &str) -> RemoteFolder {
+        RemoteFolder {
+            id: id.into(),
+            name: id.into(),
+            role: None,
+            ..inbox_folder()
+        }
+    }
+
+    impl Rig {
+        /// The folder the next sync asks for, answered with nothing new.
+        fn synced(&self) -> String {
+            let Call::Sync { folder, .. } = self.next_within(|c| matches!(c, Call::Sync { .. })) else {
+                unreachable!()
+            };
+            self.answers.send(Ok(batch(Vec::new(), "s2"))).unwrap();
+            folder
+        }
+    }
+
+    #[test]
+    fn a_push_that_names_a_folder_syncs_only_that_folder() {
+        let rig = rig_with(vec![inbox_folder(), folder("A"), folder("B")], false, true);
+        rig.store.put_body(rig.m1().id, &Opened::default()).unwrap();
+        rig.run();
+        let cycle = [rig.synced(), rig.synced(), rig.synced()];
+        rig.next_within(|c| *c == Call::Book);
+
+        rig.waits.send(Push::Folders(vec!["B".into()])).unwrap();
+        let first = rig.synced();
+        rig.waits.send(Push::Folders(vec!["A".into()])).unwrap();
+        let second = rig.synced();
+
+        rig.finish();
+        assert_eq!(cycle, ["INBOX", "A", "B"]);
+        assert_eq!([first, second], ["B", "A"]);
+    }
+
+    #[test]
+    fn new_mail_told_during_a_cycle_comes_before_the_folders_left() {
+        let rig = rig_with(vec![inbox_folder(), folder("A"), folder("B")], false, true);
+        rig.store.put_body(rig.m1().id, &Opened::default()).unwrap();
+        rig.run();
+        assert_eq!(rig.synced(), "INBOX");
+        rig.next_within(|c| matches!(c, Call::Sync { folder, .. } if folder == "A"));
+
+        // The second wait begins once the first one's push was handed over.
+        rig.waits.send(Push::Folders(vec!["INBOX".into()])).unwrap();
+        rig.next_within(|c| matches!(c, Call::Wait { round: 1, .. }));
+        rig.answers.send(Ok(batch(Vec::new(), "s2"))).unwrap();
+        let rest = [rig.synced(), rig.synced()];
+
+        rig.finish();
+        assert_eq!(rest, ["INBOX", "B"]);
     }
 
     #[test]
@@ -927,6 +1150,7 @@ mod tests {
             (fresh, store.count(inbox).unwrap()),
             (
                 Call::Sync {
+                    folder: "INBOX".into(),
                     state: None,
                     in_turn: true
                 },

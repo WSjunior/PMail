@@ -49,6 +49,18 @@ pub struct RemoteBook {
     pub writable: bool,
 }
 
+/// What a server's push says ([`Remote::watch`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Push {
+    /// Nothing changed: the wait only goes on.
+    Quiet,
+    /// The folders with these remote ids changed.
+    Folders(Vec<String>),
+    /// The inbox changed, and other folders may have: a server that watches only the inbox, or a watch that began
+    /// anew and missed what came before it.
+    Account,
+}
+
 /// One account's server.
 #[expect(
     clippy::missing_errors_doc,
@@ -130,13 +142,14 @@ pub trait Remote: Send + Sync + 'static {
         let _ = (id, drop_outlook);
         Err(NO_FILTERS.into())
     }
-    /// Waits for the server to say the inbox changed (IMAP IDLE): true when it did, false when `timeout` passed. A
-    /// server with no push answers false at once, and the engine falls back on the check interval.
-    fn wait(&self, timeout: Duration) -> Result<bool, Failure> {
-        let _ = timeout;
-        Ok(false)
+    /// Waits on the server's push (IMAP IDLE, Exchange's streaming notifications) for about `timeout`, telling
+    /// `told` what changed as it happens, until it answers false. A server with no push returns at once, and the
+    /// engine falls back on the check interval.
+    fn watch(&self, timeout: Duration, told: &mut dyn FnMut(Push) -> bool) -> Result<(), Failure> {
+        let _ = (timeout, told);
+        Ok(())
     }
-    /// Whether [`Remote::wait`] really waits.
+    /// Whether [`Remote::watch`] really waits.
     fn pushes(&self) -> bool {
         false
     }

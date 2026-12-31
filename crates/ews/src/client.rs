@@ -2,7 +2,8 @@
 //! [`Session`] and answers typed values.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use pmail_core::sync::{Batch, RemoteFolder, Role};
@@ -12,6 +13,7 @@ use crate::mail::addresses;
 pub use crate::open::Opened;
 use crate::soap::{self, Change, Event, NewEvent, Outgoing, Place, Reference, Respond};
 use crate::transport::{Session, Transport};
+use crate::watch::{self, Part, Told};
 use crate::{Error, config, contacts, folders, html, open, phones, rules, sync};
 
 /// The folder Outlook archives to, a top folder beside the inbox rather than one Exchange names.
@@ -26,6 +28,9 @@ const KNOWN: [(&str, Option<Role>); 6] = [
     ("junkemail", Some(Role::Junk)),
     ("outbox", None),
 ];
+
+/// How much longer than asked for a push reply may stay open before its connection counts as dead.
+const PUSH_SLACK: Duration = Duration::from_secs(45);
 
 /// What [`Client::act`] does to messages.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,7 +93,11 @@ struct Named {
 
 /// An Exchange account, signed in afresh on each request.
 pub struct Client {
-    transport: Box<dyn Transport>,
+    transport: Arc<dyn Transport>,
+    /// What [`Client::watch`] waits on: a session of its own, so the wait holds no other call back.
+    push: Arc<dyn Transport>,
+    /// The push subscription [`Client::watch`] made, while the server keeps it.
+    subscription: Mutex<Option<String>>,
     /// What [`Client::remote_folders`] asked for the named folders the first time it got an answer.
     named: Mutex<Option<Named>>,
 }
@@ -96,14 +105,22 @@ pub struct Client {
 impl Client {
     #[must_use]
     pub fn new(account: config::Account) -> Self {
-        Self::with_transport(Session::new(account))
+        let push = Arc::new(Session::new(account.clone()));
+        Self::over(Arc::new(Session::new(account)), push)
     }
 
     /// A client whose requests go through `transport`: a closure stands in for the server in tests.
     #[must_use]
     pub fn with_transport(transport: impl Transport + 'static) -> Self {
+        let transport = Arc::new(transport);
+        Self::over(transport.clone(), transport)
+    }
+
+    fn over(transport: Arc<dyn Transport>, push: Arc<dyn Transport>) -> Self {
         Self {
-            transport: Box::new(transport),
+            transport,
+            push,
+            subscription: Mutex::new(None),
             named: Mutex::new(None),
         }
     }
@@ -525,7 +542,61 @@ impl Client {
     }
 
     fn post(&self, soap: &str) -> Result<String, Error> {
-        self.transport.post(soap)
+        self.transport.post(soap).map(soap::legible)
+    }
+
+    /// Waits on the server's push for about `open`, telling `told` which folders changed as it happens, until it
+    /// answers false. The subscription is made on the first call, and again once the server lost it, which `told`
+    /// hears as [`Told::Restarted`]; between two calls the server keeps the events for the next one.
+    ///
+    /// # Errors
+    /// What the server answered; one that has no streaming notifications refuses the subscription.
+    pub fn watch(&self, open: Duration, told: &mut dyn FnMut(Told) -> bool) -> Result<(), Error> {
+        let mut kept = self.subscription.lock().unwrap_or_else(PoisonError::into_inner);
+        let id = if let Some(id) = kept.clone() {
+            id
+        } else {
+            let (id, go_on) = self.subscribe(told)?;
+            *kept = Some(id.clone());
+            if !go_on {
+                return Ok(());
+            }
+            id
+        };
+        let mut failed = None;
+        let mut lost = false;
+        self.push.stream(
+            &watch::events(&id, open),
+            open + PUSH_SLACK,
+            &mut |envelope| match watch::parse_events(envelope) {
+                Ok(Part::Folders(folders)) if folders.is_empty() => told(Told::Quiet),
+                Ok(Part::Folders(folders)) => told(Told::Folders(folders)),
+                Ok(Part::Lost) => {
+                    lost = true;
+                    false
+                }
+                Err(e) => {
+                    failed = Some(e);
+                    false
+                }
+            },
+        )?;
+        if lost || failed.is_some() {
+            *kept = None;
+        }
+        if let Some(e) = failed {
+            return Err(e);
+        }
+        if lost {
+            *kept = Some(self.subscribe(told)?.0);
+        }
+        Ok(())
+    }
+
+    /// Makes the push subscription and says the watch began anew; its id, and whether `told` goes on.
+    fn subscribe(&self, told: &mut dyn FnMut(Told) -> bool) -> Result<(String, bool), Error> {
+        let id = watch::parse_subscribe(&self.push.post(&watch::subscribe())?)?;
+        Ok((id, told(Told::Restarted)))
     }
 }
 

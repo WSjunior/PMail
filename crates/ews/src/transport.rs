@@ -5,16 +5,19 @@
 //! authenticate leg could ride the connection another negotiated, and the server refuses it as a wrong password.
 //! A server that throttles (`ErrorServerBusy`) is asked again after the wait it names, as Thunderbird does.
 
+use std::io::Read;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 use ntlmclient::{ChallengeMessage, Credentials, Flags, Message, NegotiateMessage};
-use ureq::Agent;
+use ureq::http::Response;
 use ureq::tls::{TlsConfig, TlsProvider};
+use ureq::{Agent, Body};
 
 use crate::config::Account;
+use crate::watch::Envelopes;
 use crate::{Error, soap};
 
 /// What the server may answer, at most: an inbox page of text bodies stays far below it.
@@ -90,22 +93,57 @@ impl Session {
         }
     }
 
+    /// Posts one SOAP request whose reply the server keeps open, and gives `each` every envelope as it arrives, until
+    /// it answers false, the reply ends or `limit` passes. It holds the session's turn all along: other posts need
+    /// a session of their own.
+    ///
+    /// # Errors
+    /// As [`Session::post`]; a reply cut short, or still open at `limit`, is [`Error::Http`].
+    pub fn stream(&self, soap: &str, limit: Duration, each: &mut dyn FnMut(&str) -> bool) -> Result<(), Error> {
+        let _turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
+        let leg = Leg {
+            url: &self.account.url,
+            content_type: SOAP_TYPE,
+            follow: true,
+            limit: Some(limit),
+        };
+        let (status, challenge, _) = self.send(&leg, &negotiate(), "")?;
+        let Some(challenge) = challenge.filter(|_| status == 401) else {
+            return Err(Error::Http(format!("o servidor não pediu NTLM (HTTP {status})")));
+        };
+        let mut reply = self.reply(&leg, &self.authenticate(&challenge), soap)?;
+        match reply.status().as_u16() {
+            200 | 500 => {}
+            401 => return Err(Error::Auth),
+            status => return Err(Error::Http(format!("HTTP {status}"))),
+        }
+        let mut reader = reply.body_mut().as_reader();
+        let mut envelopes = Envelopes::default();
+        let mut piece = [0; 8192];
+        loop {
+            let read = reader.read(&mut piece).map_err(|e| Error::Http(e.to_string()))?;
+            if read == 0 {
+                return Ok(());
+            }
+            for envelope in envelopes.push(&piece[..read]) {
+                if !each(&envelope) {
+                    return Ok(());
+                }
+            }
+        }
+    }
+
     /// Both NTLM legs on one connection. The negotiate leg goes whatever scheme the server offers: an Autodiscover
     /// endpoint that advertises only `Negotiate` still takes an NTLM token.
     fn sign_in(&self, url: &str, body: &str, content_type: &str, follow: bool) -> Result<Reply, Error> {
         let _turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
-        let negotiate = Message::Negotiate(NegotiateMessage {
-            flags: flags() | Flags::REQUEST_TARGET | Flags::NEGOTIATE_WORKSTATION_SUPPLIED,
-            supplied_domain: String::new(),
-            supplied_workstation: WORKSTATION.to_owned(),
-            os_version: ntlmclient::OsVersion::default(),
-        });
         let leg = Leg {
             url,
             content_type,
             follow,
+            limit: None,
         };
-        let (status, challenge, reply) = self.send(&leg, &negotiate, "")?;
+        let (status, challenge, reply) = self.send(&leg, &negotiate(), "")?;
         match challenge {
             Some(challenge) if status == 401 => {
                 let (status, _, reply) = self.send(&leg, &self.authenticate(&challenge), body)?;
@@ -137,18 +175,7 @@ impl Session {
 
     /// One leg: the status, the NTLM challenge the server sent, if any, and the body.
     fn send(&self, leg: &Leg, auth: &Message, body: &str) -> Result<(u16, Option<ChallengeMessage>, String), Error> {
-        let token = auth.to_bytes().map_err(|e| Error::Http(format!("NTLM: {e:?}")))?;
-        let request = self
-            .agent
-            .post(leg.url)
-            .header("Authorization", format!("NTLM {}", BASE64_STANDARD.encode(token)))
-            .header("Content-Type", leg.content_type);
-        let request = if leg.follow {
-            request
-        } else {
-            request.config().max_redirects(0).build()
-        };
-        let mut reply = request.send(body).map_err(|e| Error::Http(e.to_string()))?;
+        let mut reply = self.reply(leg, auth, body)?;
         let offers = reply.headers().get_all("www-authenticate");
         let challenge = challenge_token(offers.iter().filter_map(|v| v.to_str().ok()))
             .and_then(|b64| BASE64_STANDARD.decode(b64).ok())
@@ -164,6 +191,31 @@ impl Session {
             .map_err(|e| Error::Http(e.to_string()))?;
         Ok((reply.status().as_u16(), challenge, body))
     }
+
+    /// One leg's reply, its body still to be read.
+    fn reply(&self, leg: &Leg, auth: &Message, body: &str) -> Result<Response<Body>, Error> {
+        let token = auth.to_bytes().map_err(|e| Error::Http(format!("NTLM: {e:?}")))?;
+        let request = self
+            .agent
+            .post(leg.url)
+            .header("Authorization", format!("NTLM {}", BASE64_STANDARD.encode(token)))
+            .header("Content-Type", leg.content_type);
+        let request = if leg.follow {
+            request
+        } else {
+            request.config().max_redirects(0).build()
+        };
+        let request = match leg.limit {
+            // Compressed, an event could wait in the server's or the decoder's buffer for the next one.
+            Some(limit) => request
+                .header("Accept-Encoding", "identity")
+                .config()
+                .timeout_global(Some(limit))
+                .build(),
+            None => request,
+        };
+        request.send(body).map_err(|e| Error::Http(e.to_string()))
+    }
 }
 
 /// What a sign-in got: the negotiate leg's reply when the server sent no challenge, else the authenticate leg's.
@@ -178,6 +230,18 @@ struct Leg<'a> {
     content_type: &'a str,
     /// Whether a redirect is followed.
     follow: bool,
+    /// How long the leg may take, when not the session's own limit.
+    limit: Option<Duration>,
+}
+
+/// The first leg's message.
+fn negotiate() -> Message {
+    Message::Negotiate(NegotiateMessage {
+        flags: flags() | Flags::REQUEST_TARGET | Flags::NEGOTIATE_WORKSTATION_SUPPLIED,
+        supplied_domain: String::new(),
+        supplied_workstation: WORKSTATION.to_owned(),
+        os_version: ntlmclient::OsVersion::default(),
+    })
 }
 
 /// The posts the app makes: anything that can send SOAP and answer the reply's text. [`Session`] is the real one;
@@ -188,11 +252,27 @@ pub trait Transport: Send + Sync {
     /// # Errors
     /// Why the request did not get a reply.
     fn post(&self, soap: &str) -> Result<String, Error>;
+
+    /// Posts one SOAP request whose reply stays open, `each` taking every envelope as [`Session::stream`] says.
+    /// Unless the transport really streams, the whole reply is cut once it ends.
+    ///
+    /// # Errors
+    /// Why the request did not get a reply.
+    fn stream(&self, soap: &str, limit: Duration, each: &mut dyn FnMut(&str) -> bool) -> Result<(), Error> {
+        let _ = limit;
+        let reply = self.post(soap)?;
+        let _ = Envelopes::default().push(reply.as_bytes()).iter().all(|e| each(e));
+        Ok(())
+    }
 }
 
 impl Transport for Session {
     fn post(&self, soap: &str) -> Result<String, Error> {
         Self::post(self, soap)
+    }
+
+    fn stream(&self, soap: &str, limit: Duration, each: &mut dyn FnMut(&str) -> bool) -> Result<(), Error> {
+        Self::stream(self, soap, limit, each)
     }
 }
 

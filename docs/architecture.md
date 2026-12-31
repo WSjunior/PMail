@@ -218,13 +218,24 @@ One cycle:
 4. every 30 minutes (Thunderbird's `carddav.syncinterval`), sync the address book, pushing first what changed here.
 
 Then the thread sleeps until the account's check interval passes, or something wakes it: an act on a message, a
-setting saved, "Atualizar" (F5), or, for IMAP, the server saying the inbox changed. A second thread per IMAP
-account waits in IDLE on the inbox (re-armed every 25 minutes) and wakes the first.
+setting saved, "Atualizar" (F5), or the server's push. A second thread per account waits on that push
+(`Remote::watch`), made again every 3 minutes so a connection that died without a word is found out:
+
+- **Exchange** (`ews/src/watch.rs`): one streaming subscription over the whole mailbox (`Subscribe`, then
+  `GetStreamingEvents`, whose reply stays open), on a session of its own. Each event names its folders, and only those
+  sync. The subscription outlives the reply, so nothing is missed between two; one the server lost is made again, with
+  a whole cycle for what came before it.
+- **IMAP**: IDLE on the inbox. A change there, or a connection made anew, starts a whole cycle, inbox first.
+
+A push that comes while a cycle runs is served between two of its folders (or two bodies), so new mail does not wait
+for the rest of the account. The check interval is the net under the push, counted from the last whole cycle.
 
 Per protocol:
 
 - **EWS** (`ews/src/sync.rs`): `SyncFolderItems` with the folder's opaque state, headers in the item shape, at most
-  a fixed number of changes per call; an expired state starts the folder over.
+  a fixed number of changes per call; an expired state starts the folder over. A character XML does not allow, which
+  Exchange lets through from a message's subject or preview, becomes U+FFFD (`soap::legible`): it would make the whole
+  batch unreadable and stop the folder there.
 - **IMAP** (`imap/src/sync.rs`): the state keeps `UIDVALIDITY`, the UID range kept, the UIDs kept with which are
   unread and flagged, and `HIGHESTMODSEQ`. New messages come by `UID <highest+1>:*`, flag changes by CONDSTORE's
   `CHANGEDSINCE` (else a `FLAGS` fetch of the kept range), removals by comparing UIDs; a new `UIDVALIDITY` starts the
