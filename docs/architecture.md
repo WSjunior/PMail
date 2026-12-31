@@ -96,7 +96,7 @@ It holds three files:
 | `key.bin` | 32 random bytes, mode 600: the key the logins are sealed with. | `key4.db` |
 | `pmail.lock` | The service holds a lock on it; empty but during an update (`app/src/instance.rs`). | `parent.lock` |
 
-While an alert is made or removed, `alert.ask` is there for an instant (see "Alerts"). Nothing else is written: no
+While an alert is made or removed, `alert-*.ask` is there for an instant (see "Alerts"). Nothing else is written: no
 `.env`, no JSON settings file, no keyring entry. Copying the folder moves the whole profile; losing `key.bin` loses the
 passwords (the accounts ask for them again), not the mail.
 
@@ -308,7 +308,7 @@ result an alert's sender is only what the message claims.
 with, may not make one. Claude Code is denied `pmail aviso`, and `pmail` refuses where `PMAIL_ASSISTANT` is set. Codex
 has a shell, which can unset that, but its sandbox writes nowhere but in its scratch folder: the service makes or
 removes an alert only when the command left the same words in the profile (`app/src/alerts/consent.rs`), which takes
-writing there. An agent of the person's own that may run `pmail` freely, outside a sandbox, can create alerts.
+writing there. Nothing but `PMAIL_ASSISTANT` keeps Antigravity from it. An agent of the person's own that may run `pmail` freely, outside a sandbox, can create alerts.
 
 ## Accounts and sign-in
 

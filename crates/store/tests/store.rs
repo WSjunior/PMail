@@ -1229,9 +1229,11 @@ fn an_alert_with_many_deliveries_does_not_hold_another_back() {
         store.settle_alerts(message, &notices, 100).unwrap();
     }
     let first = store.take_delivery(100).unwrap().unwrap();
-    store
-        .finish_delivery(first.id, &Outcome::Failed("parado".into()), 160)
-        .unwrap();
+    let refused = Outcome::Retry {
+        at: 100,
+        why: "parado".into(),
+    };
+    store.finish_delivery(first.id, &refused, 160).unwrap();
 
     assert_eq!(first.notice, "\"busy\"");
     assert_eq!(store.take_delivery(160).unwrap().unwrap().notice, "\"other\"");

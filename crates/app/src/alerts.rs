@@ -135,10 +135,10 @@ impl Alerts {
     pub fn is_for(&self, conditions: &Conditions, message: &MessageRow) -> Result<bool, Failure> {
         match self.known(conditions, message) {
             Some(known) => Ok(known),
-            None => self
-                .origins
-                .origin(message)
-                .map(|origin| matches_whole(conditions, message, &origin)),
+            None => self.origins.origin(message).and_then(|origin| {
+                Ok(matches_whole(conditions, message, &origin)
+                    && !self.sent_by_account(message, address(message, &origin))?)
+            }),
         }
     }
 
@@ -146,14 +146,25 @@ impl Alerts {
     /// the inbox.
     fn sent_by_account(&self, message: &MessageRow, from: &str) -> Result<bool, Failure> {
         let own = self.store.account(message.account_id).map_err(say)?.email;
+        Ok(from.eq_ignore_ascii_case(own.trim()) && !self.in_inbox(message)?)
+    }
+
+    fn in_inbox(&self, message: &MessageRow) -> Result<bool, Failure> {
         let folder = self.store.folder(message.folder_id).map_err(say)?;
-        Ok(folder.role != Some(Role::Inbox) && from.eq_ignore_ascii_case(own.trim()))
+        Ok(folder.role == Some(Role::Inbox))
     }
 
     /// What the store alone says of [`Alerts::is_for`]; none when the server has to be asked.
     #[must_use]
     pub fn known(&self, conditions: &Conditions, message: &MessageRow) -> Option<bool> {
-        conditions.matches(&seen(message, &recipients(&message.to, &message.cc)))
+        let matches = conditions.matches(&seen(message, &recipients(&message.to, &message.cc)));
+        if matches != Some(true) {
+            return matches;
+        }
+        // With no address, the sender may be the account itself, which counts only in the inbox.
+        let own = self.sent_by_account(message, &message.from_address).ok()?;
+        let settled = own || !message.from_address.is_empty() || self.in_inbox(message).ok()?;
+        settled.then_some(!own)
     }
 }
 

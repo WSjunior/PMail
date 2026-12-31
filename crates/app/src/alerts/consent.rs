@@ -4,13 +4,19 @@
 //!
 //! The command leaves what it asks in a file of the profile, and the service takes it from there.
 
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::io;
-use std::path::Path;
-
-const FILE: &str = "alert.ask";
+use std::path::{Path, PathBuf};
 
 fn words(args: &[String]) -> io::Result<String> {
     Ok(serde_json::to_string(args)?)
+}
+
+/// The file of one command, so two asked at once do not take each other's.
+fn file(folder: &Path, words: &str) -> PathBuf {
+    let mut hasher = DefaultHasher::new();
+    words.hash(&mut hasher);
+    folder.join(format!("alert-{:016x}.ask", hasher.finish()))
 }
 
 /// Leaves the command `args` in the profile in `folder`, before it is asked of the service.
@@ -18,15 +24,19 @@ fn words(args: &[String]) -> io::Result<String> {
 /// # Errors
 /// When the profile cannot be written.
 pub fn leave(folder: &Path, args: &[String]) -> io::Result<()> {
-    std::fs::write(folder.join(FILE), words(args)?)
+    let words = words(args)?;
+    std::fs::write(file(folder, &words), words)
 }
 
 /// Whether the command `args` was left in the profile; it counts once.
 #[must_use]
 pub fn taken(folder: &Path, args: &[String]) -> bool {
-    let file = folder.join(FILE);
+    let Ok(asked) = words(args) else {
+        return false;
+    };
+    let file = file(folder, &asked);
     let left = std::fs::read_to_string(&file);
-    std::fs::remove_file(&file).is_ok() && matches!((left, words(args)), (Ok(left), Ok(asked)) if left == asked)
+    std::fs::remove_file(&file).is_ok() && left.is_ok_and(|left| left == asked)
 }
 
 #[cfg(test)]
@@ -40,9 +50,8 @@ mod tests {
         assert!(!taken(folder.path(), &args));
 
         leave(folder.path(), &args).unwrap();
-        assert!(!taken(folder.path(), &args[..1]));
-
-        leave(folder.path(), &args).unwrap();
+        leave(folder.path(), &args[..1]).unwrap();
+        assert!(!taken(folder.path(), &args[1..]));
         assert!(taken(folder.path(), &args));
         assert!(!taken(folder.path(), &args));
     }

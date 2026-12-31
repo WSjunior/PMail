@@ -191,7 +191,7 @@ impl Store {
         Ok(())
     }
 
-    /// Takes a delivery due by `now`, of the alert that has gone longest without one: an alert with many, or with a
+    /// Takes a delivery due by `now`, of the alert that has gone longest without a try: an alert with many, or with a
     /// slow program, does not hold the others back. It counts as under way until [`Store::finish_delivery`]: one the
     /// process ended in the middle of may have arrived, and is not taken again.
     ///
@@ -202,9 +202,8 @@ impl Store {
         let tx = db.transaction()?;
         let next: Option<i64> = tx
             .query_row(
-                "SELECT d.id FROM alert_deliveries d WHERE d.state = 'waiting' AND d.due <= ?1
-                 ORDER BY (SELECT MAX(e.due) FROM alert_deliveries e WHERE e.alert_id = d.alert_id
-                     AND e.state IN ('delivered', 'failed')), d.due, d.id LIMIT 1",
+                "SELECT d.id FROM alert_deliveries d JOIN alerts a ON a.id = d.alert_id
+                 WHERE d.state = 'waiting' AND d.due <= ?1 ORDER BY a.tried, d.due, d.id LIMIT 1",
                 [now],
                 |r| r.get(0),
             )
@@ -215,6 +214,10 @@ impl Store {
         tx.execute(
             "UPDATE alert_deliveries SET state = 'sending', attempts = attempts + 1 WHERE id = ?1",
             [id],
+        )?;
+        tx.execute(
+            "UPDATE alerts SET tried = ?2 WHERE id = (SELECT alert_id FROM alert_deliveries WHERE id = ?1)",
+            params![id, now],
         )?;
         let taken = tx.query_row(
             "SELECT d.id, a.target, d.notice, d.attempts FROM alert_deliveries d JOIN alerts a ON a.id = d.alert_id

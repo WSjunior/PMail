@@ -444,6 +444,31 @@ mod commands {
     }
 
     #[test]
+    fn trying_an_alert_leaves_out_the_accounts_own_mail_as_the_service_does() {
+        let mut world = world();
+        let folder = |id: &str, role| RemoteFolder {
+            id: id.into(),
+            parent: None,
+            name: id.into(),
+            role,
+            unread: 0,
+            total: 0,
+        };
+        let store = world.alerts.store();
+        store.replace_folders(world.account, &[folder("filed", None)]).unwrap();
+        world.folder = store.folders(Some(world.account)).unwrap()[0].id;
+        world.arrive(&[("reply", "ana@example.com", 1_000)]);
+
+        assert_eq!(
+            say(&world, &["aviso", "testar", "--assunto", "pedido"])
+                .text
+                .lines()
+                .count(),
+            1
+        );
+    }
+
+    #[test]
     fn a_failed_delivery_shows_in_the_list() {
         let mut world = world();
         world.alert(subject("pedido"), false);

@@ -182,6 +182,7 @@ CREATE TABLE alerts (
     once       INTEGER NOT NULL,
     active     INTEGER NOT NULL DEFAULT 1,
     created    INTEGER NOT NULL,
+    tried      INTEGER NOT NULL DEFAULT 0,      -- when one of its deliveries was last tried
     error      TEXT    NOT NULL DEFAULT ''
 );
 -- What each alert told or has to tell, one per message: kept, so none is told twice.
