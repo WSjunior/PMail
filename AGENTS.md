@@ -8,6 +8,13 @@ A personal email client in Rust. The desktop window is drawn with GPUI through
 Everything versioned is in English: code, identifiers, comments, docs, commits and pull requests (PMail is open
 source). Only the app's user-facing text and its sample data are Brazilian Portuguese.
 
+## Git
+
+- `main` takes code only through a pull request with CI green on Linux and Windows, the owner's included: GitHub
+  refuses a direct push. Work on a branch, open it with `gh pr create`, wait for `gh pr checks --watch` and merge. No
+  one else's approval is needed.
+- Merging publishes: every push to `main` runs the `Release` workflow, and installed copies update themselves from it.
+
 ## Layout
 
 A virtual workspace, one crate per folder in `crates/`:
